@@ -13,7 +13,9 @@ It is not an acronym.
   fas harvests Words, Candidates (JSON keys, form names, link query
   keys, request params, cookies), Links (jsluice-parsed JS plus regex
   over HTML/JSON), and Secrets. Forward-only from its own start: Flows
-  landing while no fas session lives are never harvested.
+  landing while no fas session lives are never harvested. A body
+  byte-identical to one already harvested for its host skips the
+  body-side engines; the request side still runs.
 - **Active (the guess tool)** — one tool:
   `guess(flow_id, where: url|body|cookies|headers, …)`. Replays the Flow
   in its captured protocol (h1 as h1, h2 as h2), packs up to 1024

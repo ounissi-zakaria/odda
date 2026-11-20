@@ -1,7 +1,4 @@
-// Package watcher is fas's passive half: a background ingestion that
-// processes each Flow as it lands in odda's flows.jsonl, without any
-// agent action. Forward-only from its own start (ADR-0003); a single
-// ingester per data dir holds an flock, others defer.
+// See ADR-0003.
 package watcher
 
 import (
@@ -10,7 +7,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,27 +18,23 @@ import (
 	"odda-fas/internal/store"
 )
 
-// Options tunes watcher timing; zero values take the defaults.
 type Options struct {
-	// PollInterval is how often flows.jsonl is checked for new lines.
 	PollInterval time.Duration
-	// LockRetry is how often a deferred session retries the flock.
-	LockRetry time.Duration
+	LockRetry    time.Duration
 }
 
-// Watcher ingests new Flows into the Store.
 type Watcher struct {
-	dataDir  string
-	reader   *flowstore.Reader
-	store    *store.Store
-	opts     Options
-	lockPath string
-
+	dataDir     string
+	reader      *flowstore.Reader
+	store       *store.Store
+	opts        Options
+	lockPath    string
+	seenBody    map[string]bool
 	started     chan struct{}
 	startedOnce sync.Once
+	bodySkips   atomic.Int64
 }
 
-// New builds a Watcher over odda's data dir, appending findings to st.
 func New(dataDir string, st *store.Store, opts Options) *Watcher {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = 500 * time.Millisecond
@@ -53,22 +48,19 @@ func New(dataDir string, st *store.Store, opts Options) *Watcher {
 		store:    st,
 		opts:     opts,
 		lockPath: filepath.Join(dataDir, "fas", ".lock"),
+		seenBody: map[string]bool{},
 		started:  make(chan struct{}),
 	}
 }
 
-// Started is closed once the forward-only baseline is recorded: every
-// Flow landing after this signal is this session's to harvest.
 func (w *Watcher) Started() <-chan struct{} {
 	return w.started
 }
 
-// Run blocks until ctx is done: it records the forward-only baseline,
-// takes the ingester lock (deferring while another session holds it),
-// then polls for appended index lines and ingests each new Flow. The
-// baseline is taken at entry — a Flow landing while this session waits
-// for the lock still lands after the session started, so it is this
-// session's to harvest once the lock frees.
+func (w *Watcher) BodySkips() int64 {
+	return w.bodySkips.Load()
+}
+
 func (w *Watcher) Run(ctx context.Context) {
 	offset := w.indexSize()
 	w.startedOnce.Do(func() { close(w.started) })
@@ -90,8 +82,6 @@ func (w *Watcher) Run(ctx context.Context) {
 	}
 }
 
-// acquireLock takes the single-ingester flock, retrying until it is
-// free. Returns false when ctx is done first.
 func (w *Watcher) acquireLock(ctx context.Context) (*os.File, bool) {
 	for {
 		f, err := os.OpenFile(w.lockPath, os.O_CREATE|os.O_RDWR, 0o644)
@@ -117,9 +107,6 @@ func (w *Watcher) indexSize() int64 {
 	return fi.Size()
 }
 
-// ingestNewLines reads the index from offset and ingests every complete
-// new line, returning the offset just past the last complete line.
-// Incomplete trailing bytes wait for the next poll.
 func (w *Watcher) ingestNewLines(offset int64) int64 {
 	f, err := os.Open(w.reader.IndexPath())
 	if err != nil {
@@ -130,8 +117,8 @@ func (w *Watcher) ingestNewLines(offset int64) int64 {
 	if err != nil {
 		return offset
 	}
-	if fi.Size() < offset { // index recreated smaller: skip to the new
-		return fi.Size() // end — its content is not this session's to harvest
+	if fi.Size() < offset {
+		return fi.Size()
 	}
 	if fi.Size() == offset {
 		return offset
@@ -151,15 +138,13 @@ func (w *Watcher) ingestNewLines(offset int64) int64 {
 		}
 		var rec flowstore.Record
 		if err := json.Unmarshal(line, &rec); err != nil {
-			continue // odda guarantees well-formed lines; skip defensively
+			continue
 		}
 		w.ingest(rec)
 	}
 	return offset + int64(complete) + 1
 }
 
-// ingest harvests one Flow into the Store. Error and WebSocket records
-// are skipped, as are records with no readable flow dir.
 func (w *Watcher) ingest(rec flowstore.Record) {
 	if rec.HasError() || rec.WS {
 		return
@@ -176,7 +161,13 @@ func (w *Watcher) ingest(rec flowstore.Record) {
 		_ = w.store.AppendCandidate(c, host, id)
 	}
 	if !harvest.IsTexty(flow.ContentType) {
-		return // binary bodies contribute nothing past the request side
+		return
+	}
+	// See ADR-0005.
+	key := strings.Join([]string{host, rec.BodySHA256}, "\x00")
+	if rec.BodySHA256 != "" && w.seenBody[key] {
+		w.bodySkips.Add(1)
+		return
 	}
 	for _, word := range harvest.Words(flow.Body) {
 		_ = w.store.AppendWord(word, host, id)
@@ -189,5 +180,8 @@ func (w *Watcher) ingest(rec flowstore.Record) {
 	}
 	for _, s := range harvest.SecretsFromBody(flow.ContentType, flow.Body) {
 		_ = w.store.AppendSecret(s.Kind, s.Value, s.Severity, host, id)
+	}
+	if rec.BodySHA256 != "" && len(flow.Body) > 0 {
+		w.seenBody[key] = true
 	}
 }

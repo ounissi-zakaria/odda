@@ -25,7 +25,8 @@ _Avoid_: database, cache
 **Watcher**:
 The background ingestion that processes each Flow as it lands, without any
 agent action. FAS's passive half. Forward-only from its own start: Flows that
-land while no FAS session is live are never harvested.
+land while no FAS session is live are never harvested, and a body already
+harvested for its host is not re-harvested within the session.
 _Avoid_: extractor, tailer, scanner (odda's scanner is odda's)
 
 **Link**:

@@ -68,8 +68,7 @@ const goodBody = `<html><a href="/x?pageSize=2">PaymentStatus AKIAIOSFODNN7EXAMP
 
 func (f *fixture) appendGoodFlow(t *testing.T, id, host string) {
 	t.Helper()
-	// odda's real write order: flow-dir files durable before the index
-	// line lands (ADR-0034 there), so the fixture writes the dir first.
+	// See odda's ADR-0034.
 	f.writeFlowDir(t, id, goodRequest, goodHeaders, goodBody)
 	f.appendIndex(t, `{"id":"`+id+`","method":"GET","scheme":"http","host":"`+host+
 		`","port":80,"path":"/list?sort=asc","browser_id":null,"status_code":200,`+
@@ -98,8 +97,6 @@ func start(t *testing.T, fx *fixture) (*store.Store, *watcher.Watcher, context.C
 	ctx, cancel := context.WithCancel(context.Background())
 	go w.Run(ctx)
 	t.Cleanup(cancel)
-	// the baseline is the index size at watcher start: don't append
-	// anything until it is recorded, or a fast fixture wins the race.
 	select {
 	case <-w.Started():
 	case <-time.After(3 * time.Second):
@@ -122,15 +119,13 @@ func TestWatcherIngestsAppendedFlowsAndSkipsBaseline(t *testing.T) {
 
 	waitFor(t, "flow 00002 ingested", func() bool {
 		cands, _ := st.CandidatesForHost("b.example.com")
-		return len(cands) >= 2 // sort from the request, pageSize from the href query
+		return len(cands) >= 2
 	})
 	cands, _ := st.CandidatesForHost("b.example.com")
 	if !sliceHas(cands, "sort") || !sliceHas(cands, "pageSize") {
 		t.Fatalf("candidates = %v", cands)
 	}
 
-	// baseline: flow 00001 landed before the watcher started and must
-	// never be harvested.
 	preCands, _ := st.CandidatesForHost("a.example.com")
 	if len(preCands) != 0 {
 		t.Fatalf("pre-baseline flow was ingested: %v", preCands)
@@ -230,12 +225,9 @@ func TestWatcherDefersWhenLockHeld(t *testing.T) {
 
 func TestWatcherDoesNotReingestWhenIndexRecreatedSmaller(t *testing.T) {
 	fx := newFixture(t)
-	fx.appendGoodFlow(t, "00002", "b.example.com") // pre-baseline
+	fx.appendGoodFlow(t, "00002", "b.example.com")
 	st, _, _ := start(t, fx)
 
-	// odda's index recreated smaller (a fresh flows.jsonl): the
-	// pre-recreate content is not this session's to harvest — the
-	// baseline jumps to the new end.
 	short := `{"id":"00005","method":"GET","scheme":"http","host":"c.example.com","port":80,"path":"/c","browser_id":null,"status_code":200,"body_file":null,"body_sha256":null,"error":null}` + "\n"
 	if err := os.WriteFile(fx.index, []byte(short), 0o644); err != nil {
 		t.Fatal(err)
@@ -270,12 +262,77 @@ func TestWatcherSkipsBinaryBodies(t *testing.T) {
 		cands, _ := st.CandidatesForHost("bin.example.com")
 		return sliceHas(cands, "mode")
 	})
-	// the binary body must contribute nothing
 	if jsonlHas(t, filepath.Join(fx.fasDir, "secrets.jsonl"), "AKIAIOSFODNN7EXAMPLE") {
 		t.Fatal("secret harvested from a binary body")
 	}
 	if jsonlHas(t, filepath.Join(fx.fasDir, "words.jsonl"), "BinOnlyWord") {
 		t.Fatal("word harvested from a binary body")
+	}
+}
+
+func TestWatcherSkipsRepeatBodiesPerHost(t *testing.T) {
+	fx := newFixture(t)
+	st, w, _ := start(t, fx)
+
+	fx.appendGoodFlow(t, "00002", "b.example.com")
+	fx.writeFlowDir(t, "00003", "GET /rep?fresh=1 HTTP/1.1\r\nHost: b.example.com\r\n\r\n",
+		goodHeaders, goodBody)
+	fx.appendIndex(t, `{"id":"00003","method":"GET","scheme":"http","host":"b.example.com","port":80,`+
+		`"path":"/rep?fresh=1","browser_id":null,"status_code":200,`+
+		`"body_file":"flows/00003/response_body.html","body_sha256":"x","error":null}`)
+	fx.appendGoodFlow(t, "00004", "c.example.com")
+	fx.writeFlowDir(t, "00005", goodRequest, goodHeaders, goodBody)
+	fx.appendIndex(t, `{"id":"00005","method":"GET","scheme":"http","host":"d.example.com","port":80,`+
+		`"path":"/list?sort=asc","browser_id":null,"status_code":200,`+
+		`"body_file":"flows/00005/response_body.html","body_sha256":null,"error":null}`)
+
+	waitFor(t, "null-hash flow ingested", func() bool {
+		cands, _ := st.CandidatesForHost("d.example.com")
+		return sliceHas(cands, "pageSize")
+	})
+
+	if got := w.BodySkips(); got != 1 {
+		t.Fatalf("body skips = %d, want 1 (flow 00003 only)", got)
+	}
+	cands, _ := st.CandidatesForHost("b.example.com")
+	if !sliceHas(cands, "fresh") || !sliceHas(cands, "pageSize") {
+		t.Fatalf("b.example.com candidates = %v", cands)
+	}
+	cands, _ = st.CandidatesForHost("c.example.com")
+	if !sliceHas(cands, "pageSize") {
+		t.Fatalf("c.example.com candidates = %v", cands)
+	}
+}
+
+func TestWatcherMissingBodyFileDoesNotPoisonSeenSet(t *testing.T) {
+	fx := newFixture(t)
+	st, w, _ := start(t, fx)
+
+	dir := filepath.Join(fx.dataDir, "flows", "00002")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"request": goodRequest, "response_headers": goodHeaders}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx.appendIndex(t, `{"id":"00002","method":"GET","scheme":"http","host":"e.example.com","port":80,`+
+		`"path":"/list?sort=asc","browser_id":null,"status_code":200,`+
+		`"body_file":"flows/00002/response_body.html","body_sha256":"y","error":null}`)
+
+	fx.writeFlowDir(t, "00003", goodRequest, goodHeaders, goodBody)
+	fx.appendIndex(t, `{"id":"00003","method":"GET","scheme":"http","host":"e.example.com","port":80,`+
+		`"path":"/list?sort=asc","browser_id":null,"status_code":200,`+
+		`"body_file":"flows/00003/response_body.html","body_sha256":"y","error":null}`)
+
+	waitFor(t, "real body harvested", func() bool {
+		cands, _ := st.CandidatesForHost("e.example.com")
+		return sliceHas(cands, "pageSize")
+	})
+	if got := w.BodySkips(); got != 0 {
+		t.Fatalf("body skips = %d, want 0", got)
 	}
 }
 
@@ -297,9 +354,6 @@ func readJSONLField(t *testing.T, path, field string) []string {
 	return scanJSONLField(t, path, data, field)
 }
 
-// jsonlHas reports whether a store file exists yet and already holds
-// the wanted value in the given field; missing files are false, not
-// fatal — the watcher may not have reached that artifact yet.
 func jsonlHas(t *testing.T, path, want string) bool {
 	t.Helper()
 	data, err := os.ReadFile(path)
