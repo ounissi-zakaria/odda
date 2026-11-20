@@ -1,3 +1,10 @@
+## Conventions
+
+Code standards live in `CODING_STANDARDS.md` (thin-surface architecture,
+self-contained agent-facing surfaces, code-is-source-of-truth: no prose
+comments or doc comments in first-party Go — bare ADR/GLOSSARY pointer
+comments and `//go:` directives are the only exceptions).
+
 ## Agent skills
 
 ### Issue tracker

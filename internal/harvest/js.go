@@ -4,10 +4,6 @@ import (
 	jsluice "github.com/BishopFox/jsluice"
 )
 
-// LinksFromJS runs jsluice's URL matchers over JavaScript source (or an
-// HTML document, whose inline scripts jsluice parses itself). This is
-// the deep engine: it sees URLs assembled from string concatenation
-// that the regex pass cannot.
 func LinksFromJS(js []byte) []string {
 	analyzer := jsluice.NewAnalyzer(js)
 	var out []string
@@ -19,8 +15,6 @@ func LinksFromJS(js []byte) []string {
 	return dedupe(out)
 }
 
-// SecretsFromJS runs jsluice's secret matchers over JavaScript source
-// (or an HTML document's inline scripts).
 func SecretsFromJS(js []byte) []Secret {
 	analyzer := jsluice.NewAnalyzer(js)
 	var out []Secret
@@ -34,9 +28,6 @@ func SecretsFromJS(js []byte) []Secret {
 	return out
 }
 
-// secretDataValue extracts the credential string from a jsluice Secret's
-// Data field, whose shape varies by matcher: bare strings, or maps
-// keyed by "key"/"value".
 func secretDataValue(data any) string {
 	switch d := data.(type) {
 	case string:

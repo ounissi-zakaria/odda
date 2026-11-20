@@ -1,5 +1,3 @@
-// Package fas ties the halves together: the Watcher's Store feeds the
-// guess orchestrator, which is the single MCP tool's implementation.
 package fas
 
 import (
@@ -12,32 +10,26 @@ import (
 	"odda-fas/internal/words"
 )
 
-// GuessInput is one invocation of the guess tool.
 type GuessInput struct {
 	FlowID        string
-	Where         guess.Where // url | body | cookies | headers
-	Wordlists     []string    // operator Wordlist file paths
-	MaxCandidates int         // 0 → uncapped
+	Where         guess.Where
+	Wordlists     []string
+	MaxCandidates int
 	Insecure      bool
 	ProxyURL      string
 	DelayMs       int
 }
 
-// Orchestrator runs guesses against Flows in one odda data dir.
 type Orchestrator struct {
 	dataDir string
 	reader  *flowstore.Reader
 	store   *store.Store
 }
 
-// New builds the orchestrator over an odda data dir and its fas Store.
 func New(dataDir string, st *store.Store) *Orchestrator {
 	return &Orchestrator{dataDir: dataDir, reader: flowstore.NewReader(dataDir), store: st}
 }
 
-// Guess runs one guess run against the captured Flow and appends the
-// run manifest to the Store. It returns the engine result and the
-// manifest's run id.
 func (o *Orchestrator) Guess(in GuessInput) (guess.RunResult, string, error) {
 	rec, err := o.findFlow(in.FlowID)
 	if err != nil {
@@ -112,10 +104,6 @@ func (o *Orchestrator) findFlow(flowID string) (flowstore.Record, error) {
 	return flowstore.Record{}, fmt.Errorf("no flow %s in flows.jsonl", flowID)
 }
 
-// candidatePool assembles the run's Candidate pool: bundled lists by
-// where, the Store's harvested Candidates for the host, then every
-// referenced Wordlist file. Deduped, first-seen order, optionally
-// capped.
 func (o *Orchestrator) candidatePool(in GuessInput, host string) ([]string, error) {
 	var pool []string
 	switch in.Where {
@@ -124,7 +112,7 @@ func (o *Orchestrator) candidatePool(in GuessInput, host string) ([]string, erro
 	default:
 		pool = append(pool, words.Params()...)
 	}
-	pool = append(pool, words.WafParams()...) // always included
+	pool = append(pool, words.WafParams()...)
 	if harvested, err := o.store.CandidatesForHost(host); err == nil {
 		pool = append(pool, harvested...)
 	}

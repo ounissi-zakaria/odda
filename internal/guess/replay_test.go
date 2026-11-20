@@ -103,7 +103,7 @@ func TestSendAddsCacheBusterAndInjection(t *testing.T) {
 		seenPath = r.URL.Path
 		for key := range r.URL.Query() {
 			if strings.HasPrefix(key, "fas_") {
-				seenBuster = key // the buster's NAME is random per send
+				seenBuster = key
 			}
 		}
 		seenDebug = r.URL.Query().Get("debug")

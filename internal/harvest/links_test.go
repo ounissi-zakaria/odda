@@ -38,12 +38,9 @@ fetch(base + "/v2/items?id=7");
 fetch("https://api.example.com" + "/v3/items?id=9");
 xhr.open("GET", "https://static.example.com/report.pdf");`)
 	got := harvest.LinksFromJS(js)
-	// literal+literal concatenation is resolved into one URL —
-	// the capability the regex pass cannot replicate.
 	if !contains(got, "https://api.example.com/v3/items?id=9") {
 		t.Fatalf("concatenated literal URL missing from %v", got)
 	}
-	// variable concatenation yields the parts; both are still Links.
 	if !contains(got, "https://api.example.com") || !contains(got, "/v2/items?id=7") {
 		t.Fatalf("variable concat parts missing from %v", got)
 	}

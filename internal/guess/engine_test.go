@@ -62,7 +62,7 @@ func TestGuessDiscoversOnlyReactingQueryParam(t *testing.T) {
 	if d.Evidence.BodyExcerpt != "SPECIAL" {
 		t.Fatalf("evidence body excerpt = %q", d.Evidence.BodyExcerpt)
 	}
-	if res.RequestsSent < 5 || res.RequestsSent > 60 { // includes the fresh-baseline confirm pair
+	if res.RequestsSent < 5 || res.RequestsSent > 60 {
 		t.Fatalf("requests_sent = %d", res.RequestsSent)
 	}
 }

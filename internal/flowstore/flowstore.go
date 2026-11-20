@@ -1,6 +1,4 @@
-// Package flowstore gives fas read-only access to odda's .odda/ data dir:
-// the flows.jsonl index and the per-flow directories odda writes.
-// fas reads Flows; it never writes them.
+// See GLOSSARY.md.
 package flowstore
 
 import (
@@ -13,7 +11,6 @@ import (
 	"strings"
 )
 
-// Record is one line of flows/flows.jsonl, odda's schema unchanged.
 type Record struct {
 	ID              string   `json:"id"`
 	Method          string   `json:"method"`
@@ -30,32 +27,24 @@ type Record struct {
 	WS              bool     `json:"ws"`
 }
 
-// HasError reports whether odda recorded a network error for this Flow
-// instead of a response.
 func (r Record) HasError() bool { return r.Error != nil }
 
-// Flow is a Record plus the stored artifacts read from its flow dir.
 type Flow struct {
 	Record
 	Request         []byte
-	ResponseHeaders []byte // raw stored response headers, status line included
-	ContentType     string // bare media type, e.g. "text/html"
+	ResponseHeaders []byte
+	ContentType     string
 	Body            []byte
 }
 
-// Reader reads one odda data dir.
 type Reader struct {
 	dataDir string
 }
 
-// NewReader returns a Reader over the given odda data dir (the dir
-// containing flows/, objects/, …).
 func NewReader(dataDir string) *Reader {
 	return &Reader{dataDir: dataDir}
 }
 
-// ProjectDataDir mirrors odda's own resolution: .odda under the process
-// working directory.
 func ProjectDataDir() string {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -64,12 +53,10 @@ func ProjectDataDir() string {
 	return filepath.Join(cwd, ".odda")
 }
 
-// IndexPath is the flows.jsonl location for this data dir.
 func (r *Reader) IndexPath() string {
 	return filepath.Join(r.dataDir, "flows", "flows.jsonl")
 }
 
-// Records parses every index line.
 func (r *Reader) Records() ([]Record, error) {
 	data, err := os.ReadFile(r.IndexPath())
 	if err != nil {
@@ -90,10 +77,6 @@ func (r *Reader) Records() ([]Record, error) {
 	return recs, nil
 }
 
-// ReadFlow loads the stored artifacts of one Record: the raw request
-// bytes, the bare response content type, and the response body when one
-// was stored. Missing optional artifacts are not errors; a missing flow
-// dir is.
 func (r *Reader) ReadFlow(rec Record) (Flow, error) {
 	flowDir := filepath.Join(r.dataDir, "flows", rec.ID)
 	request, err := os.ReadFile(filepath.Join(flowDir, "request"))
@@ -113,16 +96,13 @@ func (r *Reader) ReadFlow(rec Record) (Flow, error) {
 	return flow, nil
 }
 
-// ParsedRequest is the wire form of a stored request: the request line,
-// the headers in captured order, and the body.
 type ParsedRequest struct {
 	Method  string
-	Target  string // request target as on the wire, e.g. /app?id=5
+	Target  string
 	Headers [][2]string
 	Body    []byte
 }
 
-// Header returns the first value of a header name, case-insensitive.
 func (p ParsedRequest) Header(name string) string {
 	for _, h := range p.Headers {
 		if strings.EqualFold(h[0], name) {
@@ -132,8 +112,6 @@ func (p ParsedRequest) Header(name string) string {
 	return ""
 }
 
-// ParseRequest splits raw request bytes. Malformed lines are skipped,
-// never fatal: extraction must survive whatever odda captured.
 func ParseRequest(raw []byte) ParsedRequest {
 	text := string(raw)
 	var pr ParsedRequest

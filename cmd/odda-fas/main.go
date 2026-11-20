@@ -1,8 +1,4 @@
-// Command odda-fas is fas's MCP server: a Watcher that passively
-// harvests from odda's captured Flows into the Store, and the single
-// guess tool. Spawned by the harness in the same project directory as
-// the odda session it cooperates with. Everything passive is exposed as
-// files under .odda/fas/, never as tools (ADR-0002).
+// See ADR-0002.
 package main
 
 import (
@@ -31,7 +27,6 @@ const toolDescription = "Guess hidden parameters on a captured odda Flow: replay
 	"carry a fresh cache-buster on every request. On HTTP/2 Flows, header names " +
 	"are protocol-forced lowercase, so header-case probing is impossible there."
 
-// guessArgs is the guess tool's input.
 type guessArgs struct {
 	FlowID        string   `json:"flow_id" jsonschema:"required,ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
 	Where         string   `json:"where" jsonschema:"required,which surface to guess: url, body, cookies, or headers"`
@@ -42,7 +37,6 @@ type guessArgs struct {
 	DelayMs       int      `json:"delay_ms,omitempty" jsonschema:"pause between requests in milliseconds"`
 }
 
-// newServer builds the MCP server with its single tool.
 func newServer(orch *fas.Orchestrator) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "odda-fas", Version: version}, nil)
 	mcp.AddTool(server, &mcp.Tool{
@@ -55,7 +49,6 @@ func newServer(orch *fas.Orchestrator) *mcp.Server {
 }
 
 func callGuess(orch *fas.Orchestrator, args guessArgs) (*mcp.CallToolResult, any, error) {
-	// where validation lives in the engine, the single definition.
 	result, runID, err := orch.Guess(fas.GuessInput{
 		FlowID:        args.FlowID,
 		Where:         guess.Where(args.Where),

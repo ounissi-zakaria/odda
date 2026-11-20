@@ -7,7 +7,6 @@ import (
 	"github.com/PuerkitoBio/goquery"
 )
 
-// Secret is one credential-like finding: kind, value, severity.
 type Secret struct {
 	Kind     string
 	Value    string
@@ -32,10 +31,6 @@ var (
 	}
 )
 
-// LinksFromBody extracts Links from a response body, routed by content
-// type: HTML gets attribute parsing plus jsluice over inline scripts,
-// JS gets jsluice, and every text body gets the regex pass. Deduped,
-// first-seen order.
 func LinksFromBody(contentType string, body []byte) []string {
 	var out []string
 	switch {
@@ -48,9 +43,6 @@ func LinksFromBody(contentType string, body []byte) []string {
 	return dedupe(append(out, regexLinks(body)...))
 }
 
-// SecretsFromBody extracts Secrets from a response body: jsluice matchers
-// on JS and on inline scripts in HTML, plus the curated regex set on
-// every text body.
 func SecretsFromBody(contentType string, body []byte) []Secret {
 	var out []Secret
 	if contentType == "text/html" || isJSContentType(contentType) {
@@ -60,8 +52,6 @@ func SecretsFromBody(contentType string, body []byte) []Secret {
 	return dedupeSecrets(out)
 }
 
-// regexLinks finds absolute http(s) URLs and path-shaped strings in any
-// text. Absolutes first, then paths.
 func regexLinks(body []byte) []string {
 	text := string(body)
 	var out []string
@@ -78,8 +68,6 @@ func regexLinks(body []byte) []string {
 	return out
 }
 
-// htmlAttributeLinks pulls href/src/action attribute values in document
-// order, skipping excluded schemes and fragments.
 func htmlAttributeLinks(body []byte) []string {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
 	if err != nil {

@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// Where picks the injection surface of a guess run.
 type Where string
 
 const (
@@ -22,15 +21,13 @@ const (
 	WhereHeaders Where = "headers"
 )
 
-// RunOptions is one guess run's shape.
 type RunOptions struct {
 	Where      Where
 	Candidates []string
-	BucketSize int           // names per request; 0 → default 1024
-	Delay      time.Duration // pause between sends
+	BucketSize int
+	Delay      time.Duration
 }
 
-// Discovery is one Candidate confirmed by a differing response.
 type Discovery struct {
 	Name     string   `json:"name"`
 	Where    string   `json:"where"`
@@ -38,20 +35,16 @@ type Discovery struct {
 	Evidence Evidence `json:"evidence"`
 }
 
-// Evidence is the compact proof kept per Discovery: the mutated request
-// line and an excerpt of the response that differed.
 type Evidence struct {
 	RequestLine string `json:"request_line"`
 	BodyExcerpt string `json:"body_excerpt"`
 }
 
-// RunResult is what a guess run reports.
 type RunResult struct {
 	Discovered   []Discovery `json:"discovered"`
 	RequestsSent int         `json:"requests_sent"`
 }
 
-// ValidWhere reports whether w names a guessable injection surface.
 func ValidWhere(w Where) bool {
 	switch w {
 	case WhereURL, WhereBody, WhereCookies, WhereHeaders:
@@ -60,7 +53,6 @@ func ValidWhere(w Where) bool {
 	return false
 }
 
-// Fingerprint is the diffing identity of a response.
 type Fingerprint struct {
 	Status int
 	Len    int
@@ -83,10 +75,6 @@ type engine struct {
 	baselines []Fingerprint
 }
 
-// RunGuess executes one guess run: two baselines, then every bucket of
-// Candidates in one request; a response whose fingerprint matches no
-// baseline is binary-searched down to the single responsible name.
-// Sends dial direct (ADR-0001) and carry a fresh cache-buster.
 func RunGuess(sender *Sender, target Target, opts RunOptions) (RunResult, error) {
 	switch opts.Where {
 	case WhereURL, WhereBody, WhereCookies, WhereHeaders:
@@ -118,9 +106,6 @@ func RunGuess(sender *Sender, target Target, opts RunOptions) (RunResult, error)
 }
 
 func (e *engine) recordBaselines() error {
-	// two good baselines, up to four attempts: one flaky send should
-	// not kill the run, but zero-or-one tells us nothing stable to
-	// diff against.
 	for range 4 {
 		if len(e.baselines) >= 2 {
 			break
@@ -152,17 +137,13 @@ func (e *engine) interesting(fp Fingerprint) bool {
 	return true
 }
 
-// probeResult is one bucket send's outcome, kept whole so the
-// singleton path can record discovery evidence.
 type probeResult struct {
 	fp   Fingerprint
 	resp Response
-	line string // the mutated request line
+	line string
 	ok   bool
 }
 
-// probe sends one bucket of names and reports its fingerprint, or
-// ok=false when the send failed or the server rejected the bulk size.
 func (e *engine) probe(names []string) probeResult {
 	var line string
 	resp, err := e.send(func(req *http.Request) {
@@ -180,9 +161,6 @@ func (e *engine) probe(names []string) probeResult {
 	return probeResult{fp: fingerprint(resp), resp: resp, line: line, ok: true}
 }
 
-// probeChunk probes a bucket; when the server rejects the size it
-// halves (shrinking the run's bucket) and retries each half. A
-// differing fingerprint is binary-searched for the responsible name.
 func (e *engine) probeChunk(chunk []string, out *[]Discovery) {
 	if len(chunk) == 0 {
 		return
@@ -190,7 +168,7 @@ func (e *engine) probeChunk(chunk []string, out *[]Discovery) {
 	pr := e.probe(chunk)
 	if !pr.ok {
 		if len(chunk) == 1 {
-			return // this name alone breaks the server: skip it
+			return
 		}
 		if len(chunk) >= e.bucket {
 			e.bucket = len(chunk) / 2
@@ -208,12 +186,6 @@ func (e *engine) probeChunk(chunk []string, out *[]Discovery) {
 	}
 }
 
-// bisect narrows a differing bucket to the single name that caused it.
-// A differing singleton is confirmed by a fresh baseline re-send: if
-// the solo response also matches the fresh baseline, the difference
-// was drift, not this name. Halves that both differ are both followed;
-// a chunk that differed but whose halves don't (an interaction effect)
-// is dropped.
 func (e *engine) bisect(chunk []string, pr probeResult, out *[]Discovery) {
 	if len(chunk) == 1 {
 		if fresh, err := e.send(nil); err == nil && pr.fp == fingerprint(fresh) {
@@ -239,8 +211,6 @@ func (e *engine) bisect(chunk []string, pr probeResult, out *[]Discovery) {
 	}
 }
 
-// excerpt is the first 80 bytes of a response body, kept for the
-// discovery evidence.
 func excerpt(body []byte) string {
 	if len(body) > 80 {
 		body = body[:80]
@@ -248,8 +218,6 @@ func excerpt(body []byte) string {
 	return string(body)
 }
 
-// inject adds every name with the run's canary value at the run's
-// injection surface.
 func (e *engine) inject(req *http.Request, names []string) {
 	switch e.where {
 	case WhereURL:
@@ -259,8 +227,6 @@ func (e *engine) inject(req *http.Request, names []string) {
 		}
 		req.URL.RawQuery = q.Encode()
 	case WhereHeaders:
-		// write names verbatim: Go's Header.Set would canonicalize
-		// lowercase candidates into Title-Case on the wire.
 		for _, n := range names {
 			req.Header[n] = []string{e.canary}
 		}
@@ -280,9 +246,6 @@ func (e *engine) inject(req *http.Request, names []string) {
 	}
 }
 
-// injectBody appends names to a urlencoded body, or as top-level keys
-// of a JSON object body; a JSON body that does not parse is left alone
-// (those names then cost one harmless request).
 func (e *engine) injectBody(req *http.Request, names []string) {
 	contentType := req.Header.Get("Content-Type")
 	var body []byte

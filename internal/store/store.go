@@ -1,5 +1,4 @@
-// Package store appends fas's own findings under .odda/fas/: greppable
-// JSONL files, one line per value. fas never writes odda's files.
+// See GLOSSARY.md.
 package store
 
 import (
@@ -22,15 +21,11 @@ const (
 
 var valueFiles = []string{linksFile, wordsFile, candidatesFile, secretsFile}
 
-// Store appends to one fas store dir and remembers what is already on
-// disk so a value is written once per host.
 type Store struct {
 	dir  string
 	seen map[string]map[string]bool
 }
 
-// New opens (creating if needed) the store dir and loads existing
-// (value, host) keys so this session never re-appends them.
 func New(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -45,25 +40,20 @@ func New(dir string) (*Store, error) {
 	return s, nil
 }
 
-// Dir is the store's on-disk location.
 func (s *Store) Dir() string { return s.dir }
 
-// AppendLink records a Link first seen in a Flow.
 func (s *Store) AppendLink(value, host, flowID string) error {
 	return s.appendValue(linksFile, value, host, flowID)
 }
 
-// AppendWord records a harvested Word.
 func (s *Store) AppendWord(value, host, flowID string) error {
 	return s.appendValue(wordsFile, value, host, flowID)
 }
 
-// AppendCandidate records a Candidate parameter name.
 func (s *Store) AppendCandidate(value, host, flowID string) error {
 	return s.appendValue(candidatesFile, value, host, flowID)
 }
 
-// AppendSecret records a Secret with kind and severity.
 func (s *Store) AppendSecret(kind, value, severity, host, flowID string) error {
 	line := map[string]string{
 		"kind":            kind,
@@ -82,12 +72,10 @@ func (s *Store) AppendSecret(kind, value, severity, host, flowID string) error {
 	return nil
 }
 
-// AppendRun appends a guess-run manifest verbatim; runs are never deduped.
 func (s *Store) AppendRun(manifest any) error {
 	return s.appendJSONL(runsFile, manifest)
 }
 
-// CandidatesForHost lists this host's harvested Candidate names, sorted.
 func (s *Store) CandidatesForHost(host string) ([]string, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, candidatesFile))
 	if err != nil {
