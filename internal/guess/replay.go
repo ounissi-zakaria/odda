@@ -108,6 +108,10 @@ func NewSender(o SenderOptions) (*Sender, error) {
 	return &Sender{client: &http.Client{
 		Transport: NewTransport(o.IsH2, o.Insecure, o.ProxyURL),
 		Timeout:   o.Timeout,
+		// See ADR-0006.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}}, nil
 }
 

@@ -183,6 +183,33 @@ func TestGuessDiscoversHeaderName(t *testing.T) {
 	}
 }
 
+func TestGuessDiscoversHeaderTriggeringSelfRedirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scheme-Override") != "" {
+			http.Redirect(w, r, r.URL.String(), http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	sender, err := guess.NewSender(guess.SenderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := guess.RunGuess(sender, newTarget(t, srv, "GET", "/app", nil, nil), guess.RunOptions{
+		Where:      guess.WhereHeaders,
+		Candidates: append([]string{"X-Scheme-Override"}, fillers...),
+		BucketSize: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Discovered) != 1 || res.Discovered[0].Name != "X-Scheme-Override" {
+		t.Fatalf("discovered = %+v", res.Discovered)
+	}
+}
+
 func TestGuessDiscoversBodyParam(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
