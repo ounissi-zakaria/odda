@@ -1,0 +1,57 @@
+# odda-fas
+
+A Go MCP tool that works cooperatively with odda: it watches captured traffic,
+harvests vocabulary and links from it, and guesses hidden parameters on
+request.
+
+## Language
+
+**FAS**:
+The name of this tool. Never expanded — it is not an acronym.
+_Avoid_: any expansion of "fas"
+
+**Flow**:
+One captured HTTP exchange as odda records it (one line in `flows.jsonl`, one
+read-only dir under `flows/`). Odda's term, used unchanged; FAS reads Flows and
+never writes them.
+_Avoid_: transaction, capture entry
+
+**Store**:
+FAS's own persisted output under `.odda/fas/` inside odda's data dir —
+harvested vocabulary, links, and guess-run records as append-only greppable
+files. Never written into odda's own files.
+_Avoid_: database, cache
+
+**Watcher**:
+The background ingestion that processes each Flow as it lands, without any
+agent action. FAS's passive half. Forward-only from its own start: Flows that
+land while no FAS session is live are never harvested.
+_Avoid_: extractor, tailer, scanner (odda's scanner is odda's)
+
+**Link**:
+Any URL or path reference found in captured content.
+_Avoid_: endpoint, hidden path, route
+
+**Secret**:
+A credential-like value found in captured content, recorded with a kind and
+severity.
+_Avoid_: leak, sensitive data
+
+**Word**:
+Any token harvested from captured traffic; the raw material of guessing.
+_Avoid_: term, string
+
+**Wordlist**:
+A file of parameter names. FAS bundles the core lists (param-miner's,
+Apache-2.0, attributed); anything heavier stays out of the repo and is
+referenced by path on a guess run.
+_Avoid_: dictionary, bundled list
+
+**Candidate**:
+A parameter name believed worth guessing — from structural harvest (JSON keys,
+form names, query keys in links), from Words, or from a Wordlist.
+_Avoid_: potential parameter
+
+**Guess run**:
+One execution of the guess tool against one captured Flow.
+_Avoid_: attack, scan
