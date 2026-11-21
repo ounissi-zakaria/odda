@@ -144,6 +144,33 @@ func TestGuessToolRejectsBadWhere(t *testing.T) {
 	}
 }
 
+func TestParseGuessArgs(t *testing.T) {
+	in, err := parseGuessArgs([]string{
+		"-flow", "00042", "-where", "url", "-max-candidates", "5",
+		"-delay-ms", "10", "-proxy", "http://127.0.0.1:8080", "-insecure",
+		"-wordlists", "a.txt,b.txt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.FlowID != "00042" || in.Where != "url" || in.MaxCandidates != 5 ||
+		in.DelayMs != 10 || in.ProxyURL != "http://127.0.0.1:8080" || !in.Insecure {
+		t.Fatalf("input = %+v", in)
+	}
+	if len(in.Wordlists) != 2 || in.Wordlists[0] != "a.txt" || in.Wordlists[1] != "b.txt" {
+		t.Fatalf("wordlists = %v", in.Wordlists)
+	}
+}
+
+func TestParseGuessArgsRequiresFlowAndWhere(t *testing.T) {
+	if _, err := parseGuessArgs([]string{"-where", "url"}); err == nil {
+		t.Fatal("expected error for missing -flow")
+	}
+	if _, err := parseGuessArgs([]string{"-flow", "00042", "-where", "nope"}); err == nil {
+		t.Fatal("expected error for invalid -where")
+	}
+}
+
 func writeFlowFixture(t *testing.T, dataDir, host string, port int) {
 	t.Helper()
 	flowsDir := filepath.Join(dataDir, "flows")

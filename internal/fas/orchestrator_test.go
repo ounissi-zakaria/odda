@@ -1,6 +1,7 @@
 package fas_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"odda-fas/internal/fas"
@@ -69,7 +71,7 @@ func TestGuessRunUsesWordlistFileAndWritesManifest(t *testing.T) {
 	}
 	orch := fas.New(dataDir, st)
 
-	res, runID, err := orch.Guess(fas.GuessInput{
+	res, runID, err := orch.Guess(context.Background(), fas.GuessInput{
 		FlowID:    "00042",
 		Where:     "url",
 		Wordlists: []string{wordlist},
@@ -88,15 +90,26 @@ func TestGuessRunUsesWordlistFileAndWritesManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	runLines := strings.Split(strings.TrimSpace(string(manifestBytes)), "\n")
+	if len(runLines) != 2 {
+		t.Fatalf("runs.jsonl lines = %d", len(runLines))
+	}
+	var running map[string]any
+	if err := json.Unmarshal([]byte(runLines[0]), &running); err != nil {
+		t.Fatalf("running line not valid JSON: %v", err)
+	}
+	if running["run_id"] != runID || running["status"] != "running" {
+		t.Fatalf("running line = %v", running)
+	}
 	var manifest map[string]any
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
+	if err := json.Unmarshal([]byte(runLines[len(runLines)-1]), &manifest); err != nil {
 		t.Fatalf("manifest not valid JSON: %v", err)
 	}
 	if manifest["run_id"] != runID || manifest["flow_id"] != "00042" || manifest["host"] != host {
 		t.Fatalf("manifest identity = %v", manifest)
 	}
-	if manifest["where"] != "url" {
-		t.Fatalf("manifest where = %v", manifest["where"])
+	if manifest["where"] != "url" || manifest["status"] != "ok" {
+		t.Fatalf("manifest where/status = %v %v", manifest["where"], manifest["status"])
 	}
 	if manifest["requests_sent"].(float64) < 3 {
 		t.Fatalf("manifest requests_sent = %v", manifest["requests_sent"])
@@ -113,6 +126,21 @@ func TestGuessRunUsesWordlistFileAndWritesManifest(t *testing.T) {
 	ev, ok := first["evidence"].(map[string]any)
 	if !ok || ev["request_line"] == nil || ev["body_excerpt"] == nil {
 		t.Fatalf("discovery evidence missing: %v", first)
+	}
+
+	progressBytes, err := os.ReadFile(filepath.Join(fasDir, "progress.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progress map[string]any
+	if err := json.Unmarshal(progressBytes, &progress); err != nil {
+		t.Fatalf("progress not valid JSON: %v", err)
+	}
+	if progress["run_id"] != runID || progress["status"] != "ok" {
+		t.Fatalf("progress = %v", progress)
+	}
+	if progress["sent"].(float64) < 3 {
+		t.Fatalf("progress sent = %v", progress["sent"])
 	}
 }
 
@@ -137,7 +165,7 @@ func TestGuessHeadersPoolIncludesWafNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	orch := fas.New(dataDir, st)
-	res, _, err := orch.Guess(fas.GuessInput{FlowID: "00042", Where: "headers"})
+	res, _, err := orch.Guess(context.Background(), fas.GuessInput{FlowID: "00042", Where: "headers"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +192,7 @@ func TestGuessRunUsesStoreCandidates(t *testing.T) {
 	}
 	orch := fas.New(dataDir, st)
 
-	res, _, err := orch.Guess(fas.GuessInput{FlowID: "00042", Where: "url"})
+	res, _, err := orch.Guess(context.Background(), fas.GuessInput{FlowID: "00042", Where: "url"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +208,7 @@ func TestGuessRunUnknownFlowID(t *testing.T) {
 		t.Fatal(err)
 	}
 	orch := fas.New(filepath.Join(root, ".odda"), st)
-	if _, _, err := orch.Guess(fas.GuessInput{FlowID: "99999", Where: "url"}); err == nil {
+	if _, _, err := orch.Guess(context.Background(), fas.GuessInput{FlowID: "99999", Where: "url"}); err == nil {
 		t.Fatal("expected error for unknown flow")
 	}
 }

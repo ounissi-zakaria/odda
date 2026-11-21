@@ -3,6 +3,7 @@ package guess
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
@@ -116,22 +117,28 @@ func NewSender(o SenderOptions) (*Sender, error) {
 }
 
 type Response struct {
-	Status int
-	Body   []byte
-	Header http.Header
+	Status      int
+	Body        []byte
+	Header      http.Header
+	BusterName  string
+	BusterValue string
 }
 
-func (s *Sender) Send(t Target, mutate func(*http.Request)) (Response, error) {
-	req, err := http.NewRequest(t.Method, t.BaseURL(), bytes.NewReader(t.Body))
+func (s *Sender) Send(ctx context.Context, t Target, mutate func(*http.Request)) (Response, error) {
+	req, err := http.NewRequestWithContext(ctx, t.Method, t.BaseURL(), bytes.NewReader(t.Body))
 	if err != nil {
 		return Response{}, err
 	}
 	for _, h := range t.Headers {
 		req.Header.Set(h[0], h[1])
 	}
-	q := req.URL.Query()
-	q.Set("fas_"+randHex(), randHex())
-	req.URL.RawQuery = q.Encode()
+	req.Header.Del("Accept-Encoding")
+	name := "fas_" + randHex()
+	value := randHex()
+	if req.URL.RawQuery != "" {
+		req.URL.RawQuery += "&"
+	}
+	req.URL.RawQuery += name + "=" + value
 	if mutate != nil {
 		mutate(req)
 	}
@@ -144,7 +151,7 @@ func (s *Sender) Send(t Target, mutate func(*http.Request)) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	return Response{Status: resp.StatusCode, Body: body, Header: resp.Header}, nil
+	return Response{Status: resp.StatusCode, Body: body, Header: resp.Header, BusterName: name, BusterValue: value}, nil
 }
 
 func randHex() string {

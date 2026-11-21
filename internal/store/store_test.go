@@ -119,6 +119,26 @@ func TestAppendRunWritesVerbatimJSON(t *testing.T) {
 	}
 }
 
+func TestWriteProgressRewritesInPlace(t *testing.T) {
+	s := newTestStore(t)
+	for _, sent := range []int{1, 25, 50} {
+		if err := s.WriteProgress(map[string]any{"run_id": "r1", "sent": sent}); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(s.Dir(), "progress.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["run_id"] != "r1" || got["sent"] != float64(sent) {
+			t.Fatalf("progress = %q", data)
+		}
+	}
+}
+
 func TestCandidatesForHostReturnsOnlyThatHost(t *testing.T) {
 	s := newTestStore(t)
 	for _, c := range []struct{ name, host string }{

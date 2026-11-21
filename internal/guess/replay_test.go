@@ -1,6 +1,7 @@
 package guess_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -124,7 +125,7 @@ func TestSendAddsCacheBusterAndInjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := sender.Send(target, func(req *http.Request) {
+	resp, err := sender.Send(context.Background(), target, func(req *http.Request) {
 		q := req.URL.Query()
 		q.Set("debug", "zwrtxqva")
 		req.URL.RawQuery = q.Encode()
@@ -155,7 +156,7 @@ func TestSendErrorWhenTargetUnreachable(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := guess.Target{Scheme: "http", Host: "127.0.0.1", Port: 1, Method: "GET", Path: "/"}
-	if _, err := sender.Send(target, nil); err == nil {
+	if _, err := sender.Send(context.Background(), target, nil); err == nil {
 		t.Fatal("expected send error on unreachable target")
 	}
 }

@@ -29,6 +29,4 @@ Store, the flowstore reader, the replay client, the guess engine.
 The one tool description states the name-level contract and cites nothing
 repo-internal; the reader is an agent with no repo access. Input
 constraints live in the jsonschema tags; results teach their own shape —
-the guess result is `{run_id, requests_sent, discovered}` and `runs.jsonl`
-carries the run manifest — and everything passive is greppable files
-under `.odda/fas/`, never tools (ADR-0002).
+the guess result is `{run_id, requests_sent, discovered, notes, cancelled}` and `runs.jsonl` carries the run manifest — and everything passive is greppable files under `.odda/fas/`, never tools (ADR-0002).

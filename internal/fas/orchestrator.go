@@ -1,6 +1,7 @@
 package fas
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -18,6 +19,7 @@ type GuessInput struct {
 	Insecure      bool
 	ProxyURL      string
 	DelayMs       int
+	Progress      func(sent int)
 }
 
 type Orchestrator struct {
@@ -30,7 +32,8 @@ func New(dataDir string, st *store.Store) *Orchestrator {
 	return &Orchestrator{dataDir: dataDir, reader: flowstore.NewReader(dataDir), store: st}
 }
 
-func (o *Orchestrator) Guess(in GuessInput) (guess.RunResult, string, error) {
+// See ADR-0007.
+func (o *Orchestrator) Guess(ctx context.Context, in GuessInput) (guess.RunResult, string, error) {
 	rec, err := o.findFlow(in.FlowID)
 	if err != nil {
 		return guess.RunResult{}, "", err
@@ -46,26 +49,62 @@ func (o *Orchestrator) Guess(in GuessInput) (guess.RunResult, string, error) {
 		return guess.RunResult{}, "", err
 	}
 
+	runID := newRunID()
+	if err := o.store.AppendRun(map[string]any{
+		"run_id":           runID,
+		"ts":               time.Now().UTC().Format(time.RFC3339),
+		"flow_id":          in.FlowID,
+		"host":             rec.Host,
+		"where":            string(in.Where),
+		"candidates_count": len(candidates),
+		"status":           "running",
+	}); err != nil {
+		return guess.RunResult{}, runID, fmt.Errorf("run %s: running manifest not recorded: %w", runID, err)
+	}
+
 	sender, err := guess.NewSender(guess.SenderOptions{
 		IsH2:     target.IsH2,
 		Insecure: in.Insecure,
 		ProxyURL: in.ProxyURL,
 	})
 	if err != nil {
-		return guess.RunResult{}, "", err
+		return guess.RunResult{}, runID, err
 	}
 
 	start := time.Now()
-	result, err := guess.RunGuess(sender, target, guess.RunOptions{
+	result, err := guess.RunGuess(ctx, sender, target, guess.RunOptions{
 		Where:      in.Where,
 		Candidates: candidates,
 		Delay:      time.Duration(in.DelayMs) * time.Millisecond,
+		Progress: func(sent int) {
+			if in.Progress != nil {
+				in.Progress(sent)
+			}
+			if sent > 1 && sent%25 != 0 {
+				return
+			}
+			_ = o.store.WriteProgress(map[string]any{
+				"run_id": runID,
+				"where":  string(in.Where),
+				"sent":   sent,
+				"ts":     time.Now().UTC().Format(time.RFC3339),
+			})
+		},
 	})
 	if err != nil {
-		return guess.RunResult{}, "", err
+		_ = o.store.AppendRun(map[string]any{
+			"run_id": runID,
+			"ts":     time.Now().UTC().Format(time.RFC3339),
+			"status": "error",
+			"error":  err.Error(),
+		})
+		return guess.RunResult{}, runID, err
 	}
 
-	runID := newRunID()
+	status := "ok"
+	if result.Cancelled {
+		status = "cancelled"
+	}
 	manifest := map[string]any{
 		"run_id":           runID,
 		"ts":               time.Now().UTC().Format(time.RFC3339),
@@ -81,10 +120,19 @@ func (o *Orchestrator) Guess(in GuessInput) (guess.RunResult, string, error) {
 		"requests_sent":    result.RequestsSent,
 		"duration_ms":      time.Since(start).Milliseconds(),
 		"discovered":       result.Discovered,
+		"notes":            result.Notes,
+		"status":           status,
 	}
 	if err := o.store.AppendRun(manifest); err != nil {
 		return result, runID, fmt.Errorf("run %s: manifest not recorded: %w", runID, err)
 	}
+	_ = o.store.WriteProgress(map[string]any{
+		"run_id": runID,
+		"where":  string(in.Where),
+		"sent":   result.RequestsSent,
+		"status": status,
+		"ts":     time.Now().UTC().Format(time.RFC3339),
+	})
 	return result, runID, nil
 }
 

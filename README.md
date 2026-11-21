@@ -19,12 +19,18 @@ It is not an acronym.
 - **Active (the guess tool)** — one tool:
   `guess(flow_id, where: url|body|cookies|headers, …)`. Replays the Flow
   in its captured protocol (h1 as h1, h2 as h2), packs up to 1024
-  candidates per request, binary-searches differing responses to the
-  single responsible name, and confirms each with a solo re-send against
-  a fresh baseline. Sends dial direct — never through odda's proxy —
-  and every request carries a fresh cache-buster. On HTTP/2 Flows,
-  header names are protocol-forced lowercase, so header-case probing is
-  impossible there.
+  candidates per request, and pairs every probe with a same-shape
+  junk-name control: a name is only reported when its response differs
+  from its control beyond masking both sides' injected names, so input
+  that is merely reflected (query echo, natural occurrences in the page)
+  is not reported. Sends dial direct — never through odda's proxy —
+  and every request carries a fresh cache-buster; response bodies arrive
+  decompressed. A run appends a `status:running` line to `runs.jsonl`,
+  rewrites `progress.json` every 25 requests, and honors cancellation.
+  On HTTP/2 Flows, header names are protocol-forced lowercase, so
+  header-case probing is impossible there. The same pipeline runs
+  without MCP: `odda-fas guess -flow <id> -where <where>` streams
+  per-request progress to stderr and the result JSON to stdout.
 
 There are deliberately no query tools: everything passive is a greppable
 JSONL file under `.odda/fas/` — `links.jsonl`, `words.jsonl`,

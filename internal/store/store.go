@@ -17,6 +17,7 @@ const (
 	candidatesFile = "candidates.jsonl"
 	secretsFile    = "secrets.jsonl"
 	runsFile       = "runs.jsonl"
+	progressFile   = "progress.json"
 )
 
 var valueFiles = []string{linksFile, wordsFile, candidatesFile, secretsFile}
@@ -74,6 +75,18 @@ func (s *Store) AppendSecret(kind, value, severity, host, flowID string) error {
 
 func (s *Store) AppendRun(manifest any) error {
 	return s.appendJSONL(runsFile, manifest)
+}
+
+func (s *Store) WriteProgress(v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(s.dir, progressFile+".tmp")
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.dir, progressFile))
 }
 
 func (s *Store) CandidatesForHost(host string) ([]string, error) {

@@ -56,3 +56,18 @@ _Avoid_: potential parameter
 **Guess run**:
 One execution of the guess tool against one captured Flow.
 _Avoid_: attack, scan
+
+**Canary**:
+The random value a guess run injects under every candidate name.
+_Avoid_: payload, marker
+
+**Cache-buster**:
+The fresh random query parameter every replay carries, so no probe lands on a
+warm cache entry.
+_Avoid_: nonce, buster param
+
+**Junk control**:
+The same-shape random name sent alongside a candidate bucket; a response that
+differs from its junk control beyond masking both sides' injected names is
+the discovery signal, and echo alone is not (ADR-0007).
+_Avoid_: fail attack, control request
