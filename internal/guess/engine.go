@@ -127,6 +127,7 @@ type engine struct {
 	delay      time.Duration
 	sent       int
 	baselines  []Fingerprint
+	statusOnly bool
 	pool       map[string]bool
 	ctx        context.Context
 	progress   func(sent int)
@@ -173,6 +174,9 @@ func RunGuess(ctx context.Context, sender *Sender, target Target, opts RunOption
 		i = end
 	}
 	var notes []string
+	if e.statusOnly {
+		notes = append(notes, e.baselineNote())
+	}
 	if e.suppressed > 0 && len(out) == 0 {
 		notes = append(notes, fmt.Sprintf("%d probe responses matched same-shape junk controls; reflected-only input is not reported as discovered", e.suppressed))
 	}
@@ -189,13 +193,23 @@ func (e *engine) recordBaselines() error {
 		}
 		resp, err := e.send(nil)
 		if err == nil {
-			e.baselines = append(e.baselines, fingerprint(resp))
+			e.baselines = append(e.baselines, maskedFingerprint(resp, nil))
 		}
 	}
 	if !e.cancelled && len(e.baselines) < 2 {
 		return fmt.Errorf("target %s did not return two baseline responses", e.target.BaseURL())
 	}
+	if !e.cancelled {
+		e.statusOnly = e.baselines[0] != e.baselines[1]
+	}
 	return nil
+}
+
+func (e *engine) baselineNote() string {
+	if e.baselines[0].Status != e.baselines[1].Status {
+		return fmt.Sprintf("baseline replays returned status codes %d and %d: the target rewrites every response, so probes are compared by status code only and even status-level discoveries are unreliable on this flow", e.baselines[0].Status, e.baselines[1].Status)
+	}
+	return "baseline replays differ from each other: the target rewrites every response, so probes are compared by status code only; body-level differences are unrecoverable on this flow"
 }
 
 func (e *engine) send(mutate func(*http.Request)) (Response, error) {
@@ -252,6 +266,12 @@ func (e *engine) probe(names []string) probeResult {
 		return probeResult{}
 	}
 	tokens := append(append([]string{}, names...), junk...)
+	if e.statusOnly {
+		if resp.Status == ctl.Status {
+			return probeResult{ok: true}
+		}
+		return probeResult{fp: fingerprint(resp), resp: resp, line: line, differs: true, ok: true}
+	}
 	fp := maskedFingerprint(resp, tokens)
 	if fp == maskedFingerprint(ctl, tokens) {
 		if reflectsInput(resp.Body, e.canary, names) {

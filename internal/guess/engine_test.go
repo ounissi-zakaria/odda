@@ -460,3 +460,102 @@ func TestGuessEchoSuppressedThroughGzipResponse(t *testing.T) {
 		t.Fatalf("requests_sent = %d", res.RequestsSent)
 	}
 }
+
+func TestGuessNondeterministicBodyReportsOnlyStatusChangers(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("boom") != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("BOOM-ERROR"))
+			return
+		}
+		_, _ = w.Write([]byte("REQ-" + strconv.FormatInt(n.Add(1), 10)))
+	}))
+	defer srv.Close()
+
+	cands := append([]string{}, fillers[:5]...)
+	cands = append(cands, "boom")
+	cands = append(cands, fillers[5:]...)
+
+	sender, err := guess.NewSender(guess.SenderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := guess.RunGuess(context.Background(), sender, newTarget(t, srv, "POST", "/api", nil, nil), guess.RunOptions{
+		Where:      guess.WhereHeaders,
+		Candidates: cands,
+		BucketSize: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Discovered) != 1 || res.Discovered[0].Name != "boom" || res.Discovered[0].Status != 500 {
+		t.Fatalf("discovered = %+v", res.Discovered)
+	}
+	if res.Discovered[0].Evidence.BodyExcerpt != "BOOM-ERROR" {
+		t.Fatalf("evidence body excerpt = %q", res.Discovered[0].Evidence.BodyExcerpt)
+	}
+	if len(res.Notes) == 0 || !strings.Contains(res.Notes[0], "baseline replays differ") {
+		t.Fatalf("notes = %v", res.Notes)
+	}
+	if res.RequestsSent < 8 || res.RequestsSent > 30 {
+		t.Fatalf("requests_sent = %d", res.RequestsSent)
+	}
+}
+
+func TestGuessNondeterministicBodyWithoutStatusChangersDiscoversNothing(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("REQ-" + strconv.FormatInt(n.Add(1), 10)))
+	}))
+	defer srv.Close()
+
+	sender, err := guess.NewSender(guess.SenderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := guess.RunGuess(context.Background(), sender, newTarget(t, srv, "GET", "/app", nil, nil), guess.RunOptions{
+		Where:      guess.WhereHeaders,
+		Candidates: fillers,
+		BucketSize: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Discovered) != 0 {
+		t.Fatalf("discovered = %+v", res.Discovered)
+	}
+	if len(res.Notes) == 0 || !strings.Contains(res.Notes[0], "baseline replays differ") {
+		t.Fatalf("notes = %v", res.Notes)
+	}
+	if res.RequestsSent > 12 {
+		t.Fatalf("requests_sent = %d", res.RequestsSent)
+	}
+}
+
+func TestGuessFlappingBaselineStatusesAreNoted(t *testing.T) {
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1)%2 == 0 {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	sender, err := guess.NewSender(guess.SenderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := guess.RunGuess(context.Background(), sender, newTarget(t, srv, "GET", "/app", nil, nil), guess.RunOptions{
+		Where:      guess.WhereHeaders,
+		Candidates: fillers[:3],
+		BucketSize: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Notes) == 0 || !strings.Contains(res.Notes[0], "status codes 200 and 500") {
+		t.Fatalf("notes = %v", res.Notes)
+	}
+}

@@ -45,3 +45,25 @@ notes, requests_sent) at the end, with `.odda/fas/progress.json` rewritten
 every 25 requests. The MCP tool context is plumbed through
 `Orchestrator.Guess` into the engine's send loop, so cancelling the tool
 call stops the run within one request and lands a partial manifest.
+
+Third flood family, found live on matalan.co.uk
+`POST /api/commerce?operation=ClientInit`: every response embeds fresh
+per-request state (a `basket.id` of `<uuid>:<epoch-ms>`, a per-request
+`ray`, a rotating backend `server`), so a probe can never equal its control
+no matter what is masked. The bisect descended to every name it touched;
+the run was cancelled at 3663 requests with 928 discoveries of which 926
+were noise. The two that were real (an honored `x-http-method-override`
+and a `sec-websocket-version` that crashes the platform's 404 handler)
+were real only because they flip the status code — the one response
+property a per-request rewrite cannot fake.
+
+The engine already pays for two baseline replays before the pool; they now
+decide the comparison surface. Each baseline is masked for its own
+cache-buster and the pair is compared: equal → full masked body-diff as
+before; different → the run degrades to status-code-only comparison and
+carries a note, in the same spirit as the suppressed-reflection note — a
+degraded result is a statement about the target, not a clean bill of
+health. When the two baselines return different status codes even the
+degraded comparison is noise, and the note says that too. Body-level
+differences on a rewriting flow remain a blind spot, kin to the unkeyed
+`utm_content`.

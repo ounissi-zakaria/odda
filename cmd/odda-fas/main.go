@@ -29,7 +29,10 @@ const toolDescription = "Guess hidden parameters on a captured odda Flow: replay
 	"it in its captured protocol with buckets of Candidate names, then binary-search " +
 	"any differing response down to the single responsible name. Every probe is " +
 	"paired with a same-shape junk-name control, so input that is merely reflected in " +
-	"the response is not reported. Sends dial direct (never through odda's proxy) and " +
+	"the response is not reported. Two baseline replays decide the comparison surface: " +
+	"when they differ from each other (a target that rewrites every response), probes " +
+	"are compared by status code only and the result notes it, since body diffs on " +
+	"such a flow are noise. Sends dial direct (never through odda's proxy) and " +
 	"carry a fresh cache-buster on every request. Each run appends a status:running line " +
 	"to .odda/fas/runs.jsonl at start and a completion line at the end, and rewrites " +
 	".odda/fas/progress.json every 25 requests; cancelling the tool call stops the run. " +
