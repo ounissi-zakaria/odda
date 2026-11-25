@@ -171,26 +171,3 @@ async def test_empty_request_file_is_rejected(odda_session) -> None:
         await h.call("request_new", {"name": "empty-test", "host": "127.0.0.1"})
         err = await h.call_error("request_send", {"name": "empty-test", "timeout": 5})
         assert "Request file is empty" in err
-
-
-async def test_excluded_content_type_body_is_stored(odda_session) -> None:
-    async with odda_session() as h, dyn_server() as dyn:
-        await h.call(
-            "request_new", {"name": "img-test", "host": "127.0.0.1", "port": dyn.port}
-        )
-        h.write_request(
-            "img-test",
-            b"GET /a?body=secret-file-contents&status=200&header=Content-Type:image/jpeg"
-            b" HTTP/1.1\r\n"
-            + f"Host: 127.0.0.1:{dyn.port}\r\n".encode()
-            + b"Connection: close\r\n\r\n",
-        )
-
-        sc = await h.call(
-            "request_send", {"name": "img-test", "insecure": True, "timeout": 10}
-        )
-        assert sc["status_code"] == 200
-        assert sc["body_file"].endswith("response_body.jpeg")
-
-        body = (h.data_dir / "flows" / sc["id"] / "response_body.jpeg").read_bytes()
-        assert body == b"secret-file-contents"

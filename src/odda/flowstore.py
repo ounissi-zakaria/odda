@@ -16,13 +16,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-EXCLUDED_CONTENT_TYPES: tuple[str, ...] = (
-    "font/",
-    "video/",
-    "audio/",
-    "image/",
-)
-
 _MIME_TO_EXT: dict[str, str] = {
     "application/json": ".json",
     "application/javascript": ".js",
@@ -117,10 +110,6 @@ def set_data_dir(path: Path | str) -> None:
 
 def _flows_dir() -> Path:
     return DATA_DIR / "flows"
-
-
-def should_store_body(content_type: str | None) -> bool:
-    return not content_type or not content_type.startswith(EXCLUDED_CONTENT_TYPES)
 
 
 def _mime_to_ext(content_type: str | None) -> str:
@@ -224,7 +213,6 @@ class FlowRecordWriter:
         body_bytes: bytes | None,
         content_type: str | None,
         total_duration_ms: float | None,
-        keep_body: bool = False,
         browser_id: str | None = None,
         ws: bool = False,
     ) -> dict[str, Any]:
@@ -233,7 +221,7 @@ class FlowRecordWriter:
 
         body_file: str | None = None
         body_sha256: str | None = None
-        if body_bytes is not None and (keep_body or should_store_body(content_type)):
+        if body_bytes is not None:
             ext = _mime_to_ext(content_type)
             body_name = f"response_body{ext}"
             # See ADR-0045.
@@ -430,7 +418,7 @@ class FlowFileAddon:
             self._ws_flows[flow.id] = flow_id
 
         content_type = response.headers.get("Content-Type", "")
-        body_bytes = response.content if should_store_body(content_type) else None
+        body_bytes = response.content
 
         total_duration_ms: float | None = None
         if response.timestamp_end and request.timestamp_start:

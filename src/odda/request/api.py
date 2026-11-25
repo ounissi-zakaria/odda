@@ -171,7 +171,6 @@ async def send(
             body_bytes=decoded_body,
             content_type=raw.content_type,
             total_duration_ms=duration_ms,
-            keep_body=True,
         )
 
     except Exception as exc:
@@ -289,7 +288,6 @@ async def send_pipeline(
             body_bytes=decoded_body,
             content_type=raw.content_type,
             total_duration_ms=duration_ms,
-            keep_body=True,
         )
 
     try:
@@ -385,7 +383,6 @@ def _write_concurrent_results(
                     body_bytes=decoded_body,
                     content_type=result.content_type,
                     total_duration_ms=duration_ms,
-                    keep_body=True,
                 )
             )
     return records
