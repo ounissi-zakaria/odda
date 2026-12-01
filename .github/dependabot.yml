@@ -11,3 +11,22 @@ updates:
       actions:
         patterns: ["*"]
         update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The embedded browser driver: patchright stays pinned exact by hand (a bump
+  # needs the chromeargs drift audit), so only its own transitive deps group here.
+  - package-ecosystem: npm
+    directory: "/internal/driverjs"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-name: "patchright*"
+        update-type: "version-update:semver-patch"
