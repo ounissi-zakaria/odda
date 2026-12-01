@@ -203,7 +203,7 @@ Pool order (Param Miner): target response keys → method-flip keys (non-GET, on
 
 ### testfix (fixtures agent)
 
-Go helpers under `internal/testfix` used by `tests/e2e`: `DynServer(t)` (HTTPS h1+h2, `?body=&status=&header=&gzip=1`, self-signed cert at launch), `FileServer(t, dir)`, `ScriptServer(t, Script)` for raw-socket scripts (ports of `ws_echo_plain.py`, `echo_path_h2server.py`, `ws_header_h2server.py`, `slow_load_server.py`, `close_after_first_server.py`, `close_without_response_server.py`), `ForwardProxy(t)`, `H2CookieClient(...)` (port of `h2_cookie_client.py`), `SelfSignedCert(t)`, `TempConfigHome(t)` with a minimal base profile, `Curl(t, args...)`.
+Go helpers under `internal/testfix` (written; import them, do not re-derive): `DynServer(t)` (HTTPS h1+h2, `?body=&status=&header=&gzip=1`, websocket echo; `DynServerWithRaceDir(t, dir)` adds `?race=<id>`), `WSEchoPlain(t)`, `EchoPathH2Server(t, cert, key)` (echoes `:path` verbatim), `WSHeaderH2Server(t, cert, key)` (h2 header value with a leading space), `SlowLoadServer(t, siteDir)`, `CloseAfterFirstServer(t)`, `CloseWithoutResponseServer(t)`, `ForwardProxy(t, logPath, requireAuth)`, `H2CookieClient(t, proxyURL, host, port, path)` (two cookie fragments through the proxy), `SelfSignedCert(t) (cert, key)`, `TempConfigHome(t)` (temp `ODDA_CONFIG_HOME` with an empty `chrome-profile`), `Curl(t, url, proxy, extra...)` (`CurlResult{Stdout, Stderr, ExitCode}`), `FileServer(t, dir)`, `FixtureSite(t, filenames, indexBody)` (`Path == "/site1"`), `FixturesDir()`. Every `*Server` has `Port`, `Path`, `Base()`, `TLSBase()`, `Stop()`.
 
 ## e2e module ownership (port intent, one Go test file per Python module, same slug)
 
