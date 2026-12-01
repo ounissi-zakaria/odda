@@ -1,0 +1,267 @@
+package fas
+
+import (
+	"reflect"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func keyNames(keys []key) []string {
+	out := make([]string, len(keys))
+	for i, k := range keys {
+		out[i] = k.name
+	}
+	return out
+}
+
+func TestWordsTokenizesBothSplits(t *testing.T) {
+	got := Words([]byte("Payments API v2: user-id and payment_status!"))
+	want := []string{"Payments", "API", "v2", "user-id", "and", "payment_status", "user", "id", "payment", "status"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Words = %v, want %v", got, want)
+	}
+}
+
+func TestWordsHaveNoMinimumLength(t *testing.T) {
+	got := Words([]byte("a bb ccc dd-ee"))
+	want := []string{"a", "bb", "ccc", "dd-ee", "dd", "ee"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Words = %v, want %v", got, want)
+	}
+}
+
+func TestWordsKeepDotsAndUnderscoresInFirstSplit(t *testing.T) {
+	got := Words([]byte("  config.debug_mode,,x.y  "))
+	want := []string{"config.debug_mode", "x.y", "config", "debug", "mode", "x", "y"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Words = %v, want %v", got, want)
+	}
+	if Words(nil) != nil || Words([]byte(" , ;")) != nil {
+		t.Fatalf("empty input must yield no words: %v %v", Words(nil), Words([]byte(" , ;")))
+	}
+}
+
+func TestJSONKeysNestedParentChild(t *testing.T) {
+	body := []byte(`{"user":{"name":"x","roles":["a"]},"pageSize":10,"users":[{"id":1}]}`)
+	got := keyNames(bodyKeys("application/json", body))
+	want := []string{"user", "user[name]", "user[roles]", "pageSize", "users", "users[id]"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("JSON keys = %v, want %v", got, want)
+	}
+}
+
+func TestJSONKeysRecordFlagValues(t *testing.T) {
+	body := []byte(`{"debug": true, "nested": {"trace": 0, "on": "false", "n": 1.5, "e": 1.0}, "count": 1, "nil": null, "arr": [false, {"x": "1"}]}`)
+	got := bodyKeys("application/json; charset=utf-8", body)
+	want := []key{
+		{name: "debug", flag: "true"}, {name: "nested"}, {name: "nested[trace]", flag: "0"}, {name: "nested[on]", flag: "false"},
+		{name: "nested[n]"}, {name: "nested[e]"}, {name: "count", flag: "1"}, {name: "nil"}, {name: "arr"}, {name: "arr[x]", flag: "1"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %+v, want %+v", got, want)
+	}
+}
+
+func TestJSONKeysMalformedBodyYieldsNothing(t *testing.T) {
+	if got := jsonKeys([]byte(`{"a": 1, `)); got != nil {
+		t.Fatalf("malformed JSON keys = %v", got)
+	}
+	if got := jsonKeys([]byte(`"just a string"`)); got != nil {
+		t.Fatalf("root primitive keys = %v", got)
+	}
+}
+
+func TestBodyKeysParsesJSONShapedPlainBodies(t *testing.T) {
+	got := keyNames(bodyKeys("text/plain", []byte(` {"limit": 10, "q": {"deep": false}}`)))
+	want := []string{"limit", "q", "q[deep]"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+	if got := bodyKeys("text/plain", []byte(`hello {"a": 1}`)); got != nil {
+		t.Fatalf("non-JSON plain body keys = %v", got)
+	}
+	if got := bodyKeys("text/html", []byte(`{"a": 1}`)); len(got) != 0 {
+		t.Fatalf("HTML bodies never take the JSON path: %v", got)
+	}
+}
+
+func TestHTMLFormAndHrefCandidates(t *testing.T) {
+	body := []byte(`<html><body>
+<form><input name="username"><textarea name="bio"></textarea>
+<select name="country"></select><button name="go"></button></form>
+<a href='/x?a=1&b=2'>link</a><a href='/y'>nolink</a>
+</body></html>`)
+	got := keyNames(bodyKeys("text/html", body))
+	want := []string{"username", "bio", "country", "go", "a", "b"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("HTML candidates = %v, want %v", got, want)
+	}
+}
+
+func TestHTMLKeysFromScriptAndFlagValues(t *testing.T) {
+	body := []byte(`<html><body>
+<a href="/x?debug=true&page=2&keep=no">go</a>
+<input name="verbose" value="false"><input name="q" value="hello"><input name="empty">
+<select name="mode" value="true"></select>
+<script src="/app.js"></script>
+<script>var cfg = {"limit": 10, "offset": 0, "user_id": "u"}; init(cfg);</script>
+<script type="application/json">{"bootstrap": true}</script>
+</body></html>`)
+	got := bodyKeys("text/html", body)
+	want := []key{
+		{name: "verbose", flag: "false"}, {name: "q"}, {name: "empty"}, {name: "mode"},
+		{name: "debug", flag: "true"}, {name: "page"}, {name: "keep"},
+		{name: "limit"}, {name: "offset"}, {name: "user_id"}, {name: "bootstrap"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("HTML keys = %+v, want %+v", got, want)
+	}
+}
+
+func TestCandidatesFromRequest(t *testing.T) {
+	request := []byte("POST /app?id=5&sort=asc HTTP/1.1\r\n" +
+		"Host: example.com\r\n" +
+		"Content-Type: application/x-www-form-urlencoded\r\n" +
+		"Cookie: session=abc; theme=dark\r\n" +
+		"\r\n" +
+		"name=alice&pw=x")
+	got := keyNames(requestKeys(request))
+	want := []string{"id", "sort", "name", "pw", "session", "theme"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request candidates = %v, want %v", got, want)
+	}
+	for _, k := range requestKeys(request) {
+		if k.flag != "" {
+			t.Fatalf("request keys never carry a flag: %+v", k)
+		}
+	}
+}
+
+func TestCandidatesFromRequestJSONBodyAddsNoFormKeys(t *testing.T) {
+	request := []byte("POST /app HTTP/1.1\r\n" +
+		"Host: example.com\r\n" +
+		"Content-Type: application/json\r\n" +
+		"\r\n" +
+		`{"amount": 5}`)
+	got := keyNames(requestKeys(request))
+	want := []string{"amount"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("request candidates = %v, want %v", got, want)
+	}
+}
+
+func TestIsTexty(t *testing.T) {
+	for _, ct := range []string{"", "text/html", "application/json", "application/javascript", "text/xml", "application/x-www-form-urlencoded", "application/vnd.api+json"} {
+		if !IsTexty(ct) {
+			t.Fatalf("%q must be texty", ct)
+		}
+	}
+	for _, ct := range []string{"image/png", "application/octet-stream", "font/woff2", "video/mp4"} {
+		if IsTexty(ct) {
+			t.Fatalf("%q must not be texty", ct)
+		}
+	}
+	if mediaType("Text/HTML; Charset=UTF-8") != "text/html" {
+		t.Fatalf("mediaType = %q", mediaType("Text/HTML; Charset=UTF-8"))
+	}
+}
+
+type seamStub struct {
+	mu      sync.Mutex
+	sources []string
+}
+
+var concatRe = regexp.MustCompile(`"(https?://[^"]*)"\s*\+\s*"([^"]*)"`)
+
+func (s *seamStub) links(src []byte) []string {
+	s.mu.Lock()
+	s.sources = append(s.sources, string(src))
+	s.mu.Unlock()
+	var out []string
+	for _, m := range concatRe.FindAllStringSubmatch(string(src), -1) {
+		out = append(out, m[1]+m[2])
+	}
+	return out
+}
+
+func installSeam(t *testing.T) *seamStub {
+	t.Helper()
+	stub := &seamStub{}
+	SetJSLinks(stub.links)
+	t.Cleanup(func() { SetJSLinks(nil) })
+	return stub
+}
+
+func TestLinksRegexPassOnJSONBody(t *testing.T) {
+	body := []byte(`{"next":"/api/v2/users?page=2","cdn":"https://cdn.example.com/app.js",` +
+		`"bad":"javascript:void(0)","contact":"mailto:x@y.z","phone":"tel:+1","blob":"data:text/plain,hi"}`)
+	got := LinksFromBody("application/json", body)
+	want := []string{"https://cdn.example.com/app.js", "/api/v2/users?page=2"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %v, want %v", got, want)
+	}
+	if got := LinksFromBody("image/png", []byte("<a href=\"/nope\">x</a> https://cdn.example.com/app.js")); !reflect.DeepEqual(got, []string{"https://cdn.example.com/app.js", "/nope"}) {
+		t.Fatalf("non-HTML bodies get the regex pass only: %v", got)
+	}
+}
+
+func TestLinksHTMLAttributesAndInlineScript(t *testing.T) {
+	stub := installSeam(t)
+	body := []byte(`<html><body>
+<a href="/x">go</a>
+<script src="/app.js"></script>
+<form action="/post"><input name="q"></form>
+<a href="mailto:skip@me">m</a>
+<a href="#top">top</a>
+<script>fetch("https://api.example.com/v1/users?limit=10");</script>
+<script>var x = 1;</script>
+</body></html>`)
+	got := LinksFromBody("text/html", body)
+	want := []string{"/x", "/app.js", "/post", "https://api.example.com/v1/users?limit=10"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %v, want %v", got, want)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.sources) != 2 || !strings.HasPrefix(stub.sources[0], "fetch(") || stub.sources[1] != "var x = 1;" {
+		t.Fatalf("seam sources = %q", stub.sources)
+	}
+}
+
+func TestLinksJSBodyGoesThroughSeam(t *testing.T) {
+	stub := installSeam(t)
+	js := []byte(`const base = "https://api.example.com";
+fetch(base + "/v2/items?id=7");
+fetch("https://api.example.com" + "/v3/items?id=9");
+xhr.open("GET", "https://static.example.com/report.pdf");`)
+	got := LinksFromBody("application/javascript; charset=utf-8", js)
+	want := []string{"https://api.example.com/v3/items?id=9", "https://api.example.com", "https://static.example.com/report.pdf", "/v2/items?id=7", "/v3/items?id=9"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %v, want %v", got, want)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(stub.sources) != 1 || stub.sources[0] != string(js) {
+		t.Fatalf("seam must receive the whole JS body: %q", stub.sources)
+	}
+}
+
+func TestLinksWithoutSeamUseAttributesAndRegexOnly(t *testing.T) {
+	SetJSLinks(nil)
+	body := []byte(`<a href="/x">go</a><script>fetch("https://api.example.com" + "/v1/users?limit=10");</script>`)
+	got := LinksFromBody("text/html", body)
+	want := []string{"/x", "https://api.example.com", "/v1/users?limit=10"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("links = %v, want %v", got, want)
+	}
+}
+
+func TestLinksRegexTrimsPunctuationAndSkipsRoot(t *testing.T) {
+	got := regexLinks([]byte(`See https://x.example.com/a?b=1), /root/path?x=1 and /. /`))
+	want := []string{"https://x.example.com/a?b=1", "/root/path?x=1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("regex links = %v, want %v", got, want)
+	}
+}
