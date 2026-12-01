@@ -439,7 +439,7 @@ func writeHeaders(b *bytes.Buffer, headers Headers) {
 		b.WriteString(ASCIIReplace(f.Value))
 		b.WriteString("\r\n")
 	}
-	b.WriteString("\r\n\r\n")
+	b.WriteString("\r\n")
 }
 
 // DecodeContentEncoding removes gzip, deflate, brotli, or zstd; anything it
