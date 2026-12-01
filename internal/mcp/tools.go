@@ -1,0 +1,609 @@
+package mcp
+
+import (
+	"context"
+	"os"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/fas"
+	"github.com/ounissi-zakaria/odda/internal/request"
+	"github.com/ounissi-zakaria/odda/internal/rules"
+	"github.com/ounissi-zakaria/odda/internal/version"
+)
+
+// See ADR-0019, ADR-0020, ADR-0027.
+
+const (
+	pipelineMinNames = 2
+	repeatMin        = 2
+)
+
+var NavigateWaitUntil = []string{"load", "domcontentloaded", "networkidle", "commit"}
+
+type browserIDIn struct {
+	BrowserID string `json:"browser_id" jsonschema:"required"`
+}
+
+type tabIn struct {
+	BrowserID string `json:"browser_id" jsonschema:"required"`
+	TabID     int    `json:"tab_id" jsonschema:"required"`
+}
+
+func add[In any](s *mcp.Server, name, desc string, h func(in In) (any, error)) {
+	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc}, func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		v, err := h(in)
+		if err != nil {
+			return nil, nil, err
+		}
+		return shapeResult(v), nil, nil
+	})
+}
+
+func registerTools(s *mcp.Server, st *State) {
+	b := st.Browsers
+	p := st.Proxy
+	r := st.Rules
+
+	add(s, "browser_open", "Open a browser: fresh, or reopen a closed record (same id, same profile).", func(in struct {
+		BrowserID *string `json:"browser_id"`
+	}) (any, error) {
+		return b.OpenBrowser(in.BrowserID)
+	})
+	add(s, "browser_close", "Close a browser instance by id.", func(in browserIDIn) (any, error) { return b.CloseBrowser(in.BrowserID) })
+	add(s, "browser_list", "List every browser record in the data dir, alphabetically.", func(in struct{}) (any, error) { return b.ListBrowsers(), nil })
+	add(s, "tabs_list", "List open tabs, optionally filtered to one browser.", func(in struct {
+		BrowserID *string `json:"browser_id"`
+	}) (any, error) {
+		return b.ListTabs(in.BrowserID), nil
+	})
+	add(s, "tabs_open", "Open a new tab in a browser, optionally navigating to a URL.", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		URL       *string `json:"url"`
+	}) (any, error) {
+		return b.OpenTab(in.BrowserID, in.URL)
+	})
+	add(s, "tabs_close", "Close a tab in a browser.", func(in tabIn) (any, error) { return b.CloseTab(in.BrowserID, in.TabID) })
+	add(s, "dialog_handle", "Accept or dismiss the tab's open alert/confirm/prompt dialog.", func(in struct {
+		BrowserID  string  `json:"browser_id" jsonschema:"required"`
+		TabID      int     `json:"tab_id" jsonschema:"required"`
+		Action     string  `json:"action" jsonschema:"required"`
+		PromptText *string `json:"prompt_text"`
+	}) (any, error) {
+		return b.HandleDialog(in.BrowserID, in.TabID, in.Action, in.PromptText)
+	})
+	add(s, "navigate", "Navigate an existing tab to a URL.", func(in struct {
+		BrowserID string   `json:"browser_id" jsonschema:"required"`
+		TabID     int      `json:"tab_id" jsonschema:"required"`
+		URL       string   `json:"url" jsonschema:"required"`
+		Timeout   *float64 `json:"timeout"`
+		WaitUntil *string  `json:"wait_until"`
+	}) (any, error) {
+		waitUntil := "load"
+		if in.WaitUntil != nil {
+			waitUntil = *in.WaitUntil
+		}
+		if !contains(NavigateWaitUntil, waitUntil) {
+			return nil, errs.Param("wait_until must be one of %s, got %s", strings.Join(NavigateWaitUntil, ", "), pythonRepr(waitUntil))
+		}
+		timeout := 30.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return b.Navigate(in.BrowserID, in.TabID, in.URL, timeout*1000, waitUntil)
+	})
+	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression, not statements; returned Promises are\nawaited; the return value must be JSON-serializable.\n", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		TabID     int     `json:"tab_id" jsonschema:"required"`
+		JS        *string `json:"js"`
+		File      *string `json:"file"`
+	}) (any, error) {
+		if in.JS != nil && in.File != nil {
+			return nil, errs.Param("Provide either js or file, not both")
+		}
+		if in.JS == nil && in.File == nil {
+			return nil, errs.Param("Provide js <code> or file <path>")
+		}
+		js := in.JS
+		if in.File != nil {
+			text, err := readPayloadFile(*in.File)
+			if err != nil {
+				return nil, err
+			}
+			js = &text
+		}
+		return b.Eval(in.BrowserID, in.TabID, *js)
+	})
+	add(s, "wait_for", "Poll a JS expression until it's truthy or timeout in the target tab.", func(in struct {
+		BrowserID  string   `json:"browser_id" jsonschema:"required"`
+		TabID      int      `json:"tab_id" jsonschema:"required"`
+		Expression string   `json:"expression" jsonschema:"required"`
+		Timeout    *float64 `json:"timeout"`
+	}) (any, error) {
+		timeout := 30.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, timeout*1000)
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
+		BrowserID   string  `json:"browser_id" jsonschema:"required"`
+		TabID       int     `json:"tab_id" jsonschema:"required"`
+		Output      *string `json:"output"`
+		Annotate    *bool   `json:"annotate"`
+		ReturnImage *bool   `json:"return_image"`
+	}) (*mcp.CallToolResult, any, error) {
+		annotate := in.Annotate != nil && *in.Annotate
+		returnImage := true
+		if in.ReturnImage != nil {
+			returnImage = *in.ReturnImage
+		}
+		path, legend, err := b.Screenshot(in.BrowserID, in.TabID, in.Output, annotate)
+		if err != nil {
+			return nil, nil, err
+		}
+		blocks := []mcp.Content{&mcp.TextContent{Text: path}}
+		if legend != "" {
+			blocks = append(blocks, &mcp.TextContent{Text: legend})
+		}
+		if returnImage {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil, nil, err
+			}
+			blocks = append(blocks, &mcp.ImageContent{Data: data, MIMEType: "image/jpeg"})
+		}
+		return &mcp.CallToolResult{Content: blocks}, nil, nil
+	})
+	add(s, "page_snapshot", "Take an agent-readable snapshot of the page's accessibility tree.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		TabID     int    `json:"tab_id" jsonschema:"required"`
+		Depth     *int   `json:"depth"`
+		Boxes     *bool  `json:"boxes"`
+		Diff      *bool  `json:"diff"`
+	}) (any, error) {
+		boxes := in.Boxes != nil && *in.Boxes
+		diff := in.Diff != nil && *in.Diff
+		return b.PageSnapshot(in.BrowserID, in.TabID, in.Depth, boxes, diff)
+	})
+	add(s, "page_find", "Search the page's accessibility snapshot for a regex.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		TabID     int    `json:"tab_id" jsonschema:"required"`
+		Regex     string `json:"regex" jsonschema:"required"`
+		Boxes     *bool  `json:"boxes"`
+	}) (any, error) {
+		boxes := in.Boxes != nil && *in.Boxes
+		return b.PageFind(in.BrowserID, in.TabID, in.Regex, boxes)
+	})
+	add(s, "page_click", "Click the element identified by ref, or at viewport coordinates.", func(in struct {
+		BrowserID string   `json:"browser_id" jsonschema:"required"`
+		TabID     int      `json:"tab_id" jsonschema:"required"`
+		Ref       *string  `json:"ref"`
+		X         *float64 `json:"x"`
+		Y         *float64 `json:"y"`
+		Timeout   *float64 `json:"timeout"`
+	}) (any, error) {
+		timeout := 5.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return targetAction(in.Ref, in.X, in.Y, func(x, y float64) (map[string]any, error) { return b.PageClickCoords(in.BrowserID, in.TabID, x, y) }, func(ref string) (map[string]any, error) {
+			return b.PageClick(in.BrowserID, in.TabID, ref, timeout*1000)
+		})
+	})
+	add(s, "page_fill", "Fill the element identified by ref with value.", func(in struct {
+		BrowserID string   `json:"browser_id" jsonschema:"required"`
+		TabID     int      `json:"tab_id" jsonschema:"required"`
+		Ref       string   `json:"ref" jsonschema:"required"`
+		Value     *string  `json:"value"`
+		File      *string  `json:"file"`
+		Timeout   *float64 `json:"timeout"`
+	}) (any, error) {
+		if in.Value != nil && in.File != nil {
+			return nil, errs.Param("Provide either value or file, not both")
+		}
+		if in.Value == nil && in.File == nil {
+			return nil, errs.Param("Provide value <string> or file <path>")
+		}
+		value := in.Value
+		if in.File != nil {
+			text, err := readPayloadFile(*in.File)
+			if err != nil {
+				return nil, err
+			}
+			value = &text
+		}
+		timeout := 5.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return b.PageFill(in.BrowserID, in.TabID, in.Ref, *value, timeout*1000)
+	})
+	add(s, "page_hover", "Hover the element identified by ref, or at viewport coordinates.", func(in struct {
+		BrowserID string   `json:"browser_id" jsonschema:"required"`
+		TabID     int      `json:"tab_id" jsonschema:"required"`
+		Ref       *string  `json:"ref"`
+		X         *float64 `json:"x"`
+		Y         *float64 `json:"y"`
+		Timeout   *float64 `json:"timeout"`
+	}) (any, error) {
+		timeout := 5.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return targetAction(in.Ref, in.X, in.Y, func(x, y float64) (map[string]any, error) { return b.PageHoverCoords(in.BrowserID, in.TabID, x, y) }, func(ref string) (map[string]any, error) {
+			return b.PageHover(in.BrowserID, in.TabID, ref, timeout*1000)
+		})
+	})
+	add(s, "page_upload", "Upload local files to the file input identified by ref.", func(in struct {
+		BrowserID string   `json:"browser_id" jsonschema:"required"`
+		TabID     int      `json:"tab_id" jsonschema:"required"`
+		Ref       string   `json:"ref" jsonschema:"required"`
+		Files     []string `json:"files" jsonschema:"required"`
+		Timeout   *float64 `json:"timeout"`
+	}) (any, error) {
+		timeout := 5.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return b.PageUpload(in.BrowserID, in.TabID, in.Ref, in.Files, timeout*1000)
+	})
+	add(s, "event_listeners", "List JavaScript event listeners on window and document in the target tab.", func(in tabIn) (any, error) { return b.EventListeners(in.BrowserID, in.TabID) })
+	add(s, "cookies_list", "Return a browser's cookie jar as one JSON array.", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		URL       *string `json:"url"`
+	}) (any, error) {
+		return b.CookiesList(in.BrowserID, in.URL)
+	})
+	add(s, "cookies_clear", "Delete cookies from a browser's jar.", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		Name      *string `json:"name"`
+		Domain    *string `json:"domain"`
+		Path      *string `json:"path"`
+	}) (any, error) {
+		return b.CookiesClear(in.BrowserID, in.Name, in.Domain, in.Path)
+	})
+	add(s, "cookies_set", "Plant cookies into a browser's jar.", func(in struct {
+		BrowserID string           `json:"browser_id" jsonschema:"required"`
+		Cookies   []map[string]any `json:"cookies" jsonschema:"required"`
+	}) (any, error) {
+		for i, cookie := range in.Cookies {
+			name, _ := cookie["name"].(string)
+			_, hasValue := cookie["value"]
+			_, hasURL := cookie["url"]
+			_, hasDomain := cookie["domain"]
+			_, hasPath := cookie["path"]
+			switch {
+			case name == "" || !hasValue:
+				return nil, errs.Param("cookies[%d] needs name and value", i)
+			case !hasURL && (!hasDomain || !hasPath):
+				return nil, errs.Param("cookies[%d] needs url or domain and path", i)
+			case hasURL && hasDomain:
+				return nil, errs.Param("cookies[%d] takes url or domain and path, not both", i)
+			}
+		}
+		return b.CookiesSet(in.BrowserID, in.Cookies)
+	})
+	add(s, "version", "Return the odda version.", func(struct{}) (any, error) { return map[string]any{"version": version.Version}, nil })
+	add(s, "request_clone", "Clone a captured flow's request into an editable request.", func(in struct {
+		FlowID string `json:"flow_id" jsonschema:"required"`
+		Name   string `json:"name" jsonschema:"required"`
+		Force  *bool  `json:"force"`
+	}) (any, error) {
+		return request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force))
+	})
+	add(s, "request_new", "Create a new empty editable request.\n\nWrites .odda/requests/<name>/request plus a meta.json sidecar.\nHTTP/1.1 request files are wire-faithful: their bytes go on the\nsocket verbatim. HTTP/2 request files are frame-sources: parsed\ninto header values and translated to H2 frames, so the line\nterminator (line_terminator, default CRLF) decides how the file\nsplits into header values; a Host header translates to\n:authority.\n", func(in struct {
+		Name           string  `json:"name" jsonschema:"required"`
+		Host           string  `json:"host" jsonschema:"required"`
+		Protocol       *string `json:"protocol"`
+		Port           *int    `json:"port"`
+		LineTerminator *[]int  `json:"line_terminator"`
+		Force          *bool   `json:"force"`
+	}) (any, error) {
+		protocol := "https"
+		if in.Protocol != nil {
+			protocol = *in.Protocol
+		}
+		lt := []byte("\r\n")
+		if in.LineTerminator != nil {
+			lt = make([]byte, len(*in.LineTerminator))
+			for i, v := range *in.LineTerminator {
+				lt[i] = byte(v)
+			}
+		}
+		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
+	})
+	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow; names (two or\nmore) → one connection, in order (HTTP/1.1 sequential\nkeep-alive, or pipelining for send-all-then-read-all; HTTP/2\nconcurrent streams); repeat >= 2 with one name → N concurrent\ncopies. Errors are recorded as error flows, not tool errors.\nRequests dial direct from this machine, never through odda's\nproxy.\n", func(in struct {
+		Name             *string   `json:"name"`
+		Names            *[]string `json:"names"`
+		Repeat           *int      `json:"repeat"`
+		Timeout          *float64  `json:"timeout"`
+		FixContentLength *bool     `json:"fix_content_length"`
+		Insecure         *bool     `json:"insecure"`
+		Pipelining       *bool     `json:"pipelining"`
+	}) (any, error) {
+		timeout := 30.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flag(in.Insecure)}
+		if in.Repeat != nil && in.Names != nil {
+			return nil, toolError("repeat is single-name only; use repeat with one name, or names (multi-name) without repeat (the combo is ambiguous)")
+		}
+		if in.Repeat != nil && flag(in.Pipelining) {
+			return nil, toolError("repeat is concurrent; pipelining is H1 multi-name sequential — they cannot be combined")
+		}
+		if in.Names != nil && len(*in.Names) >= pipelineMinNames {
+			return request.SendPipeline(st.Writer, *in.Names, opts, flag(in.Pipelining))
+		}
+		if in.Repeat != nil && *in.Repeat >= repeatMin {
+			return request.SendRepeat(st.Writer, *in.Name, *in.Repeat, opts)
+		}
+		if in.Name == nil {
+			return nil, toolError("Provide name (single or repeat) or names (pipeline)")
+		}
+		return request.Send(st.Writer, *in.Name, opts)
+	})
+	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
+	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
+		URL  string  `json:"url" jsonschema:"required"`
+		Auth *string `json:"auth"`
+	}) (any, error) {
+		return p.SetUpstream(in.URL, str(in.Auth))
+	})
+	add(s, "proxy_upstream_clear", "Remove the upstream proxy and return to direct egress.", func(struct{}) (any, error) { return p.ClearUpstream() })
+	add(s, "proxy_upstream_get", "Report the current upstream proxy configuration.", func(struct{}) (any, error) { return p.UpstreamState(), nil })
+
+	add(s, "coverage_start", "Enable block-level coverage on the target tab.", func(in tabIn) (any, error) { return b.CoverageStart(in.BrowserID, in.TabID) })
+	add(s, "coverage_snapshot", "Read per-block hit counts on the target tab without stopping.", func(in tabIn) (any, error) { return b.CoverageSnapshot(in.BrowserID, in.TabID) })
+	add(s, "coverage_stop", "Take a final coverage snapshot and stop recording.", func(in tabIn) (any, error) { return b.CoverageStop(in.BrowserID, in.TabID) })
+	add(s, "wrap_calls_add", "Install a call wrap on a named function, even one defined later.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		Name      string `json:"name" jsonschema:"required"`
+		Expr      string `json:"expr" jsonschema:"required"`
+	}) (any, error) {
+		return b.WrapCallsAdd(in.BrowserID, in.Name, in.Expr)
+	})
+	add(s, "wrap_access_add", "Install an access wrap on a property (effective next navigation).\n\nAccessors, data slots, and properties the page defines later all\nrecord; frozen or pinned targets can't be wrapped.\n", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		Name      string `json:"name" jsonschema:"required"`
+		Expr      string `json:"expr" jsonschema:"required"`
+	}) (any, error) {
+		return b.WrapAccessAdd(in.BrowserID, in.Name, in.Expr)
+	})
+	add(s, "wrap_list", "List installed wraps (name, type, expr) for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID), nil })
+	add(s, "wrap_remove", "Remove a wrap; it stops recording on future navigations.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		Name      string `json:"name" jsonschema:"required"`
+	}) (any, error) {
+		return b.WrapRemove(in.BrowserID, in.Name)
+	})
+	add(s, "wrap_dump", "Read the per-tab wrap record array.", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		TabID     int     `json:"tab_id" jsonschema:"required"`
+		Name      *string `json:"name"`
+	}) (any, error) {
+		return b.WrapDump(in.BrowserID, in.TabID, in.Name), nil
+	})
+	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
+	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col).", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		TabID     int    `json:"tab_id" jsonschema:"required"`
+		URL       string `json:"url" jsonschema:"required"`
+		Line      int    `json:"line" jsonschema:"required"`
+		Col       int    `json:"col" jsonschema:"required"`
+		Expr      string `json:"expr" jsonschema:"required"`
+	}) (any, error) {
+		return b.LogpointAdd(in.BrowserID, in.TabID, in.URL, in.Line, in.Col, in.Expr)
+	})
+	add(s, "logpoint_list", "List planted logpoints on the target tab.", func(in tabIn) (any, error) { return b.LogpointList(in.BrowserID, in.TabID), nil })
+	add(s, "logpoint_remove", "Remove a planted logpoint by its id.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		TabID     int    `json:"tab_id" jsonschema:"required"`
+		LPID      string `json:"lp_id" jsonschema:"required"`
+	}) (any, error) {
+		return b.LogpointRemove(in.BrowserID, in.TabID, in.LPID)
+	})
+	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID), nil })
+	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
+	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world).", func(in struct {
+		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		Name      string  `json:"name" jsonschema:"required"`
+		File      *string `json:"file"`
+		Source    *string `json:"source"`
+	}) (any, error) {
+		js, err := installSource(in.File, in.Source, "js")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(js) == "" {
+			return nil, errs.Param("source is empty")
+		}
+		return b.UserscriptInstall(in.BrowserID, in.Name, js)
+	})
+	add(s, "userscript_list", "List installed userscripts for one browser (name, size).", func(in browserIDIn) (any, error) { return b.UserscriptList(in.BrowserID), nil })
+	add(s, "userscript_remove", "Remove a userscript; it stops running on new navigations.", func(in struct {
+		BrowserID string `json:"browser_id" jsonschema:"required"`
+		Name      string `json:"name" jsonschema:"required"`
+	}) (any, error) {
+		return b.UserscriptRemove(in.BrowserID, in.Name)
+	})
+	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source.", func(in struct {
+		Name   string  `json:"name" jsonschema:"required"`
+		File   *string `json:"file"`
+		Source *string `json:"source"`
+		Force  *bool   `json:"force"`
+	}) (any, error) {
+		js, err := installSource(in.File, in.Source, "js")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(js) == "" {
+			return nil, errs.Param("source is empty")
+		}
+		if !flag(in.Force) && st.Scripts.NameExists(st.DataDir, in.Name) {
+			return nil, errs.Param("Proxy-script '%s' already installed. Use force to overwrite.", in.Name)
+		}
+		return p.InstallScript(st.DataDir, in.Name, js)
+	})
+	add(s, "proxy_script_list", "List installed proxy-scripts (from disk, annotated with live state).", func(struct{}) (any, error) { return p.ListScripts(st.DataDir), nil })
+	add(s, "proxy_script_remove", "Remove a proxy-script: live instance + on-disk source.", func(in struct {
+		Name string `json:"name" jsonschema:"required"`
+	}) (any, error) {
+		return p.RemoveScript(st.DataDir, in.Name)
+	})
+
+	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the rule skill."
+	add(s, "rule_install", ruleInstallDoc, func(in struct {
+		Name   string  `json:"name" jsonschema:"required"`
+		File   *string `json:"file"`
+		Source *string `json:"source"`
+		Force  *bool   `json:"force"`
+		Scope  *string `json:"scope"`
+	}) (any, error) {
+		src, err := installSource(in.File, in.Source, "js")
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(src) == "" {
+			return nil, errs.Param("source is empty")
+		}
+		scope := "project"
+		if in.Scope != nil {
+			scope = *in.Scope
+		}
+		if !contains(rules.Scopes, scope) {
+			return nil, errs.Param("scope must be one of %s", strings.Join(rules.Scopes, ", "))
+		}
+		if !flag(in.Force) && r.NameExists(in.Name, scope) {
+			return nil, errs.Param("Rule slot '%s' already installed. Use force to overwrite.", in.Name)
+		}
+		return r.Install(in.Name, src, str(in.File), scope, flag(in.Force))
+	})
+	add(s, "rule_list", "List every installed rule: slot, scope, and state.", func(struct{}) (any, error) { return r.List(), nil })
+	add(s, "rule_remove", "Remove a rule slot.\n\nLive rules stop, past findings remain — the project rules dir by\ndefault, the global rules dir with scope='global'.\n", func(in struct {
+		Name  string  `json:"name" jsonschema:"required"`
+		Scope *string `json:"scope"`
+	}) (any, error) {
+		scope := "project"
+		if in.Scope != nil {
+			scope = *in.Scope
+		}
+		if !contains(rules.Scopes, scope) {
+			return nil, errs.Param("scope must be one of %s", strings.Join(rules.Scopes, ", "))
+		}
+		return r.Remove(in.Name, scope)
+	})
+	ruleDisableDoc := "Disable an installed rule for this project — a slot name disables every rule in the slot, a rule id disables that one rule. Disabled rules stay installed and listed, stop matching flows captured after the disable, and rule_enable restores them."
+	ruleEnableDoc := "Restore a disabled rule — by the slot name or rule id it was disabled under. Its rules match flows captured after the enable."
+	add(s, "rule_disable", ruleDisableDoc, func(in struct {
+		Name *string `json:"name"`
+		ID   *string `json:"id"`
+	}) (any, error) {
+		kind, value, err := ruleTarget(in.Name, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return r.Disable(kind, value)
+	})
+	add(s, "rule_enable", ruleEnableDoc, func(in struct {
+		Name *string `json:"name"`
+		ID   *string `json:"id"`
+	}) (any, error) {
+		kind, value, err := ruleTarget(in.Name, in.ID)
+		if err != nil {
+			return nil, err
+		}
+		return r.Enable(kind, value)
+	})
+	add(s, "fas_guess", "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Sends traffic direct, never through the proxy.", func(in struct {
+		FlowID        string   `json:"flow_id" jsonschema:"required,ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
+		Where         string   `json:"where" jsonschema:"required,which surface to guess: url, body, cookies, or headers"`
+		Wordlists     []string `json:"wordlists,omitempty" jsonschema:"paths to wordlist files, one parameter name per line, added to the candidate pool"`
+		MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"cap on the candidate pool; 0 means uncapped"`
+		Insecure      bool     `json:"insecure,omitempty" jsonschema:"skip TLS verification when replaying"`
+		Proxy         string   `json:"proxy,omitempty" jsonschema:"outbound proxy URL for the replay, e.g. http://127.0.0.1:8080; default dials the target direct"`
+		DelayMs       int      `json:"delay_ms,omitempty" jsonschema:"pause between requests in milliseconds"`
+	}) (any, error) {
+		res, err := st.FAS.Guess(context.Background(), fas.GuessInput{FlowID: in.FlowID, Where: in.Where, Wordlists: in.Wordlists, MaxCandidates: in.MaxCandidates, Insecure: in.Insecure, ProxyURL: in.Proxy, DelayMs: in.DelayMs})
+		if err != nil {
+			return nil, err
+		}
+		return res, nil
+	})
+}
+
+func targetAction(ref *string, x, y *float64, coords func(float64, float64) (map[string]any, error), byRef func(string) (map[string]any, error)) (map[string]any, error) {
+	if x != nil || y != nil {
+		if ref != nil {
+			return nil, errs.Param("Provide either x/y or ref, not both")
+		}
+		if x == nil || y == nil {
+			return nil, errs.Param("Provide both x and y for coordinate mode")
+		}
+		return coords(*x, *y)
+	}
+	if ref == nil {
+		return nil, errs.Param("Provide either ref or x/y coordinates")
+	}
+	return byRef(*ref)
+}
+
+func ruleTarget(name, id *string) (string, string, error) {
+	if (name == nil) == (id == nil) {
+		return "", "", errs.Param("Pass exactly one of name or id")
+	}
+	if name != nil {
+		return "name", *name, nil
+	}
+	return "id", *id, nil
+}
+
+func installSource(file, source *string, what string) (string, error) {
+	if file != nil && source != nil {
+		return "", errs.Param("Provide either file or source, not both")
+	}
+	if file == nil && source == nil {
+		return "", errs.Param("Provide file <path> or source <%s>", what)
+	}
+	if file != nil {
+		return readPayloadFile(*file)
+	}
+	return *source, nil
+}
+
+func readPayloadFile(file string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", errs.Param("File not found: %s", file)
+		}
+		return "", err
+	}
+	return string(data), nil
+}
+
+func contains(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+func flag(b *bool) bool { return b != nil && *b }
+func str(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func pythonRepr(s string) string { return "'" + s + "'" }
+
+type toolError string
+
+func (e toolError) Error() string { return string(e) }
