@@ -94,5 +94,6 @@ func (s *State) Close() {
 	s.Writer.SetObserver(nil)
 	s.Browsers.CloseAll()
 	s.Proxy.Close()
+	s.FAS.Close()
 	s.Driver.Close()
 }

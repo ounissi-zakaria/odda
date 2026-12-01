@@ -48,20 +48,20 @@ func registerTools(s *mcp.Server, st *State) {
 	r := st.Rules
 
 	add(s, "browser_open", "Open a browser: fresh, or reopen a closed record (same id, same profile).", func(in struct {
-		BrowserID *string `json:"browser_id"`
+		BrowserID *string `json:"browser_id,omitempty"`
 	}) (any, error) {
 		return b.OpenBrowser(in.BrowserID)
 	})
 	add(s, "browser_close", "Close a browser instance by id.", func(in browserIDIn) (any, error) { return b.CloseBrowser(in.BrowserID) })
 	add(s, "browser_list", "List every browser record in the data dir, alphabetically.", func(in struct{}) (any, error) { return b.ListBrowsers(), nil })
 	add(s, "tabs_list", "List open tabs, optionally filtered to one browser.", func(in struct {
-		BrowserID *string `json:"browser_id"`
+		BrowserID *string `json:"browser_id,omitempty"`
 	}) (any, error) {
 		return b.ListTabs(in.BrowserID), nil
 	})
 	add(s, "tabs_open", "Open a new tab in a browser, optionally navigating to a URL.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		URL       *string `json:"url"`
+		URL       *string `json:"url,omitempty"`
 	}) (any, error) {
 		return b.OpenTab(in.BrowserID, in.URL)
 	})
@@ -70,7 +70,7 @@ func registerTools(s *mcp.Server, st *State) {
 		BrowserID  string  `json:"browser_id" jsonschema:"required"`
 		TabID      int     `json:"tab_id" jsonschema:"required"`
 		Action     string  `json:"action" jsonschema:"required"`
-		PromptText *string `json:"prompt_text"`
+		PromptText *string `json:"prompt_text,omitempty"`
 	}) (any, error) {
 		return b.HandleDialog(in.BrowserID, in.TabID, in.Action, in.PromptText)
 	})
@@ -78,8 +78,8 @@ func registerTools(s *mcp.Server, st *State) {
 		BrowserID string   `json:"browser_id" jsonschema:"required"`
 		TabID     int      `json:"tab_id" jsonschema:"required"`
 		URL       string   `json:"url" jsonschema:"required"`
-		Timeout   *float64 `json:"timeout"`
-		WaitUntil *string  `json:"wait_until"`
+		Timeout   *float64 `json:"timeout,omitempty"`
+		WaitUntil *string  `json:"wait_until,omitempty"`
 	}) (any, error) {
 		waitUntil := "load"
 		if in.WaitUntil != nil {
@@ -97,8 +97,8 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression, not statements; returned Promises are\nawaited; the return value must be JSON-serializable.\n", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
 		TabID     int     `json:"tab_id" jsonschema:"required"`
-		JS        *string `json:"js"`
-		File      *string `json:"file"`
+		JS        *string `json:"js,omitempty"`
+		File      *string `json:"file,omitempty"`
 	}) (any, error) {
 		if in.JS != nil && in.File != nil {
 			return nil, errs.Param("Provide either js or file, not both")
@@ -120,7 +120,7 @@ func registerTools(s *mcp.Server, st *State) {
 		BrowserID  string   `json:"browser_id" jsonschema:"required"`
 		TabID      int      `json:"tab_id" jsonschema:"required"`
 		Expression string   `json:"expression" jsonschema:"required"`
-		Timeout    *float64 `json:"timeout"`
+		Timeout    *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 30.0
 		if in.Timeout != nil {
@@ -131,9 +131,9 @@ func registerTools(s *mcp.Server, st *State) {
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 		BrowserID   string  `json:"browser_id" jsonschema:"required"`
 		TabID       int     `json:"tab_id" jsonschema:"required"`
-		Output      *string `json:"output"`
-		Annotate    *bool   `json:"annotate"`
-		ReturnImage *bool   `json:"return_image"`
+		Output      *string `json:"output,omitempty"`
+		Annotate    *bool   `json:"annotate,omitempty"`
+		ReturnImage *bool   `json:"return_image,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
 		annotate := in.Annotate != nil && *in.Annotate
 		returnImage := true
@@ -160,9 +160,9 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "page_snapshot", "Take an agent-readable snapshot of the page's accessibility tree.", func(in struct {
 		BrowserID string `json:"browser_id" jsonschema:"required"`
 		TabID     int    `json:"tab_id" jsonschema:"required"`
-		Depth     *int   `json:"depth"`
-		Boxes     *bool  `json:"boxes"`
-		Diff      *bool  `json:"diff"`
+		Depth     *int   `json:"depth,omitempty"`
+		Boxes     *bool  `json:"boxes,omitempty"`
+		Diff      *bool  `json:"diff,omitempty"`
 	}) (any, error) {
 		boxes := in.Boxes != nil && *in.Boxes
 		diff := in.Diff != nil && *in.Diff
@@ -172,7 +172,7 @@ func registerTools(s *mcp.Server, st *State) {
 		BrowserID string `json:"browser_id" jsonschema:"required"`
 		TabID     int    `json:"tab_id" jsonschema:"required"`
 		Regex     string `json:"regex" jsonschema:"required"`
-		Boxes     *bool  `json:"boxes"`
+		Boxes     *bool  `json:"boxes,omitempty"`
 	}) (any, error) {
 		boxes := in.Boxes != nil && *in.Boxes
 		return b.PageFind(in.BrowserID, in.TabID, in.Regex, boxes)
@@ -180,10 +180,10 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "page_click", "Click the element identified by ref, or at viewport coordinates.", func(in struct {
 		BrowserID string   `json:"browser_id" jsonschema:"required"`
 		TabID     int      `json:"tab_id" jsonschema:"required"`
-		Ref       *string  `json:"ref"`
-		X         *float64 `json:"x"`
-		Y         *float64 `json:"y"`
-		Timeout   *float64 `json:"timeout"`
+		Ref       *string  `json:"ref,omitempty"`
+		X         *float64 `json:"x,omitempty"`
+		Y         *float64 `json:"y,omitempty"`
+		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 5.0
 		if in.Timeout != nil {
@@ -197,9 +197,9 @@ func registerTools(s *mcp.Server, st *State) {
 		BrowserID string   `json:"browser_id" jsonschema:"required"`
 		TabID     int      `json:"tab_id" jsonschema:"required"`
 		Ref       string   `json:"ref" jsonschema:"required"`
-		Value     *string  `json:"value"`
-		File      *string  `json:"file"`
-		Timeout   *float64 `json:"timeout"`
+		Value     *string  `json:"value,omitempty"`
+		File      *string  `json:"file,omitempty"`
+		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		if in.Value != nil && in.File != nil {
 			return nil, errs.Param("Provide either value or file, not both")
@@ -224,10 +224,10 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "page_hover", "Hover the element identified by ref, or at viewport coordinates.", func(in struct {
 		BrowserID string   `json:"browser_id" jsonschema:"required"`
 		TabID     int      `json:"tab_id" jsonschema:"required"`
-		Ref       *string  `json:"ref"`
-		X         *float64 `json:"x"`
-		Y         *float64 `json:"y"`
-		Timeout   *float64 `json:"timeout"`
+		Ref       *string  `json:"ref,omitempty"`
+		X         *float64 `json:"x,omitempty"`
+		Y         *float64 `json:"y,omitempty"`
+		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 5.0
 		if in.Timeout != nil {
@@ -242,7 +242,7 @@ func registerTools(s *mcp.Server, st *State) {
 		TabID     int      `json:"tab_id" jsonschema:"required"`
 		Ref       string   `json:"ref" jsonschema:"required"`
 		Files     []string `json:"files" jsonschema:"required"`
-		Timeout   *float64 `json:"timeout"`
+		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 5.0
 		if in.Timeout != nil {
@@ -253,15 +253,15 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "event_listeners", "List JavaScript event listeners on window and document in the target tab.", func(in tabIn) (any, error) { return b.EventListeners(in.BrowserID, in.TabID) })
 	add(s, "cookies_list", "Return a browser's cookie jar as one JSON array.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		URL       *string `json:"url"`
+		URL       *string `json:"url,omitempty"`
 	}) (any, error) {
 		return b.CookiesList(in.BrowserID, in.URL)
 	})
 	add(s, "cookies_clear", "Delete cookies from a browser's jar.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		Name      *string `json:"name"`
-		Domain    *string `json:"domain"`
-		Path      *string `json:"path"`
+		Name      *string `json:"name,omitempty"`
+		Domain    *string `json:"domain,omitempty"`
+		Path      *string `json:"path,omitempty"`
 	}) (any, error) {
 		return b.CookiesClear(in.BrowserID, in.Name, in.Domain, in.Path)
 	})
@@ -290,17 +290,17 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "request_clone", "Clone a captured flow's request into an editable request.", func(in struct {
 		FlowID string `json:"flow_id" jsonschema:"required"`
 		Name   string `json:"name" jsonschema:"required"`
-		Force  *bool  `json:"force"`
+		Force  *bool  `json:"force,omitempty"`
 	}) (any, error) {
 		return request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force))
 	})
 	add(s, "request_new", "Create a new empty editable request.\n\nWrites .odda/requests/<name>/request plus a meta.json sidecar.\nHTTP/1.1 request files are wire-faithful: their bytes go on the\nsocket verbatim. HTTP/2 request files are frame-sources: parsed\ninto header values and translated to H2 frames, so the line\nterminator (line_terminator, default CRLF) decides how the file\nsplits into header values; a Host header translates to\n:authority.\n", func(in struct {
 		Name           string  `json:"name" jsonschema:"required"`
 		Host           string  `json:"host" jsonschema:"required"`
-		Protocol       *string `json:"protocol"`
-		Port           *int    `json:"port"`
-		LineTerminator *[]int  `json:"line_terminator"`
-		Force          *bool   `json:"force"`
+		Protocol       *string `json:"protocol,omitempty"`
+		Port           *int    `json:"port,omitempty"`
+		LineTerminator *[]int  `json:"line_terminator,omitempty"`
+		Force          *bool   `json:"force,omitempty"`
 	}) (any, error) {
 		protocol := "https"
 		if in.Protocol != nil {
@@ -316,13 +316,13 @@ func registerTools(s *mcp.Server, st *State) {
 		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
 	})
 	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow; names (two or\nmore) → one connection, in order (HTTP/1.1 sequential\nkeep-alive, or pipelining for send-all-then-read-all; HTTP/2\nconcurrent streams); repeat >= 2 with one name → N concurrent\ncopies. Errors are recorded as error flows, not tool errors.\nRequests dial direct from this machine, never through odda's\nproxy.\n", func(in struct {
-		Name             *string   `json:"name"`
-		Names            *[]string `json:"names"`
-		Repeat           *int      `json:"repeat"`
-		Timeout          *float64  `json:"timeout"`
-		FixContentLength *bool     `json:"fix_content_length"`
-		Insecure         *bool     `json:"insecure"`
-		Pipelining       *bool     `json:"pipelining"`
+		Name             *string   `json:"name,omitempty"`
+		Names            *[]string `json:"names,omitempty"`
+		Repeat           *int      `json:"repeat,omitempty"`
+		Timeout          *float64  `json:"timeout,omitempty"`
+		FixContentLength *bool     `json:"fix_content_length,omitempty"`
+		Insecure         *bool     `json:"insecure,omitempty"`
+		Pipelining       *bool     `json:"pipelining,omitempty"`
 	}) (any, error) {
 		timeout := 30.0
 		if in.Timeout != nil {
@@ -349,11 +349,11 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
 		URL  string  `json:"url" jsonschema:"required"`
-		Auth *string `json:"auth"`
+		Auth *string `json:"auth,omitempty"`
 	}) (any, error) {
-		return p.SetUpstream(in.URL, str(in.Auth))
+		return p.SetUpstreamResult(in.URL, str(in.Auth))
 	})
-	add(s, "proxy_upstream_clear", "Remove the upstream proxy and return to direct egress.", func(struct{}) (any, error) { return p.ClearUpstream() })
+	add(s, "proxy_upstream_clear", "Remove the upstream proxy and return to direct egress.", func(struct{}) (any, error) { return p.ClearUpstreamResult() })
 	add(s, "proxy_upstream_get", "Report the current upstream proxy configuration.", func(struct{}) (any, error) { return p.UpstreamState(), nil })
 
 	add(s, "coverage_start", "Enable block-level coverage on the target tab.", func(in tabIn) (any, error) { return b.CoverageStart(in.BrowserID, in.TabID) })
@@ -383,7 +383,7 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "wrap_dump", "Read the per-tab wrap record array.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
 		TabID     int     `json:"tab_id" jsonschema:"required"`
-		Name      *string `json:"name"`
+		Name      *string `json:"name,omitempty"`
 	}) (any, error) {
 		return b.WrapDump(in.BrowserID, in.TabID, in.Name), nil
 	})
@@ -411,8 +411,8 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world).", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
 		Name      string  `json:"name" jsonschema:"required"`
-		File      *string `json:"file"`
-		Source    *string `json:"source"`
+		File      *string `json:"file,omitempty"`
+		Source    *string `json:"source,omitempty"`
 	}) (any, error) {
 		js, err := installSource(in.File, in.Source, "js")
 		if err != nil {
@@ -432,9 +432,9 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source.", func(in struct {
 		Name   string  `json:"name" jsonschema:"required"`
-		File   *string `json:"file"`
-		Source *string `json:"source"`
-		Force  *bool   `json:"force"`
+		File   *string `json:"file,omitempty"`
+		Source *string `json:"source,omitempty"`
+		Force  *bool   `json:"force,omitempty"`
 	}) (any, error) {
 		js, err := installSource(in.File, in.Source, "js")
 		if err != nil {
@@ -458,10 +458,10 @@ func registerTools(s *mcp.Server, st *State) {
 	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the rule skill."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
 		Name   string  `json:"name" jsonschema:"required"`
-		File   *string `json:"file"`
-		Source *string `json:"source"`
-		Force  *bool   `json:"force"`
-		Scope  *string `json:"scope"`
+		File   *string `json:"file,omitempty"`
+		Source *string `json:"source,omitempty"`
+		Force  *bool   `json:"force,omitempty"`
+		Scope  *string `json:"scope,omitempty"`
 	}) (any, error) {
 		src, err := installSource(in.File, in.Source, "js")
 		if err != nil {
@@ -485,7 +485,7 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "rule_list", "List every installed rule: slot, scope, and state.", func(struct{}) (any, error) { return r.List(), nil })
 	add(s, "rule_remove", "Remove a rule slot.\n\nLive rules stop, past findings remain — the project rules dir by\ndefault, the global rules dir with scope='global'.\n", func(in struct {
 		Name  string  `json:"name" jsonschema:"required"`
-		Scope *string `json:"scope"`
+		Scope *string `json:"scope,omitempty"`
 	}) (any, error) {
 		scope := "project"
 		if in.Scope != nil {
@@ -499,8 +499,8 @@ func registerTools(s *mcp.Server, st *State) {
 	ruleDisableDoc := "Disable an installed rule for this project — a slot name disables every rule in the slot, a rule id disables that one rule. Disabled rules stay installed and listed, stop matching flows captured after the disable, and rule_enable restores them."
 	ruleEnableDoc := "Restore a disabled rule — by the slot name or rule id it was disabled under. Its rules match flows captured after the enable."
 	add(s, "rule_disable", ruleDisableDoc, func(in struct {
-		Name *string `json:"name"`
-		ID   *string `json:"id"`
+		Name *string `json:"name,omitempty"`
+		ID   *string `json:"id,omitempty"`
 	}) (any, error) {
 		kind, value, err := ruleTarget(in.Name, in.ID)
 		if err != nil {
@@ -509,8 +509,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return r.Disable(kind, value)
 	})
 	add(s, "rule_enable", ruleEnableDoc, func(in struct {
-		Name *string `json:"name"`
-		ID   *string `json:"id"`
+		Name *string `json:"name,omitempty"`
+		ID   *string `json:"id,omitempty"`
 	}) (any, error) {
 		kind, value, err := ruleTarget(in.Name, in.ID)
 		if err != nil {
