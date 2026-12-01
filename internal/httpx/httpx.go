@@ -270,22 +270,19 @@ func SplitLines(head []byte) [][]byte {
 // ASCIIReplace replaces every non-ASCII byte with '?', the way the capture
 // writers do.
 func ASCIIReplace(s string) string {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			var b strings.Builder
-			b.Grow(len(s))
-			b.WriteString(s[:i])
-			for j := i; j < len(s); j++ {
-				if s[j] < 0x80 {
-					b.WriteByte(s[j])
-				} else {
-					b.WriteByte('?')
-				}
-			}
-			return b.String()
+	if !strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 }) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x80 {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
 		}
 	}
-	return s
+	return b.String()
 }
 
 func ParseRequestHead(head []byte) (*Request, error) {
