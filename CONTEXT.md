@@ -15,7 +15,7 @@ _Avoid_: server instance, odda server, daemon
 ## Storage locations
 
 **Data dir**:
-`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `requests/`, `browsers/`, plus the operator-written project `config.toml` (one level of session configuration). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`version`, `proxy_url`) never create it.
+`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `objects/`, `requests/`, `browsers/`, `rules/`, `proxy-scripts/`, `scanner/`, `fas/`, plus the operator-written project `config.toml` (one level of session configuration). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`version`, `proxy_url`) never create it.
 _Avoid_: project dir, state dir, .odda dir
 
 **Config home**:
@@ -23,8 +23,12 @@ The machine-global state root of odda: `~/.config/odda`, unless the `ODDA_CONFIG
 _Avoid_: config dir, odda home, global dir
 
 **Flow**:
-One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose proxy credentials carried it, when it rode one. A 101 WebSocket handshake is a Flow too: its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
+One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. A 101 WebSocket handshake is a Flow too: its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
 _Avoid_: transaction, request/response pair, capture entry, traffic entry
+
+**Object**:
+The one stored copy of byte-identical captured content. Flows reference Objects rather than storing their own copies; identical content in many Flows is one Object.
+_Avoid_: blob, saved body, content-addressed file
 
 **WebSocket sidecar**:
 The per-socket message log `flows/<id>/ws.jsonl` inside a Flow directory: one line per captured WebSocket message — direction (`from`: `client`|`server`), payload type (`opcode`: `text`|`binary`), the decoded `content`, and a `ts` — ending in one close record (`type: close`, with `code`, `reason`, `closed_by_client`). Text frames store raw UTF-8; binary frames are latin-1-escaped, a bijective byte↔code-point mapping: every byte round-trips via `content.encode("latin-1")`, and ASCII embedded in binary payloads stays grep-able like every other stored byte. Appended live while the socket streams, sealed read-only at close; uncapped, like HTTP bodies. Messages ride no index line, so the scanner never sees them (the ADR-0034 hook fires on index appends only).
@@ -49,7 +53,7 @@ The full cookie set of one Browser: browser-scoped state living in the Browser r
 _Avoid_: cookie store, cookie storage, browser cookies
 
 **Virtual display**:
-The odda-owned screen one open browser runs on, from open to close: an Xvnc (X server and VNC server in one process) plus a websockify serving the built-in noVNC page, spawned per browser. Identified by the endpoints odda reports — `vnc://…` for a native client (loopback-only), `http://…/vnc.html` for a browser tab (binds the operator-configured address, default localhost); connecting shows exactly that browser, which is the whole identification story (nothing in the page marks it). Dies with the browser; a closed Browser record has none. Never the user's desktop. See ADR-0040.
+The odda-owned screen one open browser runs on, from open to close: an Xvnc (X server and VNC server in one process) plus odda's built-in noVNC web server, spawned per browser. Identified by the endpoints odda reports — `vnc://…` for a native client (loopback-only), `http://…/vnc.html` for a browser tab (binds the operator-configured address, default localhost); connecting shows exactly that browser, which is the whole identification story (nothing in the page marks it). Dies with the browser; a closed Browser record has none. Never the user's desktop. See ADR-0040.
 _Avoid_: hidden display, VNC display, screen, headless display
 
 **Viewport**:
@@ -67,7 +71,7 @@ Driving the browser to trigger behavior — clicking, filling, hovering, uploadi
 _Avoid_: browser action, actuation, page automation, interaction layer
 
 **Snapshot**:
-A text serialization of the page's accessibility tree returned by the `page_snapshot` tool (Playwright's `page.aria_snapshot(mode="ai")`). Lists page elements with their roles, names, and their per-element **Ref** in `[ref=eN]` tags. Reaches into iframes transparently (iframe elements get refs of the form `f<frameSeq>e<elemNum>`). Always the whole page — never a subtree; capping render depth or asking for element boxes yields still just a Snapshot. A depth-capped Snapshot announces its cap: lines at the cut carry the hidden subtree depth and the result notes the tree's real depth, so a partial tree is never mistaken for the whole page. The agent reads the snapshot to find elements, uses **Find** to search it without pulling the whole tree, or **Diff** to re-read only what changed; the tree behind all three is never filtered.
+A text serialization of the page's accessibility tree returned by the `page_snapshot` tool. Lists page elements with their roles, names, and their per-element **Ref** in `[ref=eN]` tags. Reaches into iframes transparently (iframe elements get refs of the form `f<frameSeq>e<elemNum>`). Always the whole page — never a subtree; capping render depth or asking for element boxes yields still just a Snapshot. A depth-capped Snapshot announces its cap: lines at the cut carry the hidden subtree depth and the result notes the tree's real depth, so a partial tree is never mistaken for the whole page. The agent reads the snapshot to find elements, uses **Find** to search it without pulling the whole tree, or **Diff** to re-read only what changed; the tree behind all three is never filtered.
 _Avoid_: aria snapshot, accessibility tree, page snapshot, DOM dump
 
 **Find**:
@@ -79,7 +83,7 @@ A re-read of a Snapshot that returns only what changed since the tab's previous 
 _Avoid_: delta, incremental snapshot, change report
 
 **Ref**:
-A short-lived name (`eN`, or `f<frameSeq>eN` inside an iframe) for one element in a snapshot. The agent passes `eN` as the `ref` parameter to `page_click`, `page_fill`, `page_hover`, and `page_upload` to identify the target; odda resolves it to the element via Playwright's `aria-ref` selector engine. A ref is valid as long as its element remains in the DOM; if the element is removed (SPA content swap, navigation), the action errors cleanly. Re-snapshot to discover refs for new elements; existing refs continue to work without re-snapshotting.
+A short-lived name (`eN`, or `f<frameSeq>eN` inside an iframe) for one element in a snapshot. The agent passes `eN` as the `ref` parameter to `page_click`, `page_fill`, `page_hover`, and `page_upload` to identify the target; odda resolves it to the element it named in that Snapshot. A ref is valid as long as its element remains in the DOM; if the element is removed (SPA content swap, navigation), the action errors cleanly. Re-snapshot to discover refs for new elements; existing refs continue to work without re-snapshotting.
 _Avoid_: element reference, aria-ref, handle, snapshot ref, locator
 
 **Coordinate targeting**:
@@ -147,8 +151,8 @@ _Avoid_: dialog response, auto-accept, dialog handler
 ## Proxy interception
 
 **Proxy-script**:
-A Python file in mitmproxy `-s` script format that odda execs and adds to the running proxy's addon chain. Installed via the `proxy_script_install` tool (`force` overwrites by name), persisted under `.odda/proxy-scripts/<name>/script.py`, re-added on session boot; scope is global (one proxy shared across all browsers, not per-browser like userscripts).
-_Avoid_: addon, interceptor, proxy addon, mitmproxy script, userscript
+A JavaScript file whose optional top-level hook functions (`request`, `response`, `websocket_message`) odda calls on every exchange passing the shared proxy chain. Installed via the `proxy_script_install` tool (`force` overwrites by name), persisted under `.odda/proxy-scripts/<name>/script.js`, re-added on session boot; scope is global (one chain shared across all browsers, not per-browser like userscripts). A hook sees the exchange as it was captured, never the proxy credentials; a throwing hook is logged and the exchange passes unmodified.
+_Avoid_: addon, interceptor, proxy addon, mitmproxy script, userscript, middleware
 
 ## Passive scanning
 
@@ -165,7 +169,7 @@ A single passive check over one Flow's captured material, gated on flow context 
 _Avoid_: check, signature, template, detector
 
 **Rule slot**:
-One persisted unit of Rules: a named directory holding a single Python file whose module-level `RULES` list defines the slot's Rules, living in one Scope — the Project rules dir or the Global rules dir, both managed by `rule_install` (`force` overwrites by name) and `rule_remove`. Re-loaded on every session boot; a slot that fails to load is skipped without blocking the others.
+One persisted unit of Rules: a named directory holding a single JavaScript file whose top-level `RULES` list defines the slot's Rules (dataset assets may sit beside it), living in one Scope — the Project rules dir or the Global rules dir, both managed by `rule_install` (`force` overwrites by name) and `rule_remove`. Re-loaded on every session boot; a slot that fails to load is skipped without blocking the others.
 _Avoid_: rule file, custom rule, rule package
 
 **Scope**:
@@ -185,31 +189,79 @@ Project-scoped suppression of an installed Rule — a whole Rule slot by name, o
 _Avoid_: mute, suppress, shadow, override
 
 **Ruleset epoch**:
-One immutable generation of the Scanner's live ruleset: the rules tuple plus the compiled response-body database those rules scan through (one multi-pattern engine pass per body, built at boot and rebuilt on every slot install, remove, force-swap, disable, or enable). Each Flow carries the epoch it arrived under, so mid-session ruleset changes never apply retroactively; patterns the engine refuses or cannot compile within budget stay on the stdlib path for their epoch.
+One immutable generation of the Scanner's live ruleset: the rules plus their compiled matchers, built at boot and rebuilt on every slot install, remove, force-swap, disable, or enable. Each Flow carries the epoch it arrived under, so mid-session ruleset changes never apply retroactively.
 _Avoid_: ruleset version, rule generation, database generation, engine epoch
 
 **Body memoization**:
 The per-epoch cache of a Ruleset epoch's response-body scan results: keyed by (epoch, digest of the stored body bytes), holding every Rule's pre-gate body-stage evidence — dataset-backed `scan()` results included — under a byte-budget LRU with a hard entry cap. Gates stay per Flow (they filter after the cache), evidence assembly beyond the body and Finding emission stay per Flow, and each epoch owns its cache — a ruleset mutation starts the next generation with an empty one — so memoization changes nothing observable except drain time, and a Rule installed after a body was seen still matches that body's later re-arrival.
 _Avoid_: body cache, deduplication, result cache
 
+## Parameter guessing
+
+**FAS**:
+The name of odda's parameter-guessing half. Never expanded — it is not an acronym.
+_Avoid_: any expansion of "fas", param miner
+
+**Harvest**:
+The passive extraction of reusable material from Flows as the session writes them — Candidates, Words, Links — that feeds guessing. Zero-egress and forward-only like the Scanner; its output is a corpus, not Findings.
+_Avoid_: watcher, tailer, extractor, scanner
+
+**Store**:
+FAS's persisted output under `fas/` in the Data dir: harvested Words, Candidates and Links, and Guess-run records, as append-only greppable files. Never written into odda's own Flow files.
+_Avoid_: database, cache, fas index
+
+**Word**:
+Any token harvested from captured traffic; the raw material of guessing.
+_Avoid_: term, string, token
+
+**Candidate**:
+A parameter name believed worth guessing — from structural harvest (JSON keys, form names, query keys in links), from the host's own Words, or from a Wordlist.
+_Avoid_: potential parameter, guess name
+
+**Wordlist**:
+A file of parameter names. FAS bundles the core lists (param-miner's, Apache-2.0, attributed); anything heavier stays out of the repo and is referenced by path on a guess run.
+_Avoid_: dictionary, bundled list
+
+**Link**:
+Any URL or path reference found in captured content.
+_Avoid_: endpoint, hidden path, route
+
+**Guess run**:
+One execution of the guess tool against one captured Flow. Its sends dial direct, bypassing the proxy, and are recorded in the Store, never as Flows.
+_Avoid_: attack, scan, brute force
+
+**Canary**:
+The random value a guess run injects under every candidate name.
+_Avoid_: payload, marker, seed value
+
+**Cache-buster**:
+The fresh random query parameter every replay carries, so no probe lands on a warm cache entry.
+_Avoid_: nonce, buster param
+
+**Junk control**:
+The same-shape random name sent alongside a candidate bucket; a response that differs from its junk control beyond masking both sides' injected names is the discovery signal, and echo alone is not.
+_Avoid_: fail attack, control request
+
+## Agent-facing docs
+
+**Skill**:
+An authoring guide odda serves to agents over MCP — one each for Userscripts, Proxy-scripts and Rules. The only prose docs surface: it carries what no tool surface can (API references, worked examples), and tool descriptions point to it rather than repeating it.
+_Avoid_: doc resource, guide resource, documentation, tutorial
+
 ## Testing
 
 **Test module**:
-A pytest module under `tests/e2e/` (`test_NN_<slug>.py`, one per former scrut document) that exercises a slice of odda's tool surface. Each test enters its own MCP session with its own data dir, so no state crosses test boundaries.
+A Go test file under `tests/e2e/` (one per former scrut document) that exercises a slice of odda's tool surface. Each test enters its own MCP session with its own data dir, so no state crosses test boundaries.
 _Avoid_: test file, test script, test document
 
-**Test container**:
-A Docker image, built from `python:3.14-slim` + Google Chrome, kept as the seed for a future CI runner — not part of the documented workflow. The suite itself runs on the host against the host's Chrome (already required for usage).
-_Avoid_: test image, test box
-
 **Per-test session**:
-An MCP session entered inside a single test's body (in-process `Client` over the server object), owning one Chrome, one proxy, and one tmp data dir. Torn down at the test's end. No session state crosses test boundaries.
+An MCP session entered inside a single test's body (an in-process MCP client over the server), owning one Chrome, one proxy, and one tmp data dir. Torn down at the test's end. No session state crosses test boundaries.
 _Avoid_: shared session, module fixture, per-doc server
 
 **Fixture server**:
-A local server bound to `127.0.0.1` on an auto-picked port, started by a test as a real subprocess to provide a URL for browser navigation or proxy capture. Variants: a static file server, the dyn server, and raw-socket script servers. Torn down at the test's end.
+A local server bound to `127.0.0.1` on an auto-picked port, started by a test to provide a URL for browser navigation or proxy capture. Variants: a static file server, the dyn server, and raw-socket script servers. Torn down at the test's end.
 _Avoid_: mock server, test server, httpd
 
 **Dyn server**:
-A local HTTPS server bound to `127.0.0.1` on an auto-picked port, started as a real subprocess to provide an HTTP/1.1 and HTTP/2 target with TLS and dynamic responses (`?body=&status=&header=&gzip=1`). Run under hypercorn (a dev dependency) serving a small ASGI app with a self-signed cert generated at launch. Serves the same dynamic-response contract as the remote `xs2.top` testing server, but with no external network dependency.
+A local HTTPS server bound to `127.0.0.1` on an auto-picked port, started by the test suite as an in-process server to provide an HTTP/1.1 and HTTP/2 target with TLS and dynamic responses (`?body=&status=&header=&gzip=1`), with a self-signed cert generated at launch. Serves the same dynamic-response contract as the remote `xs2.top` testing server, but with no external network dependency.
 _Avoid_: mock server, H2 server, xs2 server, dynamic fixture
