@@ -13,7 +13,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
-// See docs/go-port/README.md, fas.
+// See ADR-0046.
 type key struct {
 	name string
 	flag string

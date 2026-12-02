@@ -68,7 +68,7 @@ func parseReplayRequest(raw []byte) (*replayRequest, error) {
 	return &replayRequest{method: req.Method, target: req.Target, headers: headers, body: raw[len(head):]}, nil
 }
 
-// See docs/go-port/README.md, fas.
+// See ADR-0046.
 func (r *replayRequest) flippedGet() *replayRequest {
 	f := &replayRequest{method: "GET", target: r.target, headers: r.headers.Clone()}
 	if len(r.body) == 0 {

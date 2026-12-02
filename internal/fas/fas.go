@@ -1,4 +1,4 @@
-// See docs/go-port/README.md, fas.
+// See ADR-0046.
 package fas
 
 import (
