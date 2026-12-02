@@ -1,0 +1,2 @@
+# The runner image carries tooling only; the repo is bind-mounted at run time.
+*
