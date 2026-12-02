@@ -387,15 +387,23 @@ func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 	}
 	m.takeEntry(kind, value)
 	restored := []string{}
+	still := []string{}
 	for _, item := range m.iterRules() {
-		if _, active := m.active[item.rule.ID]; !active && !m.isCovered(item.slot, item.rule) {
-			restored = append(restored, item.rule.ID)
+		if _, active := m.active[item.rule.ID]; active {
+			continue
 		}
+		if m.isCovered(item.slot, item.rule) {
+			if m.coveredByEntry(kind, value, item.slot, item.rule) {
+				still = append(still, item.rule.ID)
+			}
+			continue
+		}
+		restored = append(restored, item.rule.ID)
 	}
 	if err := m.sync(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"enabled": true, "kind": kind, "value": value, "rules": restored}, nil
+	return map[string]any{"enabled": true, "kind": kind, "value": value, "rules": restored, "still_disabled": still}, nil
 }
 
 func (m *Manager) List() []map[string]any {

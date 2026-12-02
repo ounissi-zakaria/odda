@@ -128,6 +128,26 @@ func TestDisableAndEnableAreStrict(t *testing.T) {
 	}
 }
 
+func TestEnableReportsRulesKeptDownByTheOtherEntry(t *testing.T) {
+	h := startSession(t)
+	h.install("pair", `const RULES = [
+    { id: "user.pair-a", severity: Severity.MEDIUM, title: "A", body_patterns: [String.raw`+"`odda-pair-a`"+`] },
+    { id: "user.pair-b", severity: Severity.LOW, title: "B", body_patterns: [String.raw`+"`odda-pair-b`"+`] },
+];`)
+	h.disable("id", "user.pair-a")
+	h.disable("name", "pair")
+	r := h.enable("id", "user.pair-a")
+	want := map[string]any{"enabled": true, "kind": "id", "value": "user.pair-a", "rules": []string{}, "still_disabled": []string{"user.pair-a"}}
+	if !reflect.DeepEqual(r, want) {
+		t.Fatalf("enable result %v", r)
+	}
+	r = h.enable("name", "pair")
+	wantRules(t, r, "rules", "user.pair-a", "user.pair-b")
+	if !reflect.DeepEqual(r["still_disabled"], []string{}) {
+		t.Fatalf("enable result %v", r)
+	}
+}
+
 func placeGlobal(t *testing.T, cfgHome, name, source string) string {
 	t.Helper()
 	dir := filepath.Join(cfgHome, "rules", name)
@@ -304,7 +324,7 @@ func TestStaleDisableEntryRendersTargetMissingAndClears(t *testing.T) {
 		t.Fatalf("rows %s", got)
 	}
 	r := h.enable("name", "gone")
-	if !reflect.DeepEqual(r, map[string]any{"enabled": true, "kind": "name", "value": "gone", "rules": []string{}}) {
+	if !reflect.DeepEqual(r, map[string]any{"enabled": true, "kind": "name", "value": "gone", "rules": []string{}, "still_disabled": []string{}}) {
 		t.Fatalf("enable result %v", r)
 	}
 	if rows := h.m.List(); len(rows) != 0 {

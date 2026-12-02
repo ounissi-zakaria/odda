@@ -17,7 +17,7 @@ captured material only), and flows that predate the session are never scanned.
 rule_install    name=<slot>  source=<js> | file=<path> [assets=[<dataset>, …]]  [scope=project|global] [force=true]
 rule_list       -> [{slot, id, severity, scope, state, error}, …] one row per rule
 rule_disable    name=<slot> | id=<rule id>
-rule_enable     name=<slot> | id=<rule id>     (strict: errors on a no-op)
+rule_enable     name=<slot> | id=<rule id>     (strict: errors on a no-op; rules still held down by their other entry are listed in still_disabled)
 rule_remove     name=<slot>  [scope=…]
 ```
 

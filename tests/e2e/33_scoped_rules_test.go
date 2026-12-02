@@ -100,7 +100,7 @@ func TestDisableByNameSuppressesFutureOnlyAndEnableRestores(t *testing.T) {
 	}
 
 	r = h.Call("rule_enable", map[string]any{"name": "canary"})
-	want = map[string]any{"enabled": true, "kind": "name", "value": "canary", "rules": []any{"user.ticket06-canary"}}
+	want = map[string]any{"enabled": true, "kind": "name", "value": "canary", "rules": []any{"user.ticket06-canary"}, "still_disabled": []any{}}
 	if !reflect.DeepEqual(r, want) {
 		t.Fatalf("enable %v", r)
 	}
@@ -319,7 +319,7 @@ func TestStaleDisableEntryRendersTargetMissingAndClears(t *testing.T) {
 		t.Fatalf("rows %v", rows)
 	}
 	r := h.Call("rule_enable", map[string]any{"name": "gone"})
-	if !reflect.DeepEqual(r, map[string]any{"enabled": true, "kind": "name", "value": "gone", "rules": []any{}}) {
+	if !reflect.DeepEqual(r, map[string]any{"enabled": true, "kind": "name", "value": "gone", "rules": []any{}, "still_disabled": []any{}}) {
 		t.Fatalf("enable %v", r)
 	}
 	if rows := asList(h.Call("rule_list", map[string]any{})); len(rows) != 0 {
