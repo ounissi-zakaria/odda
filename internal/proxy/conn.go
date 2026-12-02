@@ -1,0 +1,576 @@
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0031, ADR-0041.
+package proxy
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/net/http2"
+
+	"github.com/ounissi-zakaria/odda/internal/exchange"
+	"github.com/ounissi-zakaria/odda/internal/httpx"
+)
+
+const (
+	probeInterval = 250 * time.Millisecond
+	probeTimeout  = 50 * time.Millisecond
+)
+
+type clientWriter interface {
+	writeResponse(req *httpx.Request, resp *httpx.Response) error
+}
+
+type dialError struct{ err error }
+
+func (e *dialError) Error() string { return e.err.Error() }
+func (e *dialError) Unwrap() error { return e.err }
+
+type clientConn struct {
+	p          *Proxy
+	listener   *listener
+	browserID  *string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.Mutex
+	conn       net.Conn
+	br         *bufio.Reader
+	pool       map[string]originConn
+	tunnelPort int
+	tunnel     bool
+	noProbe    bool
+	closed     bool
+	dialMu     sync.Mutex
+	pushback   []byte
+}
+
+func (p *Proxy) track(c net.Conn, l *listener) *clientConn {
+	ctx, cancel := context.WithCancel(p.ctx)
+	cc := &clientConn{p: p, listener: l, browserID: l.browserID, ctx: ctx, cancel: cancel, conn: c, br: bufio.NewReader(c), pool: map[string]originConn{}}
+	p.mu.Lock()
+	p.conns[cc] = struct{}{}
+	p.mu.Unlock()
+	return cc
+}
+
+func (p *Proxy) removeConn(cc *clientConn) {
+	p.mu.Lock()
+	delete(p.conns, cc)
+	p.mu.Unlock()
+}
+
+func (cc *clientConn) close() bool {
+	cc.mu.Lock()
+	if cc.closed {
+		cc.mu.Unlock()
+		return false
+	}
+	cc.closed = true
+	origins := cc.pool
+	cc.pool = nil
+	conn := cc.conn
+	cc.mu.Unlock()
+	cc.cancel()
+	for _, o := range origins {
+		o.close()
+	}
+	if conn != nil {
+		conn.Close()
+	}
+	return true
+}
+
+func (cc *clientConn) rawConn() net.Conn {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	return cc.conn
+}
+
+func (cc *clientConn) setConn(c net.Conn) {
+	cc.mu.Lock()
+	cc.conn = c
+	cc.mu.Unlock()
+}
+
+func (cc *clientConn) clientAddr() string {
+	if c := cc.rawConn(); c != nil {
+		return c.RemoteAddr().String()
+	}
+	return ""
+}
+
+func (cc *clientConn) serve() {
+	defer cc.p.removeConn(cc)
+	defer cc.close()
+	cc.serveH1()
+}
+
+func (cc *clientConn) serveH1() {
+	for {
+		req, ok := cc.readRequest()
+		if !ok {
+			return
+		}
+		if req.Method == "CONNECT" {
+			cc.handleConnect(req)
+			return
+		}
+		if !cc.exchange(h1ClientWriter{cc: cc}, req) {
+			return
+		}
+	}
+}
+
+func (cc *clientConn) writeRaw(raw []byte) error {
+	conn := cc.rawConn()
+	if conn == nil {
+		return net.ErrClosed
+	}
+	_, err := conn.Write(raw)
+	return err
+}
+
+func (cc *clientConn) readRequest() (*httpx.Request, bool) {
+	raw, err := httpx.ReadHead(cc.br, maxHead)
+	if err != nil {
+		switch {
+		case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		case errors.Is(err, httpx.ErrHeaderTooLarge):
+			cc.writeRaw(wireResponse("HTTP/1.1", plainResponse("HTTP/1.1", 431, "Request Header Fields Too Large")))
+		default:
+			cc.writeRaw(wireResponse("HTTP/1.1", plainResponse("HTTP/1.1", 400, "Bad Request")))
+		}
+		return nil, false
+	}
+	req, err := httpx.ParseRequestHead(raw)
+	if err != nil {
+		cc.writeRaw(wireResponse("HTTP/1.1", plainResponse("HTTP/1.1", 400, "Bad Request")))
+		return nil, false
+	}
+	if hasToken(req.Headers, "Expect", "100-continue") {
+		cc.writeRaw([]byte("HTTP/1.1 100 Continue\r\n\r\n"))
+	}
+	body, err := httpx.ReadBody(cc.br, req.Headers, false)
+	if err != nil {
+		return nil, false
+	}
+	req.Body = body
+	req.Headers.Remove("Proxy-Authorization")
+	if req.Method != "CONNECT" && !strings.HasPrefix(req.Target, "/") {
+		if u, err := url.Parse(req.Target); err == nil && u.Scheme == "https" {
+			if _, _, err := net.SplitHostPort(u.Host); err != nil {
+				req.Port = 443
+			}
+		}
+	}
+	return req, true
+}
+
+func (cc *clientConn) probe() bool {
+	if cc.br.Buffered() > 0 {
+		return false
+	}
+	conn := cc.rawConn()
+	if conn == nil {
+		return true
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(probeTimeout)); err != nil {
+		return true
+	}
+	var buf [4096]byte
+	n, err := conn.Read(buf[:])
+	conn.SetReadDeadline(time.Time{})
+	if n > 0 {
+		cc.pushback = append(cc.pushback, buf[:n]...)
+		return false
+	}
+	return err != nil && !isTimeout(err)
+}
+
+func (cc *clientConn) restorePushback() {
+	if len(cc.pushback) == 0 {
+		return
+	}
+	cc.br = bufio.NewReader(io.MultiReader(bytes.NewReader(cc.pushback), cc.br))
+	cc.pushback = nil
+}
+
+func (cc *clientConn) watch(fn func(context.Context) error) error {
+	if cc.noProbe {
+		return fn(cc.ctx)
+	}
+	ctx, cancel := context.WithCancel(cc.ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- fn(ctx) }()
+	ticker := time.NewTicker(probeInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			cc.restorePushback()
+			if err != nil && cc.probe() {
+				return errClientGone
+			}
+			return err
+		case <-ticker.C:
+			if cc.probe() {
+				cancel()
+				<-done
+				return errClientGone
+			}
+		}
+	}
+}
+
+func (cc *clientConn) runHook(name string, fn func(Chain) error) {
+	chain := cc.p.opts.Chain
+	if chain == nil {
+		return
+	}
+	if err := fn(chain); err != nil {
+		cc.p.logf("%s hook failed: %v", name, err)
+	}
+}
+
+func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
+	scheme := req.Scheme
+	if cc.tunnel {
+		scheme = "https"
+	} else if scheme == "" {
+		scheme = "http"
+	}
+	port := req.Port
+	if port == 0 {
+		port = 80
+		if scheme == "https" {
+			port = 443
+		}
+	}
+	req.Scheme, req.Port = scheme, port
+	ex := &exchange.Exchange{
+		ID:         cc.p.next.Add(1),
+		Request:    req,
+		BrowserID:  cc.browserID,
+		Scheme:     scheme,
+		Metadata:   map[string]any{},
+		ClientAddr: cc.clientAddr(),
+		StartTime:  time.Now(),
+		WS:         isWebSocketUpgrade(req),
+	}
+	flowID, err := cc.p.opts.Capture.Request(req, cc.browserID, scheme, port)
+	if err != nil {
+		cc.p.logf("capture request failed: %v", err)
+	}
+	ex.FlowID = flowID
+	cc.runHook("request", func(c Chain) error { return c.Request(ex) })
+	if ex.Err != nil {
+		return cc.fail(w, ex, req, ex.Err)
+	}
+	if ex.Response == nil {
+		origin, err := cc.originFor(req, scheme)
+		if err != nil {
+			return cc.fail(w, ex, req, err)
+		}
+		ex.ServerAddr = origin.addr()
+		if ex.WS {
+			cc.handleWebSocket(ex, w)
+			return false
+		}
+		if isUpgrade(req) {
+			return cc.upgradeTunnel(w, ex, req, origin)
+		}
+		resp, err := origin.roundTrip(cc.ctx, req)
+		if err != nil {
+			return cc.fail(w, ex, req, err)
+		}
+		ex.Response = resp
+	}
+	return cc.respond(w, ex, req)
+}
+
+func (cc *clientConn) respond(w clientWriter, ex *exchange.Exchange, req *httpx.Request) bool {
+	if _, err := cc.p.opts.Capture.Response(ex.FlowID, ex.Response, ex.WS); err != nil {
+		cc.p.logf("capture response failed: %v", err)
+	}
+	cc.runHook("response", func(c Chain) error { return c.Response(ex) })
+	if ex.Err != nil {
+		return cc.fail(w, ex, req, ex.Err)
+	}
+	if err := w.writeResponse(req, ex.Response); err != nil {
+		cc.p.logf("write to %s failed: %v", ex.ClientAddr, err)
+		return false
+	}
+	return clientKeepAlive(req, ex.Response)
+}
+
+func failureMessage(err error, req *httpx.Request) string {
+	var d *dialError
+	if errors.As(err, &d) {
+		return connectFailure(d.err, req.Host, req.Port)
+	}
+	switch {
+	case errors.Is(err, io.EOF):
+		return "server closed connection"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "unexpected EOF"
+	}
+	return err.Error()
+}
+
+func (cc *clientConn) fail(w clientWriter, ex *exchange.Exchange, req *httpx.Request, err error) bool {
+	if errors.Is(err, errClientGone) {
+		return false
+	}
+	msg := failureMessage(err, req)
+	drained := cc.ctx.Err() != nil
+	if drained {
+		msg = clientDisconnected
+	}
+	ex.Err = err
+	if _, err := cc.p.opts.Capture.Error(ex.FlowID, msg); err != nil {
+		cc.p.logf("capture error failed: %v", err)
+	}
+	if drained || msg == clientDisconnected {
+		return false
+	}
+	body := msg
+	var d *dialError
+	if errors.As(err, &d) {
+		body = cannotConnect(req.Host, req.Port, msg)
+	}
+	if err := w.writeResponse(req, badGateway(body)); err != nil {
+		return false
+	}
+	return !connectionClose(req.Version, req.Headers)
+}
+
+func cannotConnect(host string, port int, msg string) string {
+	return fmt.Sprintf("Cannot connect to %s:%d: %s If you plan to route traffic through odda, adjust the connection settings.", host, port, msg)
+}
+
+func (cc *clientConn) setOrigin(key string, o originConn) bool {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if cc.closed {
+		o.close()
+		return false
+	}
+	cc.pool[key] = o
+	return true
+}
+
+func (cc *clientConn) originFor(req *httpx.Request, scheme string) (originConn, error) {
+	key := scheme + "://" + net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+	cc.dialMu.Lock()
+	defer cc.dialMu.Unlock()
+	cc.mu.Lock()
+	o := cc.pool[key]
+	cc.mu.Unlock()
+	if o != nil && !o.dead() {
+		return o, nil
+	}
+	o, err := cc.dialOrigin(scheme, req.Host, req.Port)
+	if err != nil {
+		if errors.Is(err, errClientGone) {
+			return nil, err
+		}
+		return nil, &dialError{err: err}
+	}
+	if !cc.setOrigin(key, o) {
+		return nil, errClientGone
+	}
+	return o, nil
+}
+
+func (cc *clientConn) dialOrigin(scheme, host string, port int) (originConn, error) {
+	up := cc.p.upstream()
+	if scheme == "http" {
+		via := up
+		o := newH1Origin(cc.p, up, via, host, port, false)
+		return o, cc.watch(func(ctx context.Context) error { return o.dial(ctx) })
+	}
+	var tconn *tls.Conn
+	err := cc.watch(func(ctx context.Context) error {
+		t, err := tlsDial(ctx, up, host, port, true)
+		tconn = t
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cc.originOverTLS(tconn, host, port), nil
+}
+
+func (cc *clientConn) originOverTLS(tconn *tls.Conn, host string, port int) originConn {
+	up := cc.p.upstream()
+	if tconn.ConnectionState().NegotiatedProtocol != "h2" {
+		o := newH1Origin(cc.p, up, nil, host, port, true)
+		o.conn.Store(connRef{tconn})
+		o.br = bufio.NewReader(tconn)
+		return o
+	}
+	o := &h2Origin{scheme: "https", addr_: net.JoinHostPort(host, strconv.Itoa(port)), conns: map[net.Conn]struct{}{}, first: tconn}
+	o.tr = &http2.Transport{
+		DisableCompression: true,
+		DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
+			if c := o.takeFirst(); c != nil {
+				return o.track(c, nil)
+			}
+			h, p := splitHostPort(a, 443)
+			c, err := tlsDial(ctx, up, h, p, false)
+			return o.track(c, err)
+		},
+	}
+	return o
+}
+
+func (cc *clientConn) handleConnect(req *httpx.Request) {
+	host, port := httpx.SplitHostPort(req.Target, 443)
+	req.Host, req.Port = host, port
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	up := cc.p.upstream()
+	var conn net.Conn
+	err := cc.watch(func(ctx context.Context) error {
+		c, err := dialTarget(ctx, up, host, port)
+		conn = c
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, errClientGone) {
+			return
+		}
+		var rejected *upstreamRejected
+		if errors.As(err, &rejected) {
+			cc.writeRaw(rejected.head)
+			return
+		}
+		msg := connectFailure(err, host, port)
+		if msg == clientDisconnected {
+			return
+		}
+		cc.p.recordConnectError(req, cc.browserID, msg)
+		cc.writeRaw(wireResponse("HTTP/1.1", badGateway(cannotConnect(host, port, msg))))
+		return
+	}
+	var tconn *tls.Conn
+	err = cc.watch(func(ctx context.Context) error {
+		t, err := tlsHandshake(ctx, conn, host, true)
+		tconn = t
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, errClientGone) {
+			return
+		}
+		msg := fmt.Sprintf("TLS handshake with %s failed: %v", target, err)
+		cc.p.recordConnectError(req, cc.browserID, msg)
+		resp := badGateway(cannotConnect(host, port, msg))
+		cc.writeRaw(wireResponse("HTTP/1.1", resp))
+		return
+	}
+	origin := cc.originOverTLS(tconn, host, port)
+	if !cc.setOrigin("https://"+target, origin) {
+		return
+	}
+	if err := cc.writeRaw([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		return
+	}
+	clientTLS, err := cc.mitmHandshake(host, tconn.ConnectionState().NegotiatedProtocol == "h2")
+	if err != nil {
+		return
+	}
+	cc.tunnelPort = port
+	cc.tunnel = true
+	if clientTLS.ConnectionState().NegotiatedProtocol == "h2" {
+		cc.noProbe = true
+		serveH2(cc, clientTLS)
+		return
+	}
+	cc.serveH1()
+}
+
+func (cc *clientConn) mitmHandshake(host string, originH2 bool) (*tls.Conn, error) {
+	raw := cc.rawConn()
+	nextProtos := []string{"http/1.1"}
+	if originH2 {
+		nextProtos = []string{"h2", "http/1.1"}
+	}
+	clientTLS := tls.Server(raw, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		NextProtos: nextProtos,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			name := hello.ServerName
+			if name == "" {
+				name = host
+			}
+			return cc.p.ca.leafFor(name)
+		},
+	})
+	clientTLS.SetDeadline(time.Now().Add(handshakeTimeout))
+	if err := clientTLS.HandshakeContext(cc.ctx); err != nil {
+		raw.Close()
+		return nil, err
+	}
+	clientTLS.SetDeadline(time.Time{})
+	cc.setConn(clientTLS)
+	cc.br = bufio.NewReader(clientTLS)
+	return clientTLS, nil
+}
+
+func (cc *clientConn) upgradeTunnel(w clientWriter, ex *exchange.Exchange, req *httpx.Request, origin originConn) bool {
+	o, ok := origin.(*h1Origin)
+	if !ok {
+		resp, err := origin.roundTrip(cc.ctx, req)
+		if err != nil {
+			return cc.fail(w, ex, req, err)
+		}
+		ex.Response = resp
+		return cc.respond(w, ex, req)
+	}
+	resp, err := o.roundTrip(cc.ctx, req)
+	if err != nil {
+		return cc.fail(w, ex, req, err)
+	}
+	ex.Response = resp
+	if resp.StatusCode != 101 {
+		return cc.respond(w, ex, req)
+	}
+	if _, err := cc.p.opts.Capture.Response(ex.FlowID, resp, false); err != nil {
+		cc.p.logf("capture response failed: %v", err)
+	}
+	cc.runHook("response", func(c Chain) error { return c.Response(ex) })
+	if err := w.writeResponse(req, resp); err != nil {
+		return false
+	}
+	oc, obr := o.raw()
+	if oc == nil {
+		return false
+	}
+	go func() {
+		io.Copy(oc, cc.br)
+		oc.Close()
+	}()
+	io.Copy(cc.rawConn(), obr)
+	return false
+}
+
+type h1ClientWriter struct{ cc *clientConn }
+
+func (h h1ClientWriter) writeResponse(req *httpx.Request, resp *httpx.Response) error {
+	conn := h.cc.rawConn()
+	if conn == nil {
+		return net.ErrClosed
+	}
+	return writeH1Response(conn, req, resp, clientKeepAlive(req, resp))
+}

@@ -1,0 +1,963 @@
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0031, ADR-0041.
+package proxy
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/exchange"
+	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/proxyscript"
+	"github.com/ounissi-zakaria/odda/internal/testfix"
+)
+
+func addrOf(t *testing.T, rawURL string) string {
+	t.Helper()
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.Host
+}
+
+func rawRequest(t *testing.T, proxyURL, raw string) string {
+	t.Helper()
+	c := rawDial(t, addrOf(t, proxyURL))
+	if _, err := io.WriteString(c, raw); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	b, _ := io.ReadAll(c)
+	return string(b)
+}
+
+func recordByPath(recs []flowstore.Record, path string) flowstore.Record {
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Path == path {
+			return recs[i]
+		}
+	}
+	return flowstore.Record{}
+}
+
+func TestPlainHTTPRoundTrip(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, srv.URL+"/path?x=1&y=2")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	if got := decodeEcho(t, body)["proto"]; got != "HTTP/1.1" {
+		t.Fatalf("origin saw proto %v", got)
+	}
+	rec := rig.lastRecord()
+	if rec.Method != "GET" || rec.Scheme != "http" || rec.Host != "127.0.0.1" || rec.Port != srv.Listener.Addr().(*net.TCPAddr).Port {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if rec.Path != "/path?x=1&y=2" || rec.BrowserID != nil || rec.WS || *rec.StatusCode != 200 {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if req := rig.readFile(rec.ID, "request"); !strings.HasPrefix(req, "GET /path?x=1&y=2 HTTP/1.1\r\n") || !strings.Contains(req, "\r\nHost: 127.0.0.1:") {
+		t.Fatalf("bad captured request %q", req)
+	}
+	if rh := rig.readFile(rec.ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/1.1 200 OK\r\n") || headerLines(rh, "set-cookie") != 2 || strings.Contains(rh, "a=1; Path=/, b=2") {
+		t.Fatalf("bad captured response headers %q", rh)
+	}
+	if rb := rig.readFile(rec.ID, "response_body.json"); rb != body {
+		t.Fatalf("captured body %q != %q", rb, body)
+	}
+}
+
+func TestProxyAuthorizationStrippedBeforeHooksAndCapture(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, nil)
+	raw := "GET " + srv.URL + "/?marker=auth-strip HTTP/1.1\r\nHost: " + addrOf(t, srv.URL) + "\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nProxy-Connection: keep-alive\r\nConnection: close\r\n\r\n"
+	resp := rawRequest(t, rig.p.URL(), raw)
+	if !strings.Contains(resp, "200 OK") {
+		t.Fatalf("proxy answered %q", resp)
+	}
+	rec := rig.lastRecord()
+	if req := rig.readFile(rec.ID, "request"); strings.Contains(strings.ToLower(req), "proxy-authorization") {
+		t.Fatalf("Proxy-Authorization captured: %q", req)
+	}
+	body := resp[strings.Index(resp, "{"):]
+	if hdrs := decodeEcho(t, body)["headers"].(map[string]any); hdrs["proxy-authorization"] != nil {
+		t.Fatalf("Proxy-Authorization reached the origin: %v", hdrs)
+	}
+}
+
+func TestConnectToH1Origin(t *testing.T) {
+	srv := startTLSH1Server(t, echoHandler{})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, srv.URL+"/a?b=c")
+	if resp.Proto != "HTTP/1.1" || resp.StatusCode != 200 {
+		t.Fatalf("%s %d", resp.Proto, resp.StatusCode)
+	}
+	if decodeEcho(t, body)["proto"] != "HTTP/1.1" {
+		t.Fatalf("origin leg must be HTTP/1.1: %s", body)
+	}
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	rec := rig.lastRecord()
+	if rec.Scheme != "https" || rec.Port != port || rec.Host != "127.0.0.1" || *rec.StatusCode != 200 {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if req := rig.readFile(rec.ID, "request"); !strings.HasPrefix(req, "GET /a?b=c HTTP/1.1\r\n") {
+		t.Fatalf("bad captured request %q", req)
+	}
+	if meta := rig.readFile(rec.ID, "meta.json"); meta != fmt.Sprintf("{\"scheme\": \"https\", \"host\": \"127.0.0.1\", \"port\": %d}", port) {
+		t.Fatalf("bad meta.json %q", meta)
+	}
+	for _, r := range rig.records() {
+		if r.Method == "CONNECT" {
+			t.Fatalf("successful CONNECT leaked a flow: %+v", r)
+		}
+	}
+}
+
+func TestH2RoundTripBothLegs(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	resp, body := get(t, c, dyn.TLSBase()+"/a?body=h2-body")
+	if resp.Proto != "HTTP/2.0" || resp.StatusCode != 200 || body != "h2-body" {
+		t.Fatalf("%s %d %q", resp.Proto, resp.StatusCode, body)
+	}
+	rec := rig.lastRecord()
+	if *rec.StatusCode != 200 || rec.Scheme != "https" {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if req := rig.readFile(rec.ID, "request"); !strings.HasPrefix(req, "GET /a?body=h2-body HTTP/2.0\r\n") {
+		t.Fatalf("bad captured request %q", req)
+	}
+	if rh := rig.readFile(rec.ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 OK\r\n") {
+		t.Fatalf("bad captured response head %q", rh)
+	}
+	if rb := rig.readFile(rec.ID, "response_body.txt"); rb != "h2-body" {
+		t.Fatalf("captured body %q", rb)
+	}
+}
+
+func TestH1ClientLegH2Origin(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, dyn.TLSBase()+"/a?body=h1-to-h2")
+	if resp.Proto != "HTTP/1.1" || body != "h1-to-h2" {
+		t.Fatalf("%s %q", resp.Proto, body)
+	}
+	if rh := rig.readFile(rig.lastRecord().ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 OK\r\n") {
+		t.Fatalf("bad captured response head %q", rh)
+	}
+}
+
+func TestH2NonConformantHeaderValuePasses(t *testing.T) {
+	cert, key := testfix.SelfSignedCert(t)
+	srv := testfix.WSHeaderH2Server(t, cert, key)
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	resp, body := get(t, c, srv.TLSBase()+"/?marker=ws-header")
+	if resp.StatusCode != 200 || body != "ws-header-fix-test" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	if got := resp.Header.Get("X-Bad-Header"); got != " IE=Edge" {
+		t.Fatalf("header value %q, want %q", got, " IE=Edge")
+	}
+	rec := rig.lastRecord()
+	if *rec.StatusCode != 200 || rec.HasError() {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if rh := rig.readFile(rec.ID, "response_headers"); !strings.Contains(rh, "X-Bad-Header:  IE=Edge\r\n") {
+		t.Fatalf("capture lost the padded value: %q", rh)
+	}
+	out := testfix.Curl(t, srv.TLSBase()+"/?marker=ws-header-curl", rig.p.URL(), "--http2", "-o", "/dev/null", "-w", "curl_status=%{http_code}")
+	if !strings.HasSuffix(strings.TrimSpace(out.Stdout), "curl_status=200") {
+		t.Fatalf("curl through proxy: %q %q", out.Stdout, out.Stderr)
+	}
+}
+
+func TestH2DuplicateCookieFragmentsStaySplit(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	rig := newRig(t, nil)
+	testfix.H2CookieClient(t, rig.p.URL(), "127.0.0.1", dyn.Port, "/?marker=h2-cookie-join")
+	rec := rig.lastRecord()
+	raw := rig.readFile(rec.ID, "request")
+	if headerLines(raw, "cookie") != 2 || strings.Contains(raw, "session=abc, _lab") {
+		t.Fatalf("cookie fragments folded: %q", raw)
+	}
+}
+
+func TestDuplicateSetCookieHeadersStaySplit(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	rig := newRig(t, nil)
+	target := dyn.TLSBase() + "/?marker=h2-setcookie-split&header=set-cookie:a%3D1%3B%20Path%3D/&header=set-cookie:b%3D2%3B%20Path%3D/"
+	c := proxyClient(t, rig.p.URL(), true)
+	resp, _ := get(t, c, target)
+	if got := resp.Header.Values("Set-Cookie"); len(got) != 2 || got[0] != "a=1; Path=/" || got[1] != "b=2; Path=/" {
+		t.Fatalf("client saw %v", got)
+	}
+	rec := rig.lastRecord()
+	if rh := rig.readFile(rec.ID, "response_headers"); headerLines(rh, "set-cookie") != 2 || strings.Contains(rh, "a=1; Path=/, b=2") {
+		t.Fatalf("set-cookie folded: %q", rh)
+	}
+	h1 := proxyClient(t, rig.p.URL(), false)
+	resp, _ = get(t, h1, dyn.TLSBase()+"/?marker=h1-setcookie-split&header=set-cookie:a%3D1%3B%20Path%3D/&header=set-cookie:b%3D2%3B%20Path%3D/")
+	if got := resp.Header.Values("Set-Cookie"); len(got) != 2 {
+		t.Fatalf("h1 client saw %v", got)
+	}
+	rec = rig.lastRecord()
+	if rh := rig.readFile(rec.ID, "response_headers"); headerLines(rh, "set-cookie") != 2 || strings.Contains(rh, "a=1; Path=/, b=2") {
+		t.Fatalf("set-cookie folded for the h1 client: %q", rh)
+	}
+}
+
+func TestConnectRefusedErrorFlow(t *testing.T) {
+	rig := newRig(t, nil)
+	browserURL, err := rig.p.Listen("refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := rawRequest(t, browserURL, "CONNECT 127.0.0.1:1 HTTP/1.1\r\nHost: 127.0.0.1:1\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n")
+	if !strings.Contains(resp, "502 Bad Gateway") || !strings.Contains(resp, "Connect call failed") {
+		t.Fatalf("proxy answered %q", resp)
+	}
+	rec := rig.lastRecord()
+	bid := "refused"
+	if rec.Method != "CONNECT" || rec.Scheme != "https" || rec.Host != "127.0.0.1" || rec.Port != 1 || rec.StatusCode != nil || rec.Path != "127.0.0.1:1" {
+		t.Fatalf("bad record %+v", rec)
+	}
+	if rec.BrowserID == nil || *rec.BrowserID != bid {
+		t.Fatalf("CONNECT error flow not attributed: %+v", rec)
+	}
+	if msg := *rec.Error; !strings.Contains(msg, "Connect call failed") || strings.Contains(msg, "Name or service not known") {
+		t.Fatalf("bad error %q", msg)
+	}
+	if req := rig.readFile(rec.ID, "request"); !strings.HasPrefix(req, "CONNECT 127.0.0.1:1 HTTP/1.1\r\n") || strings.Contains(strings.ToLower(req), "proxy-authorization") {
+		t.Fatalf("bad captured request %q", req)
+	}
+	if meta := rig.readFile(rec.ID, "meta.json"); meta != "{\"scheme\": \"https\", \"host\": \"127.0.0.1\", \"port\": 1}" {
+		t.Fatalf("bad meta %q", meta)
+	}
+	if e := rig.readFile(rec.ID, "error"); !strings.Contains(e, "Connect call failed") {
+		t.Fatalf("bad error file %q", e)
+	}
+}
+
+func TestDNSFailureErrorFlows(t *testing.T) {
+	rig := newRig(t, nil)
+	rawRequest(t, rig.p.URL(), "CONNECT t34-https-dead.invalid:443 HTTP/1.1\r\nHost: t34-https-dead.invalid:443\r\n\r\n")
+	rec := rig.lastRecord()
+	if rec.Method != "CONNECT" || rec.Port != 443 || rec.Host != "t34-https-dead.invalid" || *rec.Error != "[Errno -2] Name or service not known" {
+		t.Fatalf("bad record %+v", rec)
+	}
+	rawRequest(t, rig.p.URL(), "GET http://t34-plain-dead.invalid/a.js?marker=t34-plain HTTP/1.1\r\nHost: t34-plain-dead.invalid\r\nConnection: close\r\n\r\n")
+	rec = rig.lastRecord()
+	if rec.Method != "GET" || rec.Scheme != "http" || rec.StatusCode != nil || !strings.Contains(*rec.Error, "[Errno -2] Name or service not known") {
+		t.Fatalf("bad record %+v", rec)
+	}
+}
+
+func startDeafServer(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				io.Copy(io.Discard, c)
+				c.Close()
+			}()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+func TestConnectCancelledByClientWritesNoFlow(t *testing.T) {
+	rig := newRig(t, nil)
+	if err := rig.p.SetUpstream(startDeafServer(t), ""); err != nil {
+		t.Fatal(err)
+	}
+	c := rawDial(t, addrOf(t, rig.p.URL()))
+	io.WriteString(c, "CONNECT 10.255.255.1:443 HTTP/1.1\r\nHost: 10.255.255.1:443\r\n\r\n")
+	time.Sleep(300 * time.Millisecond)
+	c.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("cancelled CONNECT wrote flows: %+v", recs)
+	}
+}
+
+func TestUpstreamValidationMessages(t *testing.T) {
+	rig := newRig(t, nil)
+	cases := []struct{ rawURL, auth, want string }{
+		{"socks5://127.0.0.1:1080", "", "unsupported upstream proxy scheme 'socks5': only http:// and https:// upstreams are supported (no SOCKS)"},
+		{"127.0.0.1:3128", "", "upstream URL '127.0.0.1:3128' must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)"},
+		{"http://user:pass@127.0.0.1:3128", "", "upstream URL must not embed credentials (user:pass@host) — pass them via the auth parameter as 'username:password'"},
+		{"http://127.0.0.1:3128", "secret", "auth must be 'username:password'"},
+		{"http://127.0.0.1:abc", "", "invalid upstream proxy URL 'http://127.0.0.1:abc'"},
+		{"http://", "", "invalid upstream proxy URL 'http://':"},
+	}
+	for _, tc := range cases {
+		err := rig.p.SetUpstream(tc.rawURL, tc.auth)
+		if err == nil || !errs.IsAnticipated(err) || !strings.HasPrefix(err.Error(), tc.want) {
+			t.Fatalf("SetUpstream(%q, %q) = %v, want prefix %q", tc.rawURL, tc.auth, err, tc.want)
+		}
+	}
+	if state := rig.p.UpstreamState(); state["upstream"] != nil || state["auth_set"] != false {
+		t.Fatalf("failed validation changed state: %v", state)
+	}
+	if _, _, ok := rig.p.Upstream(); ok {
+		t.Fatal("Upstream reports configured after failed validation")
+	}
+}
+
+func TestUpstreamChainPlainHTTPTraffic(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := testfix.ForwardProxy(t, logPath, "")
+	rig := newRig(t, nil)
+	res, err := rig.p.SetUpstreamResult(fp.Base(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["upstream"] != fp.Base() || res["auth_set"] != false || res["note"] != flipNote || res["closed_connections"] != 0 {
+		t.Fatalf("bad flip result %v", res)
+	}
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, _ := get(t, c, srv.URL+"/?marker=up-chain-http")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	decoded, _ := base64.StdEncoding.DecodeString(resp.Header.Get("X-Echo-Request"))
+	if !strings.HasPrefix(string(decoded), "GET /?marker=up-chain-http ") {
+		t.Fatalf("origin saw %q", decoded)
+	}
+	entries := fpLog(t, logPath)
+	if !fpHas(entries, "request", "GET "+srv.URL+"/?marker=up-chain-http") {
+		t.Fatalf("upstream did not see the absolute-form request: %v", entries)
+	}
+	if rec := rig.lastRecord(); rec.StatusCode == nil || *rec.StatusCode != 200 {
+		t.Fatalf("bad record %+v", rec)
+	}
+	state := rig.p.UpstreamState()
+	if state["upstream"] != fp.Base() || state["auth_set"] != false {
+		t.Fatalf("bad state %v", state)
+	}
+	if u, auth, ok := rig.p.Upstream(); !ok || u != fp.Base() || auth != "" {
+		t.Fatalf("Upstream() = %q %q %v", u, auth, ok)
+	}
+}
+
+func TestUpstreamAuthChallengeAndStaleCredentialsDropped(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := testfix.ForwardProxy(t, logPath, "me:secret")
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), false)
+	if err := rig.p.SetUpstream(fp.Base(), ""); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := get(t, c, srv.URL+"/?marker=up-auth-missing")
+	if resp.StatusCode != 407 {
+		t.Fatalf("missing auth: status %d", resp.StatusCode)
+	}
+	if !fpHas(fpLog(t, logPath), "reject", "up-auth-missing") {
+		t.Fatalf("upstream did not log the rejection: %v", fpLog(t, logPath))
+	}
+	res, err := rig.p.SetUpstreamResult(fp.Base(), "me:secret")
+	if err != nil || res["auth_set"] != true {
+		t.Fatalf("auth flip: %v %v", res, err)
+	}
+	if resp, _ = get(t, c, srv.URL+"/?marker=up-auth-ok"); resp.StatusCode != 200 {
+		t.Fatalf("with auth: status %d", resp.StatusCode)
+	}
+	if u, auth, ok := rig.p.Upstream(); !ok || auth != "me:secret" {
+		t.Fatalf("Upstream() = %q %q %v", u, auth, ok)
+	}
+	if res, err = rig.p.SetUpstreamResult(fp.Base(), ""); err != nil || res["auth_set"] != false {
+		t.Fatalf("reset: %v %v", res, err)
+	}
+	if resp, _ = get(t, c, srv.URL+"/?marker=up-auth-drop-stale"); resp.StatusCode != 407 {
+		t.Fatalf("stale credentials were reused: status %d", resp.StatusCode)
+	}
+}
+
+func TestUpstreamConnectTraversal(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := testfix.ForwardProxy(t, logPath, "")
+	rig := newRig(t, nil)
+	if err := rig.p.SetUpstream(fp.Base(), "me:secret"); err != nil {
+		t.Fatal(err)
+	}
+	c := proxyClient(t, rig.p.URL(), true)
+	resp, body := get(t, c, dyn.TLSBase()+"/?body=upstream-connect-ok")
+	if resp.StatusCode != 200 || body != "upstream-connect-ok" {
+		t.Fatalf("status %d body %q", resp.StatusCode, body)
+	}
+	if entries := fpLog(t, logPath); !fpHas(entries, "connect", "CONNECT 127.0.0.1:") {
+		t.Fatalf("no CONNECT traversed the upstream: %v", entries)
+	}
+}
+
+func TestClearUpstreamRestoresDirect(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := testfix.ForwardProxy(t, logPath, "")
+	rig := newRig(t, nil)
+	if err := rig.p.SetUpstream(fp.Base(), "me:secret"); err != nil {
+		t.Fatal(err)
+	}
+	c := proxyClient(t, rig.p.URL(), false)
+	if resp, _ := get(t, c, srv.URL+"/?marker=up-clear-a"); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if n := len(fpLog(t, logPath)); n != 1 {
+		t.Fatalf("upstream log has %d entries", n)
+	}
+	res, err := rig.p.ClearUpstreamResult()
+	if err != nil || res["upstream"] != nil || res["auth_set"] != false || res["note"] != flipNote {
+		t.Fatalf("clear result %v %v", res, err)
+	}
+	if resp, _ := get(t, c, srv.URL+"/?marker=up-clear-b"); resp.StatusCode != 200 {
+		t.Fatalf("status after clear %d", resp.StatusCode)
+	}
+	if n := len(fpLog(t, logPath)); n != 1 {
+		t.Fatalf("cleared proxy still used the upstream: %d entries", n)
+	}
+	if state := rig.p.UpstreamState(); state["upstream"] != nil || state["auth_set"] != false {
+		t.Fatalf("state after clear %v", state)
+	}
+}
+
+func TestFlipDrainsLiveClientConnections(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, nil)
+	ambient := rawDial(t, addrOf(t, rig.p.URL()))
+	browserURL, err := rig.p.Listen("drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := rawDial(t, addrOf(t, browserURL))
+	c := proxyClient(t, rig.p.URL(), false)
+	if resp, _ := get(t, c, srv.URL+"/?marker=drain-a"); resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	time.Sleep(100 * time.Millisecond)
+	res, err := rig.p.SetUpstreamResult("http://127.0.0.1:1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["closed_connections"].(int) < 3 {
+		t.Fatalf("closed %v connections, want the two idle sockets and the pooled keep-alive one", res["closed_connections"])
+	}
+	if !readEOF(ambient) || !readEOF(browser) {
+		t.Fatal("drained connections did not reach EOF")
+	}
+	resp, err := c.Get(srv.URL + "/?marker=drain-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drained, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 502 || !strings.Contains(string(drained), "Connect call failed") {
+		t.Fatalf("pooled connection survived the flip: %d %q", resp.StatusCode, drained)
+	}
+	if _, err := rig.p.ClearUpstreamResult(); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := get(t, c, srv.URL+"/?marker=drain-c"); resp.StatusCode != 200 {
+		t.Fatalf("status after clear %d", resp.StatusCode)
+	}
+}
+
+func TestPerListenerAttribution(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, nil)
+	if !strings.HasPrefix(rig.p.URL(), "http://127.0.0.1:") {
+		t.Fatalf("ambient URL %q", rig.p.URL())
+	}
+	get(t, proxyClient(t, rig.p.URL(), false), srv.URL+"/?marker=curl-only")
+	browserURL, err := rig.p.Listen("abcde")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := rig.p.Listen("abcde"); err != nil || again != browserURL {
+		t.Fatalf("Listen is not idempotent: %q %v", again, err)
+	}
+	other, err := rig.p.Listen("fghij")
+	if err != nil || other == browserURL {
+		t.Fatalf("second listener %q %v", other, err)
+	}
+	get(t, proxyClient(t, browserURL, false), srv.URL+"/?marker=alpha-one")
+	get(t, proxyClient(t, other, false), srv.URL+"/?marker=beta-two")
+	recs := rig.records()
+	if r := recordByPath(recs, "/?marker=curl-only"); r.BrowserID != nil {
+		t.Fatalf("ambient flow attributed: %+v", r)
+	}
+	if r := recordByPath(recs, "/?marker=alpha-one"); r.BrowserID == nil || *r.BrowserID != "abcde" {
+		t.Fatalf("browser flow not attributed: %+v", r)
+	}
+	if r := recordByPath(recs, "/?marker=beta-two"); r.BrowserID == nil || *r.BrowserID != "fghij" {
+		t.Fatalf("browser flow not attributed: %+v", r)
+	}
+	if err := rig.p.Unlisten(browserURL); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.p.Unlisten(browserURL); !errs.IsAnticipated(err) {
+		t.Fatalf("unlistening twice: %v", err)
+	}
+	if fresh, err := rig.p.Listen("abcde"); err != nil || fresh == browserURL {
+		t.Fatalf("re-listen %q %v", fresh, err)
+	}
+}
+
+func TestWebSocketCaptureBothDirections(t *testing.T) {
+	for _, tlsServer := range []bool{true, false} {
+		srv := startWSServer(t, tlsServer)
+		rig := newRig(t, nil)
+		conn, resp := wsDial(t, rig.p.URL(), srv.URL+"?marker=ws-e2e")
+		if ext := resp.Header.Get("Sec-WebSocket-Extensions"); !strings.Contains(ext, "permessage-deflate") {
+			t.Fatalf("proxy did not negotiate compression with the client: %q", ext)
+		}
+		if ext, _ := srv.extensions.Load().(string); !strings.Contains(ext, "permessage-deflate") {
+			t.Fatalf("proxy did not negotiate compression with the server: %q", ext)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		typ, data, err := conn.Read(ctx)
+		if err != nil || typ != websocket.MessageText || string(data) != "s2c-hello" {
+			t.Fatalf("hello %v %q %v", typ, data, err)
+		}
+		if typ, data, err = conn.Read(ctx); err != nil || typ != websocket.MessageBinary || string(data) != "\x83\xa4\xff\x00" {
+			t.Fatalf("binary hello %v %q %v", typ, data, err)
+		}
+		if err := conn.Write(ctx, websocket.MessageText, []byte("c2s-ping")); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.Write(ctx, websocket.MessageBinary, []byte{0x00, 0x63, 0xff}); err != nil {
+			t.Fatal(err)
+		}
+		if typ, data, err = conn.Read(ctx); err != nil || string(data) != "c2s-ping" {
+			t.Fatalf("text echo %v %q %v", typ, data, err)
+		}
+		if typ, data, err = conn.Read(ctx); err != nil || typ != websocket.MessageBinary || string(data) != "\x00c\xff" {
+			t.Fatalf("binary echo %v %q %v", typ, data, err)
+		}
+		if err := conn.Close(websocket.StatusNormalClosure, "done"); err != nil {
+			t.Fatal(err)
+		}
+		rec := rig.lastRecord()
+		if rec.Path != "/ws?marker=ws-e2e" || *rec.StatusCode != 101 || !rec.WS || rec.HasError() {
+			t.Fatalf("bad ws record %+v", rec)
+		}
+		lines := waitSidecar(t, rig.dataDir, rec.ID)
+		var servers, clients [][2]string
+		var close map[string]any
+		for _, l := range lines {
+			switch l["type"] {
+			case "close":
+				close = l
+			default:
+				pair := [2]string{l["opcode"].(string), l["content"].(string)}
+				if l["from"] == "client" {
+					clients = append(clients, pair)
+				} else {
+					servers = append(servers, pair)
+				}
+				if l["ts"].(float64) <= 0 {
+					t.Fatalf("bad ts %v", l)
+				}
+			}
+		}
+		bin := func(b ...byte) string { return flowstore.Latin1Decode(b) }
+		wantServers := [][2]string{{"text", "s2c-hello"}, {"binary", bin(0x83, 0xa4, 0xff, 0x00)}, {"text", "c2s-ping"}, {"binary", bin(0x00, 0x63, 0xff)}}
+		if fmt.Sprint(servers) != fmt.Sprint(wantServers) {
+			t.Fatalf("server messages %q", servers)
+		}
+		if fmt.Sprint(clients) != fmt.Sprint([][2]string{{"text", "c2s-ping"}, {"binary", bin(0x00, 0x63, 0xff)}}) {
+			t.Fatalf("client messages %q", clients)
+		}
+		if close == nil || close["code"] != float64(1000) || close["reason"] != "done" || close["closed_by_client"] != true {
+			t.Fatalf("bad close record %v", close)
+		}
+		if lines[len(lines)-1]["type"] != "close" {
+			t.Fatalf("close record is not last: %v", lines)
+		}
+	}
+}
+
+type observingChain struct {
+	mu   sync.Mutex
+	seen []exchange.WSMessage
+}
+
+func (o *observingChain) Request(*exchange.Exchange) error  { return nil }
+func (o *observingChain) Response(*exchange.Exchange) error { return nil }
+func (o *observingChain) WSMessage(_ *exchange.Exchange, msg exchange.WSMessage) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.seen = append(o.seen, msg)
+	return nil
+}
+
+func TestWebSocketHookObservesEveryMessage(t *testing.T) {
+	srv := startWSServer(t, true)
+	chain := &observingChain{}
+	rig := newRig(t, chain)
+	conn, _ := wsDial(t, rig.p.URL(), srv.URL)
+	ctx := context.Background()
+	for range 2 {
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte("c2s-ping")); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, []byte{0x00, 0x63, 0xff}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close(websocket.StatusNormalClosure, "")
+	rec := rig.lastRecord()
+	lines := waitSidecar(t, rig.dataDir, rec.ID)
+	chain.mu.Lock()
+	defer chain.mu.Unlock()
+	var got []exchange.WSMessage
+	for _, m := range chain.seen {
+		got = append(got, exchange.WSMessage{From: m.From, Opcode: m.Opcode, Content: m.Content})
+	}
+	bin := flowstore.Latin1Decode([]byte{0x00, 0x63, 0xff})
+	want := []exchange.WSMessage{
+		{From: "server", Opcode: "text", Content: "s2c-hello"},
+		{From: "server", Opcode: "binary", Content: flowstore.Latin1Decode([]byte{0x83, 0xa4, 0xff, 0x00})},
+		{From: "client", Opcode: "text", Content: "c2s-ping"},
+		{From: "client", Opcode: "binary", Content: bin},
+		{From: "server", Opcode: "text", Content: "c2s-ping"},
+		{From: "server", Opcode: "binary", Content: bin},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("hook saw %q", got)
+	}
+	if len(lines) != 7 {
+		t.Fatalf("sidecar has %d lines", len(lines))
+	}
+}
+
+func TestScriptMutationsLeaveCapturesPristine(t *testing.T) {
+	mgr := proxyscript.NewManager()
+	script := `
+function request(flow) {
+  flow.request.headers.add("x-odda-injected", "upstream");
+  flow.request.headers.set("x-odda-text", flow.request.text);
+  flow.metadata.seen = flow.browserId === null ? "ambient" : flow.browserId;
+  flow.request.url.query = {rewritten: "1"};
+}
+function response(flow) {
+  flow.response.headers.set("x-odda-echo", flow.request.headers.get("x-odda-injected"));
+  flow.response.headers.set("x-odda-meta", flow.metadata.seen);
+  flow.response.text = flow.response.text + "-rewritten";
+}
+`
+	if _, err := mgr.Install(t.TempDir(), "mutate", script, false); err != nil {
+		t.Fatal(err)
+	}
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, mgr)
+	browserURL, _ := rig.p.Listen("mutat")
+	c := proxyClient(t, browserURL, false)
+	resp, err := c.Post(srv.URL+"/p?orig=1", "text/plain", strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	echo := decodeEcho(t, strings.TrimSuffix(string(body), "-rewritten"))
+	hdrs := echo["headers"].(map[string]any)
+	if fmt.Sprint(hdrs["x-odda-injected"]) != "[upstream]" || fmt.Sprint(hdrs["x-odda-text"]) != "[hello]" || echo["body"] != "hello" {
+		t.Fatalf("origin saw %v", echo)
+	}
+	if got, _ := base64.StdEncoding.DecodeString(resp.Header.Get("X-Echo-Request")); string(got) != "POST /p?rewritten=1 "+addrOf(t, srv.URL) {
+		t.Fatalf("origin saw request %q", got)
+	}
+	if resp.Header.Get("X-Odda-Echo") != "upstream" || resp.Header.Get("X-Odda-Meta") != "mutat" || !strings.HasSuffix(string(body), "-rewritten") {
+		t.Fatalf("client saw %q %q %q", resp.Header.Get("X-Odda-Echo"), resp.Header.Get("X-Odda-Meta"), body)
+	}
+	rec := rig.lastRecord()
+	if req := rig.readFile(rec.ID, "request"); strings.Contains(strings.ToLower(req), "x-odda-injected") || !strings.HasPrefix(req, "POST /p?orig=1 HTTP/1.1\r\n") || rec.Path != "/p?orig=1" {
+		t.Fatalf("captured request was mutated: %q", req)
+	}
+	if rh := rig.readFile(rec.ID, "response_headers"); strings.Contains(strings.ToLower(rh), "x-odda-echo") || strings.Contains(strings.ToLower(rh), "x-odda-meta") {
+		t.Fatalf("captured response was mutated: %q", rh)
+	}
+	if stored := decodeEcho(t, rig.readFile(rec.ID, "response_body.json")); stored["body"] != "hello" {
+		t.Fatalf("captured body was mutated: %v", stored)
+	}
+}
+
+func TestScriptRespondAndError(t *testing.T) {
+	mgr := proxyscript.NewManager()
+	script := `
+function request(flow) {
+  if (flow.request.url.path == "/block") {
+    flow.respond(200, {"content-type": "text/plain", "x-src": "script"}, "answered locally");
+  } else if (flow.request.url.path == "/kill") {
+    flow.error = "killed by script";
+  }
+}
+`
+	mgr.Install(t.TempDir(), "gate", script, false)
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, mgr)
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, srv.URL+"/block")
+	if resp.StatusCode != 200 || body != "answered locally" || resp.Header.Get("X-Src") != "script" {
+		t.Fatalf("respond: %d %q %q", resp.StatusCode, body, resp.Header.Get("X-Src"))
+	}
+	resp, body = get(t, c, srv.URL+"/kill")
+	if resp.StatusCode != 502 || !strings.Contains(body, "killed by script") {
+		t.Fatalf("error: %d %q", resp.StatusCode, body)
+	}
+	recs := rig.records()
+	if r := recordByPath(recs, "/kill"); r.Error == nil || *r.Error != "killed by script" || r.StatusCode != nil {
+		t.Fatalf("kill record %+v", r)
+	}
+	if r := recordByPath(recs, "/block"); r.StatusCode == nil || *r.StatusCode != 200 {
+		t.Fatalf("respond record %+v", r)
+	}
+	if !strings.Contains(rig.readFile(recordByPath(recs, "/block").ID, "response_body.txt"), "answered locally") {
+		t.Fatal("synthesized response not captured")
+	}
+}
+
+func TestHookThrowAndTimeoutAreContained(t *testing.T) {
+	mgr := proxyscript.NewManager()
+	script := `
+function request(flow) {
+  if (flow.request.url.path == "/spin") { while (true) {} }
+}
+function response(flow) {
+  if (flow.response.statusCode == 200) { throw new Error("ps-boom"); }
+  flow.response.headers.set("x-after", "yes");
+}
+`
+	mgr.Install(t.TempDir(), "raiser", script, false)
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, mgr)
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, srv.URL+"/?marker=ps-boom")
+	if resp.StatusCode != 200 || !strings.Contains(body, `"body":""`) || resp.Header.Get("X-After") != "" {
+		t.Fatalf("throwing hook changed the exchange: %d %q %q", resp.StatusCode, body, resp.Header.Get("X-After"))
+	}
+	start := time.Now()
+	resp, _ = get(t, c, srv.URL+"/spin")
+	if resp.StatusCode != 200 || time.Since(start) < 4*time.Second {
+		t.Fatalf("hook timeout: status %d after %s", resp.StatusCode, time.Since(start))
+	}
+	if !strings.Contains(rig.logs.String(), "ps-boom") || !strings.Contains(rig.logs.String(), "exceeded") {
+		t.Fatalf("hook failures not logged: %s", rig.logs.String())
+	}
+	resp, _ = get(t, c, srv.URL+"/?marker=ps-after")
+	if resp.StatusCode != 200 {
+		t.Fatalf("proxy did not survive: %d", resp.StatusCode)
+	}
+}
+
+func TestCARootHoldsGeneratedCA(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ca")
+	dataDir := t.TempDir()
+	w := flowstore.NewWriter(dataDir)
+	w.Init()
+	p, err := New(Options{Capture: flowstore.NewCapture(w), CARoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	crtPEM, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(dir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(crtPEM)
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil || !cert.IsCA {
+		t.Fatalf("ca.crt: %v", err)
+	}
+	if kb, _ := pem.Decode(keyPEM); kb == nil || kb.Type != "PRIVATE KEY" {
+		t.Fatalf("ca.key: %q", keyPEM)
+	}
+	again, err := New(Options{Capture: flowstore.NewCapture(w), CARoot: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if string(again.ca.ca.Raw) != string(cert.Raw) {
+		t.Fatal("second boot regenerated the CA")
+	}
+	leaf, err := p.ca.leafFor("example.test")
+	if err != nil || len(leaf.Certificate) != 2 {
+		t.Fatalf("leaf: %v", err)
+	}
+	if _, err := leaf.Leaf.Verify(x509.VerifyOptions{Roots: x509.NewCertPool()}); err == nil {
+		t.Fatal("leaf verified without the CA")
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	if _, err := leaf.Leaf.Verify(x509.VerifyOptions{Roots: pool}); err != nil {
+		t.Fatalf("leaf does not chain to the CA: %v", err)
+	}
+}
+
+func TestProxyScriptDelegation(t *testing.T) {
+	bare := newRig(t, nil)
+	if _, err := bare.p.InstallScript(t.TempDir(), "x", "function request(flow) {}"); !errs.IsAnticipated(err) {
+		t.Fatalf("InstallScript without a manager: %v", err)
+	}
+	if list := bare.p.ListScripts(t.TempDir()); len(list) != 0 {
+		t.Fatalf("ListScripts without a manager: %v", list)
+	}
+	if _, err := bare.p.RemoveScript(t.TempDir(), "x"); !errs.IsAnticipated(err) {
+		t.Fatalf("RemoveScript without a manager: %v", err)
+	}
+	rig := newRig(t, proxyscript.NewManager())
+	dataDir := t.TempDir()
+	src := "function response(flow) { flow.response.headers.set('x-delegated', 'yes'); }\n"
+	r, err := rig.p.InstallScript(dataDir, "delegated", src)
+	if err != nil || r["name"] != "delegated" || r["size"] != len(src) {
+		t.Fatalf("InstallScript %v %v", r, err)
+	}
+	if list := rig.p.ListScripts(dataDir); len(list) != 1 || list[0]["name"] != "delegated" {
+		t.Fatalf("ListScripts %v", list)
+	}
+	srv := startPlainServer(t, echoHandler{})
+	resp, _ := get(t, proxyClient(t, rig.p.URL(), false), srv.URL+"/")
+	if resp.Header.Get("X-Delegated") != "yes" {
+		t.Fatal("installed script is not live")
+	}
+	if r, err := rig.p.RemoveScript(dataDir, "delegated"); err != nil || r["removed"] != true {
+		t.Fatalf("RemoveScript %v %v", r, err)
+	}
+	resp, _ = get(t, proxyClient(t, rig.p.URL(), false), srv.URL+"/")
+	if resp.Header.Get("X-Delegated") != "" {
+		t.Fatal("removed script still fires")
+	}
+}
+
+func TestCloseStopsListeners(t *testing.T) {
+	rig := newRig(t, nil)
+	browserURL, _ := rig.p.Listen("close")
+	if err := rig.p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.p.Listen("later"); !errs.IsAnticipated(err) {
+		t.Fatalf("Listen after Close: %v", err)
+	}
+	for _, u := range []string{rig.p.URL(), browserURL} {
+		if _, err := net.Dial("tcp", addrOf(t, u)); err == nil {
+			t.Fatalf("listener %s still accepting", u)
+		}
+	}
+}
+
+func TestH2LargeBodiesFlowBothDirections(t *testing.T) {
+	srv := startTLSH2Server(t, echoHandler{})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	payload := strings.Repeat("0123456789abcdef", 24<<10)
+	resp, err := c.Post(srv.URL+"/big?x=1", "application/octet-stream", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.Proto != "HTTP/2.0" || resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != payload {
+		t.Fatalf("%s %d body %d bytes", resp.Proto, resp.StatusCode, len(body))
+	}
+	rec := rig.lastRecord()
+	if rb := rig.readFile(rec.ID, "response_body.json"); len(rb) != len(body) {
+		t.Fatalf("captured %d of %d bytes", len(rb), len(body))
+	}
+	if req := rig.readFile(rec.ID, "request"); !strings.HasSuffix(req, payload) {
+		t.Fatalf("captured request body truncated (%d bytes)", len(req))
+	}
+	for range 4 {
+		go func() {
+			r, err := c.Post(srv.URL+"/parallel", "text/plain", strings.NewReader(payload))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+		}()
+	}
+	r, err := c.Post(srv.URL+"/again", "text/plain", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, r.Body)
+	r.Body.Close()
+	recs := waitRecords(t, rig, 6)
+	if n := len(recs); n != 6 {
+		t.Fatalf("%d records", n)
+	}
+	for _, rec := range recs {
+		if *rec.StatusCode != 200 {
+			t.Fatalf("record %+v", rec)
+		}
+	}
+}
+
+func TestNonASCIIHeaderValuesCrossTheWireIntact(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), false)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/?note=héllo", nil)
+	req.Header.Set("X-Note", "héllo wörld")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if got := decodeEcho(t, string(body))["headers"].(map[string]any)["x-note"]; fmt.Sprint(got) != "[héllo wörld]" {
+		t.Fatalf("origin saw %v", got)
+	}
+	if req := rig.readFile(rig.lastRecord().ID, "request"); !strings.Contains(req, "X-Note: h?llo w?rld\r\n") {
+		t.Fatalf("capture must ASCII-replace like the Python files: %q", req)
+	}
+}
