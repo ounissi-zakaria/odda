@@ -6,6 +6,9 @@ import (
 	"fmt"
 
 	"github.com/dop251/goja"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
@@ -177,6 +180,27 @@ func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 	})
 	e.accessor(o, "is_browser", func() goja.Value { return rt.ToValue(v.IsBrowser()) })
 	e.accessor(o, "data_dir", func() goja.Value { return rt.ToValue(v.DataDir()) })
+	o.Set("read_data_file", func(call goja.FunctionCall) goja.Value {
+		rel, ok := asString(call.Argument(0))
+		if !ok || rel == "" {
+			e.typeError("read_data_file: expected a path relative to data_dir")
+		}
+		if filepath.IsAbs(rel) {
+			e.throw("Error", fmt.Sprintf("read_data_file: '%s' must be relative to data_dir", rel))
+		}
+		clean := filepath.Clean(rel)
+		if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			e.throw("Error", fmt.Sprintf("read_data_file: '%s' escapes the data dir", rel))
+		}
+		data, err := os.ReadFile(filepath.Join(v.DataDir(), clean))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return goja.Null()
+			}
+			e.throw("OSError", err.Error())
+		}
+		return rt.ToValue(string(data))
+	})
 	return o
 }
 

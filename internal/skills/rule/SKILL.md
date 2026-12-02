@@ -225,9 +225,11 @@ never stored throws an `Error` named `FileNotFoundError`.
   decoded text); `null` when absent.
 - `content_type` — the response Content-Type value or `null`.
 - `is_browser` — whether the flow rode a browser's proxy credentials.
-- `data_dir` — the project's data dir (`.odda`): cross-flow context — the
-  flows index (`data_dir + "/flows/flows.jsonl"`, one record per line) and
-  sibling bodies (`data_dir + "/" + record.body_file` from any index record).
+- `read_data_file(rel)` — text of `<data_dir>/<rel>` (sibling bodies via a
+  `body_file` from the flows index, `flows/flows.jsonl`, …); `null` when absent;
+  `rel` must stay inside the data dir. Any read of it (or of `data_dir`) makes
+  the scan cross-flow, so its result is never memoized.
+- `data_dir` — the project's data dir (`.odda`) path, for building `rel`.
 - `dataset_facet()` — array `[method, scheme, host, port, path, browser_id,
   status_code, error, body_file suffix, stored response headers or null]`.
 

@@ -238,6 +238,48 @@ func TestJSViewBinding(t *testing.T) {
 	}
 }
 
+func TestReadDataFileStaysInsideDataDirAndIsNeverMemoized(t *testing.T) {
+	h := startSession(t)
+	h.install("cross", `const RULES = [{
+        id: "user.cross", severity: Severity.LOW, title: "cross",
+        scan(view) {
+            const ev = [];
+            const push = (where, detail) => ev.push({where: where, offset: 0, detail: String(detail)});
+            push("note", view.read_data_file("flows/" + view.record.id + "/note.txt"));
+            push("missing", view.read_data_file("flows/nope.txt"));
+            for (const [k, p] of [["escape", "../secret"], ["abs", "/etc/passwd"]]) {
+                try { view.read_data_file(p); push(k, "no error"); } catch (e) { push(k, e.name + ": " + e.message); }
+            }
+            return [{evidence: ev}];
+        },
+    }];`)
+	for _, id := range []string{"x1", "x2"} {
+		rec := storedFlowOpts(t, h.dataDir, id, []byte("same\n"), storedOpts{})
+		if err := os.WriteFile(filepath.Join(h.dataDir, "flows", id, "note.txt"), []byte("note-"+id), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := h.observe(rec)
+		if len(got) != 1 {
+			t.Fatalf("%s: findings %s", id, rowsJSON(t, got))
+		}
+		fields := map[string]string{}
+		for _, item := range got[0]["evidence"].([]any) {
+			ev := item.(map[string]any)
+			fields[ev["where"].(string)] = ev["detail"].(string)
+		}
+		want := map[string]string{
+			"note": "note-" + id, "missing": "null",
+			"escape": "Error: read_data_file: '../secret' escapes the data dir",
+			"abs":    "Error: read_data_file: '/etc/passwd' must be relative to data_dir",
+		}
+		for key, value := range want {
+			if fields[key] != value {
+				t.Errorf("%s %s: got %q, want %q", id, key, fields[key], value)
+			}
+		}
+	}
+}
+
 func TestJSViewMissingMaterial(t *testing.T) {
 	h := startSession(t)
 	h.install("missing", `const RULES = [{
