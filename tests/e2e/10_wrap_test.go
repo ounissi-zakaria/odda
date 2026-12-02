@@ -265,7 +265,7 @@ func TestWrapAccessDataSlotsAndPageDefinedProps(t *testing.T) {
 	}
 	h.Eval(bid, tid, "window.__oddaOwn = 43; String(window.__oddaOwn)")
 	own := dump("own")
-	if !brHas(own, []any{}, float64(42)) || !brHas(own, []any{"43"}, nil) || !brHas(own, []any{}, float64(43)) {
+	if !brHas(own, []any{}, float64(42)) || !brHas(own, []any{float64(43)}, nil) || !brHas(own, []any{}, float64(43)) {
 		t.Fatalf("own records = %v", own)
 	}
 	h.Eval(bid, tid, "window.__oddaKid.shared = 2; String(window.__oddaKid.shared)")
@@ -273,7 +273,7 @@ func TestWrapAccessDataSlotsAndPageDefinedProps(t *testing.T) {
 		t.Fatalf("base shared = %q", got)
 	}
 	kid := dump("kid")
-	if !brHas(kid, []any{"2"}, nil) || !brHas(kid, []any{}, float64(1)) {
+	if !brHas(kid, []any{float64(2)}, nil) || !brHas(kid, []any{}, float64(2)) {
 		t.Fatalf("kid records = %v", kid)
 	}
 	out := h.Eval(bid, tid, "JSON.stringify({neverIn: '__oddaNever' in window, neverListed: Object.keys(window).indexOf('__oddaNever') >= 0, libListed: Object.keys(window).indexOf('__oddaLib') >= 0})")
@@ -321,7 +321,7 @@ func TestWrapAccessProtoDataSlotIsPerReceiver(t *testing.T) {
 		t.Fatalf("per-receiver = %s", out)
 	}
 	flag := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "flag"}))
-	if !brHas(flag, []any{"2"}, nil) || !brHas(flag, []any{}, float64(1)) {
+	if !brHas(flag, []any{float64(2)}, nil) || !brHas(flag, []any{}, float64(1)) {
 		t.Fatalf("flag records = %v", flag)
 	}
 }
@@ -339,7 +339,7 @@ func TestWrapAccessOwnerAppearingLater(t *testing.T) {
 	h.WaitFor(bid, tid, "window.libX && window.libX.modY.flag === 1")
 	h.Eval(bid, tid, "window.libX.modY.flag = 5; String(window.libX.modY.flag)")
 	late := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "late"}))
-	if !brHas(late, []any{"5"}, nil) || !brHas(late, []any{}, float64(5)) {
+	if !brHas(late, []any{float64(5)}, nil) || !brHas(late, []any{}, float64(5)) {
 		t.Fatalf("late records = %v", late)
 	}
 	if got := h.Eval(bid, tid, "window.libX = {modY: {flag: 9}}; String(window.libX.modY.flag)"); got != "9" {
@@ -347,7 +347,7 @@ func TestWrapAccessOwnerAppearingLater(t *testing.T) {
 	}
 	h.Eval(bid, tid, "window.libX.modY.flag = 3")
 	late = brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "late"}))
-	if !brHas(late, []any{}, float64(9)) || !brHas(late, []any{"3"}, nil) {
+	if !brHas(late, []any{}, float64(9)) || !brHas(late, []any{float64(3)}, nil) {
 		t.Fatalf("late records after replacement = %v", late)
 	}
 	rows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid}))
@@ -367,7 +367,7 @@ func TestWrapAccessArmedChainSurvivesChurn(t *testing.T) {
 	h.WaitFor(bid, tid, "window.libX && window.libX.modY.flag === 2")
 	h.Eval(bid, tid, "window.libX.modY.flag = 6; String(window.libX.modY.flag)")
 	churn := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "churn"}))
-	if !brHas(churn, []any{"6"}, nil) || !brHas(churn, []any{}, float64(6)) {
+	if !brHas(churn, []any{float64(6)}, nil) || !brHas(churn, []any{}, float64(6)) {
 		t.Fatalf("churn records = %v", churn)
 	}
 }
@@ -383,7 +383,7 @@ func TestWrapAccessExistingPrefixReplaced(t *testing.T) {
 	h.WaitFor(bid, tid, "window.libX && typeof window.libX === 'object'")
 	h.Eval(bid, tid, "window.libX = {modY: {flag: 1}}; window.libX.modY.flag = 4; String(window.libX.modY.flag)")
 	pfx := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "pfx"}))
-	if !brHas(pfx, []any{"4"}, nil) || !brHas(pfx, []any{}, float64(4)) {
+	if !brHas(pfx, []any{float64(4)}, nil) || !brHas(pfx, []any{}, float64(4)) {
 		t.Fatalf("pfx records = %v", pfx)
 	}
 }
@@ -444,7 +444,7 @@ func TestWrapRecordsPageDeclaredGlobals(t *testing.T) {
 	dump := func(name string) []map[string]any {
 		return brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": name}))
 	}
-	if !brHas(dump("jsa"), []any{}, "alerted") || !brHas(dump("dv"), []any{"6"}, nil) || !brHas(dump("dv"), []any{}, float64(6)) {
+	if !brHas(dump("jsa"), []any{}, "alerted") || !brHas(dump("dv"), []any{float64(6)}, nil) || !brHas(dump("dv"), []any{}, float64(6)) {
 		t.Fatalf("declared globals: jsa=%v dv=%v", dump("jsa"), dump("dv"))
 	}
 }
