@@ -194,6 +194,11 @@ func (c *Client) shutdown() error {
 	if c.stopWatch != nil {
 		c.stopWatch()
 	}
+	c.mu.Lock()
+	if c.dead == nil {
+		c.dead = errDriverExited
+	}
+	c.mu.Unlock()
 	err := c.stdin.Close()
 	if err != nil && !errors.Is(err, os.ErrClosed) {
 		return fmt.Errorf("driver: closing stdin: %w", err)
@@ -280,6 +285,12 @@ func (c *Client) send(method string, params any) (<-chan *rpcMessage, error) {
 	c.writeMu.Unlock()
 	if err != nil {
 		c.resolve(id, nil)
+		c.mu.Lock()
+		dead := c.dead
+		c.mu.Unlock()
+		if dead != nil {
+			return nil, dead
+		}
 		return nil, fmt.Errorf("driver: write: %w", err)
 	}
 	return ch, nil

@@ -1,6 +1,9 @@
 'use strict';
 
-const { chromium } = require('patchright');
+require('node:module').enableCompileCache?.(require('node:path').join(__dirname, '.compile-cache'));
+
+let chromium;
+const pw = () => (chromium ??= require('patchright').chromium);
 
 const PROTOCOL = 1;
 const SHUTDOWN_GRACE_MS = 10000;
@@ -195,7 +198,7 @@ function createBackend() {
       if (params.executablePath) options.executablePath = params.executablePath;
       if (params.proxyServer) options.proxy = { server: params.proxyServer };
       if (params.env && typeof params.env === 'object') options.env = params.env;
-      const context = await chromium.launchPersistentContext(params.userDataDir, options);
+      const context = await pw().launchPersistentContext(params.userDataDir, options);
       const id = ++nextId;
       contexts.set(id, { context });
       const result = { context: id, pages: context.pages().map((p) => pageSummary(registerPage(p, id))) };

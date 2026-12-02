@@ -363,14 +363,20 @@ func TestPageInteraction(t *testing.T) {
 		t.Errorf("coordinate click = %#v", v)
 	}
 
+	dims, _ := page.Evaluate("[innerWidth, innerHeight]")
+	xy, _ := dims.([]any)
+	if len(xy) != 2 {
+		t.Fatalf("viewport = %#v", dims)
+	}
+	wantW, wantH := int(xy[0].(float64)), int(xy[1].(float64))
 	jpegData, err := page.Screenshot("jpeg")
 	if err != nil {
 		t.Fatalf("screenshot jpeg: %v", err)
 	}
 	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpegData)); err != nil {
 		t.Errorf("screenshot is not a JPEG: %v", err)
-	} else if cfg.Width != 1280 || cfg.Height != 720 {
-		t.Errorf("jpeg size = %dx%d", cfg.Width, cfg.Height)
+	} else if cfg.Width != wantW || cfg.Height != wantH {
+		t.Errorf("jpeg size = %dx%d, viewport %dx%d", cfg.Width, cfg.Height, wantW, wantH)
 	}
 	pngData, err := page.Screenshot("png")
 	if err != nil {
