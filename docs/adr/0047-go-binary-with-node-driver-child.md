@@ -1,4 +1,5 @@
 # odda is one Go binary; only the browser driver stays Node
+Partially superseded by ADR-0056 — `node` on `PATH` is no longer a requirement: a usable `node` is preferred and a pinned Node.js is fetched when absent; the driver stays Node.
 
 Python odda was one process whose pieces fought over the GIL: a body-regex
 rule over a large response stalled the proxy and every tool with it. The port

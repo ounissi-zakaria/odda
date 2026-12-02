@@ -233,7 +233,8 @@ func TestStartMaterializesEmbeddedDriver(t *testing.T) {
 func TestStartWithoutNodeFails(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Start(context.Background()); err == nil || !strings.Contains(err.Error(), "node") {
+	t.Setenv(nodeMirrorEnv, "http://127.0.0.1:1")
+	if _, err := Start(context.Background()); err == nil || !strings.Contains(err.Error(), "Node.js 20+ on PATH") || !strings.Contains(err.Error(), nodeEnv) {
 		t.Errorf("Start without node: %v", err)
 	}
 }

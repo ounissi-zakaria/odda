@@ -11,7 +11,7 @@
 
 ## Requirements
 
-- Node.js 22 or later on `PATH` — drives the browser side (the driver ships inside odda; nothing is downloaded at runtime)
+- No Node.js install needed — odda uses `node` from `PATH` when it is 20 or later and otherwise fetches a pinned Node.js (24.21.0, checksum-verified, about 30 MB) from nodejs.org on first start. `ODDA_NODE=/path/to/node` picks a binary, `NODE_MIRROR=https://…` redirects the download.
 - Chrome or Chromium installed and on `PATH`
 - TigerVNC's `Xvnc` (Debian/Ubuntu: `apt install tigervnc-standalone-server`) — every browser runs headed on its own virtual display; the noVNC client is built in
 - Linux (amd64 or arm64)

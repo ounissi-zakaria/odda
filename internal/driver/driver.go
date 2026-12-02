@@ -128,9 +128,9 @@ func Start(ctx context.Context) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	node, err := exec.LookPath("node")
+	node, err := resolveNode(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("driver: %w", err)
+		return nil, err
 	}
 	cmd := exec.Command(node, filepath.Join(dir, shimName))
 	stdin, err := cmd.StdinPipe()
@@ -663,12 +663,20 @@ func embeddedVersion() (string, error) {
 	return embedVersion, embedErr
 }
 
-func cacheRoot() (string, error) {
+func cacheBase() (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("driver: cache directory: %w", err)
 	}
-	return filepath.Join(base, "odda", "driver"), nil
+	return filepath.Join(base, "odda"), nil
+}
+
+func cacheRoot() (string, error) {
+	base, err := cacheBase()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "driver"), nil
 }
 
 func materialize() (string, error) {
