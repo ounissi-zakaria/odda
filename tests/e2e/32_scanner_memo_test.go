@@ -31,6 +31,7 @@ func memoRegister(t *testing.T, s *scanner.Scanner, rules ...*scanner.Rule) {
 }
 
 func TestDuplicateBodyBurstDrainsInSmallFractionOfUniqueTime(t *testing.T) {
+	t.Parallel()
 	var residual []string
 	for _, literal := range []string{
 		"'payload", "function", "return", "var", "t14", "abcdefghijklmnopqrstuvwxyz",
@@ -92,6 +93,7 @@ func TestDuplicateBodyBurstDrainsInSmallFractionOfUniqueTime(t *testing.T) {
 }
 
 func TestBodyMemoStaysBoundedUnderPressure(t *testing.T) {
+	t.Parallel()
 	rule := &scanner.Rule{ID: "t14.pressure", Severity: scanner.Low, Title: "Pressure marker", Body: []string{t14Marker + "-[0-9]+"}}
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	var bodies [][]byte
@@ -121,6 +123,7 @@ func TestBodyMemoStaysBoundedUnderPressure(t *testing.T) {
 }
 
 func TestDuplicateBodyFlowsEachRecordTheirOwnFindings(t *testing.T) {
+	t.Parallel()
 	rules := []*scanner.Rule{
 		{ID: "t14.body", Severity: scanner.Low, Title: "Memo body marker", Body: []string{t14Marker + "-[0-9]+"}},
 		{ID: "t14.header", Severity: scanner.Info, Title: "Memo header marker", Headers: []string{"X-T14-Hit"}},
@@ -171,6 +174,7 @@ func mapCopy(m map[string]any) map[string]any {
 }
 
 func TestMemoizedBodyResultsStayPreGate(t *testing.T) {
+	t.Parallel()
 	rules := []*scanner.Rule{
 		{ID: "t14.status-gated", Severity: scanner.Low, Title: "Status gated marker", Body: []string{t14Marker + "-[0-9]+"}, Statuses: []int{200}},
 		{ID: "t14.type-gated", Severity: scanner.Low, Title: "Type gated marker", Body: []string{t14Marker + "-[0-9]+"}, ContentTypes: []string{"text/javascript"}},
@@ -205,6 +209,7 @@ func TestMemoizedBodyResultsStayPreGate(t *testing.T) {
 }
 
 func TestDatasetRuleGateDifferenceStaysPerFlow(t *testing.T) {
+	t.Parallel()
 	body, err := os.ReadFile(filepath.Join(e2efix.FixturesDir(), "ticket05-jquery-old.js"))
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +260,7 @@ func TestDatasetRuleGateDifferenceStaysPerFlow(t *testing.T) {
 }
 
 func TestScanBeyondTheFacetNeverReplaysStaleFindings(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("rule_install", map[string]any{"name": "t14-beyond-facet", "source": ruleBeyondFacet})
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
@@ -310,6 +316,7 @@ const ruleBeyondFacet = `const RULES = [
 ];`
 
 func TestFacetPureScanIsScannedOncePerBodyAndFacet(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("rule_install", map[string]any{"name": "t14-pure", "source": ruleFacetPure})
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
@@ -343,8 +350,19 @@ func TestFacetPureScanIsScannedOncePerBodyAndFacet(t *testing.T) {
 			t.Fatalf("flow %s findings %v", id, got)
 		}
 	}
-	if entries, _ := h.state.Scanner.MemoStats(); entries != 1 {
-		t.Fatalf("identical body and facet must share one memo entry, got %d", entries)
+	recs, err := flowstore.ReadRecords(h.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wanted := map[string]bool{ids[0]: true, ids[1]: true, ids[2]: true}
+	facets := map[scanner.DatasetFacet]bool{}
+	for _, rec := range recs {
+		if wanted[rec.ID] {
+			facets[scanner.NewFlowView(h.DataDir, rec).DatasetFacet()] = true
+		}
+	}
+	if entries, _ := h.state.Scanner.MemoStats(); entries != len(facets) {
+		t.Fatalf("%d memo entries for %d distinct facets (flows %v)", entries, len(facets), ids)
 	}
 }
 
@@ -374,6 +392,7 @@ const RULES = [
 ];`
 
 func TestRuleInstalledAfterBodySeenMatchesItsRearrival(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	early := &scanner.Rule{ID: "t14.seen-first", Severity: scanner.Low, Title: "Seen first", Body: []string{t14Marker + "-[0-9]+"}}
 	body := []byte(t14Marker + "-7 body seen twice\n")
@@ -405,6 +424,7 @@ func TestRuleInstalledAfterBodySeenMatchesItsRearrival(t *testing.T) {
 }
 
 func TestSameBodyCapturedTwiceRecordsBothFlowsFindings(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
 	h.SeedSlot("disclosure")

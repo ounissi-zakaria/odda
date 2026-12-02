@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -38,21 +39,20 @@ type oddaState = oddamcp.State
 var binPath string
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "odda-e2e-bin")
-	if err != nil {
+	root, _ := filepath.Abs("../..")
+	sum := sha256.Sum256([]byte(root))
+	dir := filepath.Join(os.TempDir(), fmt.Sprintf("odda-e2e-bin-%d-%x", os.Getuid(), sum[:4]))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		panic(err)
 	}
 	binPath = filepath.Join(dir, "odda")
-	root, _ := filepath.Abs("../..")
 	build := exec.Command("go", "build", "-o", binPath, "./cmd/odda")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "building odda: %v\n%s", err, out)
 		os.Exit(1)
 	}
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 func Start(t *testing.T) *Harness { return StartWithConfig(t, "") }

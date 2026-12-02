@@ -9,6 +9,7 @@ import (
 )
 
 func TestLargeEvalResponseSucceeds(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -30,6 +31,7 @@ func proxyWrapInject() string {
 }
 
 func TestLargeWrapDumpSucceeds(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -48,6 +50,7 @@ func TestLargeWrapDumpSucceeds(t *testing.T) {
 }
 
 func TestWrapDumpNameFiltersServerSide(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -87,6 +90,7 @@ func TestWrapDumpNameFiltersServerSide(t *testing.T) {
 }
 
 func TestCircularEvalDoesNotKillServer(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")

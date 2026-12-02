@@ -13,6 +13,7 @@ import (
 )
 
 func TestH2MultinameConcurrentStreams(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	raceDir := filepath.Join(h.DataDir, "race")
 	dyn := e2efix.DynServerWithRaceDir(t, raceDir)
@@ -45,6 +46,7 @@ func TestH2MultinameConcurrentStreams(t *testing.T) {
 }
 
 func TestH1MultinameStaysSequential(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for n, body := range map[string]string{"h1-a": "h1a", "h1-b": "h1b"} {
@@ -58,6 +60,7 @@ func TestH1MultinameStaysSequential(t *testing.T) {
 }
 
 func TestH2MultinameRejections(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"h2-a", "h2-b", "h1-a"} {

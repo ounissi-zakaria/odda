@@ -40,6 +40,7 @@ func brMinMax(values []float64) (float64, float64) {
 }
 
 func TestCoverageStartSnapshotStop(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"coverage.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/coverage.html")
@@ -88,6 +89,7 @@ func TestCoverageStartSnapshotStop(t *testing.T) {
 
 // See ADR-0005.
 func TestCoveragePerTabAndSurvivesNavigation(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"coverage.html"}, "")
 	url := fx.Base() + "/coverage.html"

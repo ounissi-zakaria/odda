@@ -13,6 +13,7 @@ import (
 // See ADR-0019.
 
 func TestRequestNewCreatesEmptyRequestAndMeta(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	sc := asMap(h.Call("request_new", map[string]any{"name": "h1-test", "host": "127.0.0.1", "port": dyn.Port}))
@@ -30,6 +31,7 @@ func TestRequestNewCreatesEmptyRequestAndMeta(t *testing.T) {
 }
 
 func TestSendH1RecordsFlow(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "h1-test", "host": "127.0.0.1", "port": dyn.Port})

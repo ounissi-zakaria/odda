@@ -15,6 +15,7 @@ import (
 )
 
 func TestCapturedFlowLandsInFlowstore(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	proxy := h.ProxyURL()
@@ -49,6 +50,7 @@ func TestCapturedFlowLandsInFlowstore(t *testing.T) {
 }
 
 func TestIdenticalResponseBodiesShareOneObject(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	proxy := h.ProxyURL()

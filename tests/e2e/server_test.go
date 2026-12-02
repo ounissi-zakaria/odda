@@ -11,6 +11,7 @@ import (
 )
 
 func TestToolsListExposesTheFrozenSurface(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	res, err := h.session.ListTools(context.Background(), nil)
 	if err != nil {
@@ -31,6 +32,7 @@ func TestToolsListExposesTheFrozenSurface(t *testing.T) {
 }
 
 func TestToolDescriptionsOpenWithTheirSchema(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	res, err := h.session.ListTools(context.Background(), nil)
 	if err != nil {
@@ -70,6 +72,7 @@ func TestToolDescriptionsOpenWithTheirSchema(t *testing.T) {
 }
 
 func TestVersionAndProxyURLAreReadOnly(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	v := asMap(h.Call("version", map[string]any{}))
 	if v["version"] == "" {
@@ -82,6 +85,7 @@ func TestVersionAndProxyURLAreReadOnly(t *testing.T) {
 }
 
 func TestToolErrorsCarryMessagesVerbatim(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	if got := h.CallErr("navigate", map[string]any{"browser_id": "aaaaa", "tab_id": 1, "url": "http://x", "wait_until": "bogus"}); !strings.Contains(got, "wait_until must be one of") {
 		t.Fatalf("got %q", got)
@@ -119,6 +123,7 @@ type getSkillOut struct {
 }
 
 func TestSkillsExtensionIsServed(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	listed, err := mcp.CallCustomMethod[*mcp.ListResourcesParams, *listSkillsOut](context.Background(), h.session, "skills/list", &mcp.ListResourcesParams{})
 	if err != nil {

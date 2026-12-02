@@ -32,6 +32,7 @@ func seedProjectConfig(t *testing.T, content string) string {
 }
 
 func TestConfigDefaultsWhenNoConfigExists(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := loadFrom(t, nil, dir, "global.toml", "project.toml")
 	if cfg.MaxBrowsers != 3 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "127.0.0.1" {
@@ -40,6 +41,7 @@ func TestConfigDefaultsWhenNoConfigExists(t *testing.T) {
 }
 
 func TestConfigProjectOverridesGlobal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "global.toml"), []byte("max_browsers = 7\nvnc_bind = \"10.0.0.1\"\n"), 0o644)
 	os.WriteFile(filepath.Join(dir, "project.toml"), []byte("max_browsers = 2\n"), 0o644)
@@ -50,6 +52,7 @@ func TestConfigProjectOverridesGlobal(t *testing.T) {
 }
 
 func TestConfigCLIOverridesFiles(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "project.toml"), []byte("vnc_bind = \"10.0.0.1\"\nstale_browser_timeout = 60\n"), 0o644)
 	cfg := loadFrom(t, config.Overrides{"vnc_bind": "192.168.1.5", "stale_browser_timeout": 0}, dir, "global.toml", "project.toml")
@@ -72,6 +75,7 @@ func TestConfigGlobalDefaultPathIsConfigHome(t *testing.T) {
 }
 
 func TestConfigUnknownKeyFailsNamingFileAndKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.toml")
 	os.WriteFile(project, []byte("max_browser = 2\n"), 0o644)
@@ -87,6 +91,7 @@ func TestConfigUnknownKeyFailsNamingFileAndKey(t *testing.T) {
 }
 
 func TestConfigInvalidTOMLFailsNamingFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.toml")
 	os.WriteFile(project, []byte("max_browsers = \n"), 0o644)
@@ -97,6 +102,7 @@ func TestConfigInvalidTOMLFailsNamingFile(t *testing.T) {
 }
 
 func TestConfigBadValuesFailNamingFileKeyAndValue(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.toml")
 	for _, bad := range []struct{ content, key, value string }{
@@ -119,6 +125,7 @@ func TestConfigBadValuesFailNamingFileKeyAndValue(t *testing.T) {
 }
 
 func TestConfigCLIOverrideErrorNamesTheFlag(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	_, err := config.Load(config.Overrides{"vnc_bind": "localhost"}, filepath.Join(dir, "none.toml"), filepath.Join(dir, "none.toml"))
 	if err == nil || !strings.Contains(err.Error(), "--vnc-bind") {
@@ -127,6 +134,7 @@ func TestConfigCLIOverrideErrorNamesTheFlag(t *testing.T) {
 }
 
 func TestConfigNoneOverrideContributesNothing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if cfg := loadFrom(t, config.Overrides{"max_browsers": nil, "vnc_bind": nil}, dir, "none.toml", "none.toml"); cfg != config.Defaults() {
 		t.Fatalf("%+v", cfg)
@@ -156,6 +164,7 @@ func waitClosed(h *Harness, browserID string, deadline time.Duration) string {
 }
 
 func TestMaxBrowsersBlocksAndRecovers(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "max_browsers = 1\n")
 	bid, _ := h.OpenBrowser()
 	if err := h.CallErr("browser_open", map[string]any{}); !strings.Contains(err, "Browser limit reached (1 open)") {
@@ -169,6 +178,7 @@ func TestMaxBrowsersBlocksAndRecovers(t *testing.T) {
 }
 
 func TestMaxBrowsersZeroIsUnlimited(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "max_browsers = 0\n")
 	bid, _ := h.OpenBrowser()
 	bid2, _ := h.OpenBrowser()
@@ -184,6 +194,7 @@ func TestMaxBrowsersZeroIsUnlimited(t *testing.T) {
 }
 
 func TestStaleBrowserAutoCloses(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "stale_browser_timeout = 1\n")
 	bid, _ := h.OpenBrowser()
 	if state := waitClosed(h, bid, 6*time.Second); state != "closed" {
@@ -192,6 +203,7 @@ func TestStaleBrowserAutoCloses(t *testing.T) {
 }
 
 func TestStaleCloseSparesTheTouchedBrowser(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "stale_browser_timeout = 10\n")
 	touched, _ := h.OpenBrowser()
 	idle, _ := h.OpenBrowser()
@@ -210,6 +222,7 @@ func TestStaleCloseSparesTheTouchedBrowser(t *testing.T) {
 }
 
 func TestVNCBindRidesConfig(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "vnc_bind = \"127.0.0.2\"\n")
 	bid, _ := h.OpenBrowser()
 	for _, r := range asList(h.Call("browser_list", map[string]any{})) {
@@ -226,6 +239,7 @@ func TestVNCBindRidesConfig(t *testing.T) {
 }
 
 func TestCLIFlagsOverrideProjectConfig(t *testing.T) {
+	t.Parallel()
 	dataDir := seedProjectConfig(t, "max_browsers = 2\nstale_browser_timeout = 0\n")
 	h := StartSubprocess(t, dataDir, "--max-browsers", "1", "--stale-browser-timeout", "2", "--vnc-bind", "127.0.0.2")
 	bid, _ := h.OpenBrowser()
@@ -248,6 +262,7 @@ func TestCLIFlagsOverrideProjectConfig(t *testing.T) {
 }
 
 func TestStaleCloseSparesAnInFlightCall(t *testing.T) {
+	t.Parallel()
 	h := StartWithConfig(t, "stale_browser_timeout = 5\n")
 	bid, tid := h.OpenBrowser()
 	err := h.CallErr("wait_for", map[string]any{"browser_id": bid, "tab_id": tid, "expression": "0", "timeout": 12})

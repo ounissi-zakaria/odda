@@ -18,6 +18,7 @@ const brInteractionReady = "document.getElementById('inner-frame').contentWindow
 
 // See ADR-0026, ADR-0039.
 func TestPageSnapshotAndRefClicks(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-interaction.html", "page-interaction-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-interaction.html")
@@ -54,6 +55,7 @@ func TestPageSnapshotAndRefClicks(t *testing.T) {
 }
 
 func TestPageCoordinateClickAndHover(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-interaction.html", "page-interaction-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-interaction.html")
@@ -98,6 +100,7 @@ func TestPageCoordinateClickAndHover(t *testing.T) {
 
 // See ADR-0039.
 func TestPageTargetingArgumentErrors(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-interaction.html", "page-interaction-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-interaction.html")
@@ -114,6 +117,7 @@ func TestPageTargetingArgumentErrors(t *testing.T) {
 }
 
 func TestPageFillHoverUploadAndStaleRef(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-interaction.html", "page-interaction-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-interaction.html")
@@ -204,6 +208,7 @@ func TestPageFillHoverUploadAndStaleRef(t *testing.T) {
 
 // See ADR-0028, ADR-0029.
 func TestScreenshotAnnotateDrawsRefBoxes(t *testing.T) {
+	t.Parallel()
 	body := `<button id="go" style="position:absolute;left:100px;top:80px;width:120px;height:40px;">Go</button>` +
 		`<input id="q" aria-label="Query" style="position:absolute;left:300px;top:200px;width:200px;height:32px;">`
 	h := Start(t)

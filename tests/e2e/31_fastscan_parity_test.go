@@ -155,6 +155,7 @@ func assertPathParity(t *testing.T, label string, pats []*scanner.Pattern, bodie
 }
 
 func TestEngineCorpusSpansMatchDirectFindAll(t *testing.T) {
+	t.Parallel()
 	pats := compileCorpus(t, exactCorpus)
 	bodies := corpusBodies()
 	got := assertPathParity(t, "exact corpus", pats, bodies)
@@ -166,6 +167,7 @@ func TestEngineCorpusSpansMatchDirectFindAll(t *testing.T) {
 }
 
 func TestCaseInsensitivePatternsRoundTrip(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		src, flags, body string
 	}{
@@ -188,6 +190,7 @@ func TestCaseInsensitivePatternsRoundTrip(t *testing.T) {
 }
 
 func TestMultilineAnchorsRoundTrip(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		src, flags string
 		bodies     []string
@@ -239,6 +242,7 @@ var refusedCorpus = []refusedPattern{
 }
 
 func TestRefusedPatternsConfirmToDirectFindAllSpans(t *testing.T) {
+	t.Parallel()
 	pats := make([]*scanner.Pattern, len(refusedCorpus))
 	for i, c := range refusedCorpus {
 		pats[i] = corpusPattern{c.src, c.flags}.compile(t)
@@ -262,6 +266,7 @@ func TestRefusedPatternsConfirmToDirectFindAllSpans(t *testing.T) {
 }
 
 func TestEmptyMatchPatternsScanIdenticallyToDirectFindAll(t *testing.T) {
+	t.Parallel()
 	var pats []*scanner.Pattern
 	for _, src := range []string{`a*`, `x?`, `(foo)*`, `a|`, ``} {
 		pats = append(pats, corpusPattern{src, ""}.compile(t))
@@ -271,6 +276,7 @@ func TestEmptyMatchPatternsScanIdenticallyToDirectFindAll(t *testing.T) {
 }
 
 func TestEmptyPatternSetScansNothing(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	s := scanner.New(dataDir)
 	if err := s.Register(&scanner.Rule{ID: "parity.empty", Severity: scanner.Low, Title: "no matchers"}); err != nil {
@@ -289,6 +295,7 @@ func TestEmptyPatternSetScansNothing(t *testing.T) {
 }
 
 func TestMultichunkSizedBodiesSpansMatchDirectFindAll(t *testing.T) {
+	t.Parallel()
 	chunk := 1 << 12
 	pats := compileCorpus(t, exactCorpus)
 	bodies := []string{
@@ -303,6 +310,7 @@ func TestMultichunkSizedBodiesSpansMatchDirectFindAll(t *testing.T) {
 }
 
 func TestMultiPatternScanKeepsPatternsIndependent(t *testing.T) {
+	t.Parallel()
 	pats := compileCorpus(t, []corpusPattern{{`one`, ""}, {`\btwo\b`, ""}, {`three|threex`, ""}, {`none`, ""}})
 	got := engineEvidence(t, pats, []string{"one two threex one two"})
 	want := [][]int{{0, 3}, {15, 18}, {4, 7}, {19, 22}, {8, 13}}
@@ -386,6 +394,7 @@ func settleScanner(h *Harness) {
 }
 
 func TestFindingsIdenticalAcrossEnginePathsAndBehindLiteralGates(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("rule_install", map[string]any{"name": "t31-paths", "source": t31RuleSource()})
 	proxy := h.ProxyURL()

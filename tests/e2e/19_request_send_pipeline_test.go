@@ -28,6 +28,7 @@ func sendNames(t *testing.T, h *Harness, args map[string]any) []map[string]any {
 	return out
 }
 func TestMultinameSequentialTwoRecords(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for n, body := range map[string]string{"pipe-a": "pipe-a-ok", "pipe-b": "pipe-b-ok"} {
@@ -51,6 +52,7 @@ func TestMultinameSequentialTwoRecords(t *testing.T) {
 }
 
 func TestSingleNameStaysADict(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	requestNew(t, h, "pipe-a", dyn.Port, nil)
@@ -61,6 +63,7 @@ func TestSingleNameStaysADict(t *testing.T) {
 }
 
 func TestPipeliningTwoRecords(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"pipe-a", "pipe-b"} {
@@ -79,6 +82,7 @@ func TestPipeliningTwoRecords(t *testing.T) {
 }
 
 func TestPipelineRejections(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"pipe-a", "h2-in-pipe", "bare-body"} {
@@ -103,6 +107,7 @@ func TestPipelineRejections(t *testing.T) {
 }
 
 func TestConnectFailAbortsBothRecords(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for n, body := range map[string]string{"pipe-hang-a": "x", "pipe-hang-b": "y"} {
@@ -125,6 +130,7 @@ func TestConnectFailAbortsBothRecords(t *testing.T) {
 }
 
 func TestMidSequenceClose(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"pipe-close-1", "pipe-close-2"} {
@@ -146,6 +152,7 @@ func TestMidSequenceClose(t *testing.T) {
 }
 
 func TestPipeliningCloseAbortTriad(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	caf := e2efix.CloseAfterFirstServer(t)
 	for _, n := range []string{"pipe-abort-1", "pipe-abort-2", "pipe-abort-3"} {
@@ -171,6 +178,7 @@ func TestPipeliningCloseAbortTriad(t *testing.T) {
 }
 
 func TestPipeliningCleanKeepaliveRegression(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"pipe-clean-1", "pipe-clean-2", "pipe-clean-3"} {

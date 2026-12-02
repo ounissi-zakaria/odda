@@ -23,6 +23,7 @@ func proxyCountHeaderLines(raw []byte, name string) int {
 }
 
 func TestDuplicateCookieHeadersStaySplit(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	proxy := h.ProxyURL()
@@ -40,6 +41,7 @@ func TestDuplicateCookieHeadersStaySplit(t *testing.T) {
 }
 
 func TestDuplicateSetCookieHeadersStaySplit(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	proxy := h.ProxyURL()

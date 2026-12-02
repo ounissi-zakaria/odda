@@ -12,6 +12,7 @@ import (
 
 // See ADR-0041.
 func TestCookiesListSeesHttponlyThatJsCannot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := testfix.DynServer(t)
 	bid, tid := h.OpenBrowser()
@@ -39,6 +40,7 @@ func brCookieJar(t *testing.T, h *Harness, bid string) map[string]map[string]any
 
 // See ADR-0041.
 func TestCookiesClearNameFilterSparesSiblings(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := testfix.DynServer(t)
 	bid, tid := h.OpenBrowser()
@@ -61,6 +63,7 @@ func TestCookiesClearNameFilterSparesSiblings(t *testing.T) {
 
 // See ADR-0041.
 func TestCookiesClearWipesWholeJar(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := testfix.DynServer(t)
 	bid, tid := h.OpenBrowser()
@@ -80,6 +83,7 @@ func TestCookiesClearWipesWholeJar(t *testing.T) {
 
 // See ADR-0041.
 func TestCookiesSetPlantsHttponlyAndSendsOnWire(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := testfix.DynServer(t)
 	bid, tid := h.OpenBrowser()
@@ -114,6 +118,7 @@ func TestCookiesSetPlantsHttponlyAndSendsOnWire(t *testing.T) {
 
 // See ADR-0041.
 func TestCookiesSetValidatesAndUnknownBrowserErrors(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	err := h.CallErr("cookies_set", map[string]any{"browser_id": "aaaaa", "cookies": []any{map[string]any{"name": "odda_x"}}})
 	if !strings.Contains(err, "name") || !strings.Contains(err, "value") {

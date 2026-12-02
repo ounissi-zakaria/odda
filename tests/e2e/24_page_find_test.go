@@ -26,6 +26,7 @@ func brLines(s string) []string {
 
 // See ADR-0025, ADR-0039.
 func TestPageFindReturnsMatchWithContextAndPath(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -54,6 +55,7 @@ func TestPageFindReturnsMatchWithContextAndPath(t *testing.T) {
 
 // See ADR-0025.
 func TestPageFindSameNameMatchesGetDistinctPaths(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -81,6 +83,7 @@ func TestPageFindSameNameMatchesGetDistinctPaths(t *testing.T) {
 
 // See ADR-0025.
 func TestPageFindAdjacentMatchesCoalesceIntoOneWindow(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -96,6 +99,7 @@ func TestPageFindAdjacentMatchesCoalesceIntoOneWindow(t *testing.T) {
 
 // See ADR-0025.
 func TestPageFindRegexSemanticsAndNoMatch(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -110,6 +114,7 @@ func TestPageFindRegexSemanticsAndNoMatch(t *testing.T) {
 
 // See ADR-0025.
 func TestPageFindReachesIntoIframes(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -128,6 +133,7 @@ func TestPageFindReachesIntoIframes(t *testing.T) {
 
 // See ADR-0025, ADR-0026.
 func TestPageSnapshotDepthCapsRenderButKeepsRefsAlive(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -158,6 +164,7 @@ func TestPageSnapshotDepthCapsRenderButKeepsRefsAlive(t *testing.T) {
 
 // See ADR-0025, ADR-0028.
 func TestPageFindBoxesFeedACoordinateClick(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")
@@ -197,6 +204,7 @@ func TestPageFindBoxesFeedACoordinateClick(t *testing.T) {
 
 // See ADR-0025.
 func TestPageFindInvalidRegexErrorsCleanly(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-find.html", "page-find-inner.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-find.html")

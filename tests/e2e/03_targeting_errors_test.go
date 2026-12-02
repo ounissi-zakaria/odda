@@ -9,6 +9,7 @@ import (
 
 // See ADR-0030.
 func TestNavigateErrorsOnUnknownBrowserID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, _ := h.OpenBrowser(fx.Base() + "/")
@@ -22,6 +23,7 @@ func TestNavigateErrorsOnUnknownBrowserID(t *testing.T) {
 }
 
 func TestNavigateErrorsOnUnknownTabID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, _ := h.OpenBrowser(fx.Base() + "/")
@@ -32,6 +34,7 @@ func TestNavigateErrorsOnUnknownTabID(t *testing.T) {
 }
 
 func TestEvalErrorsOnUnknownTabID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, _ := h.OpenBrowser(fx.Base() + "/")
@@ -42,6 +45,7 @@ func TestEvalErrorsOnUnknownTabID(t *testing.T) {
 }
 
 func TestScreenshotErrorsOnUnknownBrowserID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	h.OpenBrowser(fx.Base() + "/")
@@ -52,6 +56,7 @@ func TestScreenshotErrorsOnUnknownBrowserID(t *testing.T) {
 }
 
 func TestTabsOpenErrorsOnUnknownBrowserID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	h.OpenBrowser(fx.Base() + "/")
@@ -62,6 +67,7 @@ func TestTabsOpenErrorsOnUnknownBrowserID(t *testing.T) {
 }
 
 func TestTabsCloseErrorsOnUnknownTabID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, _ := h.OpenBrowser(fx.Base() + "/")
@@ -72,6 +78,7 @@ func TestTabsCloseErrorsOnUnknownTabID(t *testing.T) {
 }
 
 func TestEventListenersErrorsOnUnknownBrowserID(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	h.OpenBrowser(fx.Base() + "/")

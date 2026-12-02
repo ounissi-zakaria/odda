@@ -12,6 +12,7 @@ import (
 const brHelperSource = "if (!window.__usHelperRan__) window.__usHelperRan__ = 0;\nwindow.__usHelperRan__ += 1;\n"
 
 func TestUserscriptInstallSourceAndFileModes(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -41,6 +42,7 @@ func TestUserscriptInstallSourceAndFileModes(t *testing.T) {
 }
 
 func TestUserscriptInstallValidationErrors(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, _ := h.OpenBrowser(fx.Base() + "/")
@@ -69,6 +71,7 @@ func TestUserscriptInstallValidationErrors(t *testing.T) {
 }
 
 func TestUserscriptRunsOnEveryNavigation(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -82,6 +85,7 @@ func TestUserscriptRunsOnEveryNavigation(t *testing.T) {
 }
 
 func TestUserscriptRemoveStopsInjection(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")

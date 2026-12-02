@@ -57,6 +57,7 @@ func curlStatus(t *testing.T, target, proxy string, extra ...string) string {
 }
 
 func TestUpstreamStateInitiallyDirect(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	r := asMap(h.Call("proxy_upstream_get", map[string]any{}))
 	if r["upstream"] != nil || r["auth_set"] != false || len(r) != 2 {
@@ -65,6 +66,7 @@ func TestUpstreamStateInitiallyDirect(t *testing.T) {
 }
 
 func TestUpstreamSetRejectsSocksAndUserinfo(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	err := h.CallErr("proxy_upstream_set", map[string]any{"url": "socks5://127.0.0.1:1080"})
 	if !strings.Contains(err, "http") || !strings.Contains(err, "https") {
@@ -85,6 +87,7 @@ func TestUpstreamSetRejectsSocksAndUserinfo(t *testing.T) {
 }
 
 func TestUpstreamHTTPTrafficTraversesUpstream(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	site := e2efix.FixtureSite(t, []string{"index.html"}, "upstream-http-chain")
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
@@ -123,6 +126,7 @@ func TestUpstreamHTTPTrafficTraversesUpstream(t *testing.T) {
 }
 
 func TestUpstreamHTTPSConnectTraversesUpstream(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
@@ -153,6 +157,7 @@ func TestUpstreamHTTPSConnectTraversesUpstream(t *testing.T) {
 }
 
 func TestUpstreamAuth407ThenOK(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	site := e2efix.FixtureSite(t, []string{"index.html"}, "auth-chain-body")
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
@@ -185,6 +190,7 @@ func TestUpstreamAuth407ThenOK(t *testing.T) {
 }
 
 func TestUpstreamClearRestoresDirect(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	site := e2efix.FixtureSite(t, []string{"index.html"}, "cleared-direct-body")
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
@@ -217,6 +223,7 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 }
 
 func TestUpstreamFlipClosesLivePooledConnection(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	proxy := h.ProxyURL()
 	port, err := strconv.Atoi(proxy[strings.LastIndex(proxy, ":")+1:])
@@ -246,6 +253,7 @@ func TestUpstreamFlipClosesLivePooledConnection(t *testing.T) {
 }
 
 func TestUpstreamFlipAppliesToPooledBrowser(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
@@ -277,6 +285,7 @@ func TestUpstreamFlipAppliesToPooledBrowser(t *testing.T) {
 }
 
 func TestUpstreamResetWithoutAuthDropsStaleCredentials(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	site := e2efix.FixtureSite(t, []string{"index.html"}, "auth-drop-body")
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")

@@ -405,6 +405,7 @@ func maxGap(gaps []time.Duration) time.Duration {
 }
 
 func TestStackTraceResponseLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
 	h.SeedSlot("disclosure")
@@ -433,6 +434,7 @@ func TestStackTraceResponseLandsFinding(t *testing.T) {
 }
 
 func TestMultiMatchAggregatesIntoOneFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
 	h.SeedSlot("disclosure")
@@ -458,6 +460,7 @@ func TestMultiMatchAggregatesIntoOneFinding(t *testing.T) {
 }
 
 func TestRequestSendFlowIsScanned(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
 	h.SeedSlot("disclosure")
@@ -473,6 +476,7 @@ func TestRequestSendFlowIsScanned(t *testing.T) {
 }
 
 func TestCleanAndErrorFlowsProduceNoFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.SeedSlot("disclosure")
@@ -498,6 +502,7 @@ func TestCleanAndErrorFlowsProduceNoFinding(t *testing.T) {
 }
 
 func TestScanFailureNeverTouchesCapture(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
 	h.SeedSlot("disclosure")
@@ -531,6 +536,7 @@ func TestScanFailureNeverTouchesCapture(t *testing.T) {
 }
 
 func TestPrebootFlowsAreNotScanned(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	flows := filepath.Join(dataDir, "flows")
 	seedDir := filepath.Join(flows, "00001")
@@ -577,6 +583,7 @@ func writeFile(t *testing.T, path, content string) {
 }
 
 func TestScannerPackageHasNoEgressImports(t *testing.T) {
+	t.Parallel()
 	allowed := map[string]bool{
 		"github.com/ounissi-zakaria/odda/internal/ast": true, "github.com/ounissi-zakaria/odda/internal/errs": true,
 		"github.com/ounissi-zakaria/odda/internal/flowstore": true, "github.com/ounissi-zakaria/odda/internal/pyjson": true,
@@ -614,6 +621,7 @@ func TestScannerPackageHasNoEgressImports(t *testing.T) {
 }
 
 func TestPrivateKeyBlockLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"private-key.html"}, "")
 	h.SeedSlot("disclosure")
@@ -659,6 +667,7 @@ func TestPrivateKeyBlockLandsFinding(t *testing.T) {
 }
 
 func TestPublicCertificateBlockDoesNotFire(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"public-cert.html"}, "")
 	h.SeedSlot("disclosure")
@@ -675,6 +684,7 @@ func TestPublicCertificateBlockDoesNotFire(t *testing.T) {
 }
 
 func TestFrontendSecretAssignmentLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"frontend-secret.js"}, "")
 	h.SeedSlot("disclosure")
@@ -719,6 +729,7 @@ func TestFrontendSecretAssignmentLandsFinding(t *testing.T) {
 }
 
 func TestBenignKeyNamesDoNotFire(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"benign-keynames.js"}, "")
 	h.SeedSlot("disclosure")
@@ -738,6 +749,7 @@ func TestBenignKeyNamesDoNotFire(t *testing.T) {
 }
 
 func TestFrontendSecretRequires2xx(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.SeedSlot("disclosure")
@@ -755,6 +767,7 @@ func TestFrontendSecretRequires2xx(t *testing.T) {
 }
 
 func TestAWSKeyInBodyLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"aws-key-body.txt"}, "")
 	h.SeedSlot("disclosure")
@@ -785,6 +798,7 @@ func TestAWSKeyInBodyLandsFinding(t *testing.T) {
 }
 
 func TestAWSKeyInResponseHeaderLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.SeedSlot("disclosure")
@@ -813,6 +827,7 @@ func TestAWSKeyInResponseHeaderLandsFinding(t *testing.T) {
 }
 
 func TestXdebugSetcookieLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.SeedSlot("cookies")
@@ -844,6 +859,7 @@ func TestXdebugSetcookieLandsFinding(t *testing.T) {
 }
 
 func TestOrdinarySetcookieDoesNotFire(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.SeedSlot("cookies")
@@ -860,6 +876,7 @@ func TestOrdinarySetcookieDoesNotFire(t *testing.T) {
 }
 
 func TestShiroRemembermeDeleteMeLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.SeedSlot("fingerprints")
@@ -906,6 +923,7 @@ var cdnImports = []struct{ domain, src string }{
 }
 
 func TestS3NosuchbucketFiresAndNormalS3ErrorDoesNot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"s3-nosuchbucket.xml", "s3-accessdenied.xml"}, "")
 	h.SeedSlot("takeover")
@@ -930,6 +948,7 @@ func TestS3NosuchbucketFiresAndNormalS3ErrorDoesNot(t *testing.T) {
 }
 
 func TestShopifyShopNotFoundFires(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"shopify.html", "index.html"}, "")
 	h.SeedSlot("takeover")
@@ -953,6 +972,7 @@ func TestShopifyShopNotFoundFires(t *testing.T) {
 }
 
 func TestEachCompromisedCdnImportFiresAndCleanCdnsDoNot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"cdn-clean.html"}, "")
 	h.SeedSlot("supplychain")
@@ -978,6 +998,7 @@ func TestEachCompromisedCdnImportFiresAndCleanCdnsDoNot(t *testing.T) {
 }
 
 func TestTelerikVulnerableVersionFiresAndUnknownDoesNot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"telerik-vuln.html", "telerik-unknown.html"}, "")
 	h.SeedSlot("fingerprints")
@@ -997,6 +1018,7 @@ func TestTelerikVulnerableVersionFiresAndUnknownDoesNot(t *testing.T) {
 }
 
 func TestPrometheusMetricsPageFiresAndProseDoesNot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"prometheus.txt", "prometheus-negative.txt"}, "")
 	h.SeedSlot("fingerprints")
@@ -1021,6 +1043,7 @@ func TestPrometheusMetricsPageFiresAndProseDoesNot(t *testing.T) {
 }
 
 func TestOutdatedJqueryFilecontentLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"ticket05-jquery-old.js"}, "")
 	h.SeedSlot("retirejs")
@@ -1062,6 +1085,7 @@ func TestOutdatedJqueryFilecontentLandsFinding(t *testing.T) {
 }
 
 func TestSha1HashExtractorDetectsHashedVersion(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"retire-example-0.0.1.min.js"}, "")
 	h.SeedSlot("retirejs")
@@ -1092,6 +1116,7 @@ func TestSha1HashExtractorDetectsHashedVersion(t *testing.T) {
 }
 
 func TestFilenameExtractorDetectsPathVersion(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"retire-example-0.0.1.js"}, "")
 	h.SeedSlot("retirejs")
@@ -1113,6 +1138,7 @@ func TestFilenameExtractorDetectsPathVersion(t *testing.T) {
 }
 
 func TestCurrentAndAboveThresholdVersionsYieldNoFinding(t *testing.T) {
+	t.Parallel()
 	current, atBound, control := "ticket05-jquery-current.js", "retire-example-0.0.2.js", "ticket05-jquery-old.js"
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{current, atBound, control}, "")
@@ -1162,6 +1188,7 @@ const RULES = [
 ];`
 
 func TestFilecontentScansThroughTheSeamInOnePass(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"ticket05-jquery-old.js"}, "")
 	h.SeedSlot("retirejs")
@@ -1198,6 +1225,7 @@ func TestFilecontentScansThroughTheSeamInOnePass(t *testing.T) {
 }
 
 func TestRefusedAndPrefilteredFilecontentPatternsStillDetect(t *testing.T) {
+	t.Parallel()
 	entry := func(pattern string) map[string]any {
 		return map[string]any{
 			"extractors": map[string]any{"filecontent": []any{pattern}},
@@ -1282,6 +1310,7 @@ func mustFindAll(t *testing.T, marker string, p *scanner.Pattern, body string) [
 }
 
 func TestRuleInstallAppliesToFlowsAfterInstallOnly(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, nil, t06Body)
 	pre := drive(t, h, fx, "t06-pre-install")
@@ -1319,6 +1348,7 @@ func ruleRow(slot, id, severity, scope, state string, errText any) map[string]an
 }
 
 func TestRuleInstallFromFileAndRuleListRows(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	r := asMap(h.SeedSlot("disclosure"))
 	if r["name"] != "disclosure" || asFloat(r["size"]) <= 0 {
@@ -1349,6 +1379,7 @@ func TestRuleInstallFromFileAndRuleListRows(t *testing.T) {
 }
 
 func TestSyntaxErrorInstallRejectedWithExpectedShape(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	err := h.CallErr("rule_install", map[string]any{"name": "bad", "source": ruleBroken})
 	for _, want := range []string{"Failed to load rule slot 'bad'", "SyntaxError", rules.RuleFileSkeleton} {
@@ -1362,6 +1393,7 @@ func TestSyntaxErrorInstallRejectedWithExpectedShape(t *testing.T) {
 }
 
 func TestCollidingRuleIdsRejectedNamingTheCollision(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.SeedSlot("disclosure")
 	err := h.CallErr("rule_install", map[string]any{"name": "clash-slot", "source": ruleColliding})
@@ -1387,6 +1419,7 @@ func TestCollidingRuleIdsRejectedNamingTheCollision(t *testing.T) {
 }
 
 func TestRuleRemoveKeepsPastFindingsStopsFuture(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, nil, t06Body)
 	h.SeedSlot("disclosure")
@@ -1420,6 +1453,7 @@ func TestRuleRemoveKeepsPastFindingsStopsFuture(t *testing.T) {
 }
 
 func TestRaisingRuleIsContainedPerRule(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, nil, t06Body)
 	h.SeedSlot("disclosure")
@@ -1446,6 +1480,7 @@ func TestRaisingRuleIsContainedPerRule(t *testing.T) {
 }
 
 func TestRuleToolValidationErrorsVerbatim(t *testing.T) {
+	t.Parallel()
 	rf := filepath.Join(t.TempDir(), "t06_canary_rule.js")
 	writeFile(t, rf, ruleCanary)
 	h := Start(t)
@@ -1472,6 +1507,7 @@ func TestRuleToolValidationErrorsVerbatim(t *testing.T) {
 }
 
 func TestForceOverwriteSwapsTheSlotLive(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, nil, t06Body)
 	h.Call("rule_install", map[string]any{"name": "swap", "source": ruleCanary})
@@ -1505,6 +1541,7 @@ func TestForceOverwriteSwapsTheSlotLive(t *testing.T) {
 }
 
 func TestRuleInstallFromFileCopiesListedAssetsOnly(t *testing.T) {
+	t.Parallel()
 	src := filepath.Join(t.TempDir(), "t16-dataset-slot")
 	if err := os.Mkdir(src, 0o755); err != nil {
 		t.Fatal(err)
@@ -1596,6 +1633,7 @@ func readFileT(t *testing.T, path string) string {
 }
 
 func TestEmptyBootScansNothingAndCapturesFine(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "index.html"}, "")
 	if rows := asList(h.Call("rule_list", map[string]any{})); len(rows) != 0 {
@@ -1640,6 +1678,7 @@ func TestEmptyBootScansNothingAndCapturesFine(t *testing.T) {
 }
 
 func TestPackageShipsNoRulesOrDatasets(t *testing.T) {
+	t.Parallel()
 	root, _ := filepath.Abs(filepath.Join("..", "..", "internal"))
 	entries, err := os.ReadDir(filepath.Join(root, "scanner"))
 	if err != nil {
@@ -1684,6 +1723,7 @@ func TestPackageShipsNoRulesOrDatasets(t *testing.T) {
 }
 
 func TestSlotsPersistAndLoadOnNextBootBadSlotSkipped(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cfgHome := e2efix.TempConfigHome(t)
 	first := StartOn(t, dataDir, cfgHome)
@@ -1747,6 +1787,7 @@ func drainedSilent(t *testing.T, h *Harness, fx *e2efix.Server, marker string, f
 }
 
 func TestBrowserSessionAndPasswordParamsInURLLandFindings(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.SeedSlot("request")
@@ -1778,6 +1819,7 @@ func TestBrowserSessionAndPasswordParamsInURLLandFindings(t *testing.T) {
 }
 
 func TestRequestSendProbeIsInvisibleToRequestRules(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "index.html"}, "")
 	h.SeedSlot("disclosure")
@@ -1795,6 +1837,7 @@ func TestRequestSendProbeIsInvisibleToRequestRules(t *testing.T) {
 }
 
 func TestBrowserCleartextAuthorizationHTTPOnly(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "index.html"}, "")
 	dyn := e2efix.DynServer(t)
@@ -1841,6 +1884,7 @@ func TestBrowserCleartextAuthorizationHTTPOnly(t *testing.T) {
 }
 
 func TestBrowserXdebugSessionStartParamLandsFinding(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "index.html"}, "")
 	h.SeedSlot("cookies")
@@ -1871,6 +1915,7 @@ func TestBrowserXdebugSessionStartParamLandsFinding(t *testing.T) {
 }
 
 func TestErrorFlowFromBrowserKeepsRequestRules(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.SeedSlot("request")
 	bid, tid := h.OpenBrowser()
@@ -1892,6 +1937,7 @@ func TestErrorFlowFromBrowserKeepsRequestRules(t *testing.T) {
 }
 
 func TestSequentialSessionsAreForwardOnly(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cfgHome := e2efix.TempConfigHome(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "index.html"}, "")
@@ -1939,6 +1985,7 @@ func TestSequentialSessionsAreForwardOnly(t *testing.T) {
 }
 
 func TestConcurrentSessionsObserveTheirOwnFlowsOnly(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	cfgHome := e2efix.TempConfigHome(t)
 	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
@@ -2006,6 +2053,7 @@ func TestConcurrentSessionsObserveTheirOwnFlowsOnly(t *testing.T) {
 const holdScan = 300 * time.Millisecond
 
 func TestDrainKeepsLoopLiveAndOrderedDuringSlowScans(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	s := scanner.New(dataDir)
 	slow := &scanner.Rule{ID: "test.slow-scan", Severity: scanner.Info, Title: "Slow scan", Scan: func(view *scanner.FlowView, _ [][]scanner.Span) ([]scanner.Finding, error) {
@@ -2058,6 +2106,7 @@ func TestDrainKeepsLoopLiveAndOrderedDuringSlowScans(t *testing.T) {
 }
 
 func TestLiteralGateNeverSuppressesAMatch(t *testing.T) {
+	t.Parallel()
 	var pats []*scanner.Pattern
 	for _, p := range ruleByID(t, allSlotRules(t), "js.outdated-library").Compiled.BodyCorpus {
 		pats = append(pats, p)
@@ -2114,6 +2163,7 @@ func TestLiteralGateNeverSuppressesAMatch(t *testing.T) {
 }
 
 func TestCIGateFoldSweepPinsTheSoundnessEdge(t *testing.T) {
+	t.Parallel()
 	letters := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	pats := make(map[rune]*scanner.Pattern)
 	for _, letter := range letters {
@@ -2147,6 +2197,7 @@ func bigJsBody() []byte {
 var smallTraceBody = []byte("Traceback (most recent call last):\n  File \"app.py\", line 1\nboom\n")
 
 func TestMultiMbJsScanKeepsEventLoopLive(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	s := scanner.New(dataDir)
 	if err := s.Register(allSlotRules(t)...); err != nil {
@@ -2239,6 +2290,7 @@ func TestMultiMbEngineBodyScanKeepsLoopAtMillisecondCadence(t *testing.T) {
 }
 
 func TestMidSessionRuleInstallKeepsLoopLive(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 
 	hb := startHeartbeat(5 * time.Millisecond)
@@ -2293,12 +2345,24 @@ func expectedBodyFinding(t *testing.T, rule *scanner.Rule, flowID, body string) 
 	return map[string]any{"rule_id": rule.ID, "flow_id": flowID, "severity": string(rule.Severity), "title": rule.Title, "evidence": evidence, "refs": refs}
 }
 func runeSpan(text string, start, end int) string {
-	offs := make([]int, 0, end+2)
+	lo, hi, n := -1, -1, 0
 	for i := range text {
-		offs = append(offs, i)
+		if n == start {
+			lo = i
+		}
+		if n == end {
+			hi = i
+			break
+		}
+		n++
 	}
-	offs = append(offs, len(text))
-	return text[offs[start]:offs[end]]
+	if lo < 0 {
+		lo = len(text)
+	}
+	if hi < 0 {
+		hi = len(text)
+	}
+	return text[lo:hi]
 }
 
 func clipRunes(s string, max int) string {
@@ -2316,6 +2380,7 @@ func clipRunes(s string, max int) string {
 }
 
 func TestEngineBodyStageRecordsMatchStdlibFinditer(t *testing.T) {
+	t.Parallel()
 	rules := allSlotRules(t)
 	body := "Traceback (most recent call last):\n" +
 		"  File \"/app/a.py\", line 1, in <module>\n" +
@@ -2374,6 +2439,7 @@ func TestEngineBodyStageRecordsMatchStdlibFinditer(t *testing.T) {
 }
 
 func TestArrivalEpochNeverMatchesRetroactively(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	body := []byte("pre ticket12-engine-canary-7 mid post\n")
 	canary := &scanner.Rule{ID: "user.ticket12-canary", Severity: scanner.Low, Title: "Ticket 12 canary marker disclosed", Body: []string{"ticket12-engine-canary-[0-9]+"}}
@@ -2418,6 +2484,7 @@ var t13RefusedSources = []string{
 }
 
 func TestConfirmationRunsOnlyOnApproximationHitBodies(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("rule_install", map[string]any{"name": "refused", "source": refusedRuleSource()})
 	hit := e2efix.FixtureSite(t, nil, t13HitBody)
@@ -2465,6 +2532,7 @@ func refusedRuleSource() string {
 }
 
 func TestConfirmationOverMultiMbBodyKeepsResidualCeiling(t *testing.T) {
+	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	noise := "var a=1;function f(){return a+1;}\n"
 	unit := strings.Repeat(noise, 96) + "# HELP go_noise metric documentation line\n" + "# TYPE other_family counter\n"
@@ -2556,6 +2624,7 @@ func TestConfigHomeResolverHonorsOverrideAndKeepsDefaultPaths(t *testing.T) {
 }
 
 func TestRuleSlotsAreProjectScopedWithASharedGlobalTree(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	projectA, projectB := filepath.Join(tmp, "project-a"), filepath.Join(tmp, "project-b")
 	for _, p := range []string{projectA, projectB} {
@@ -2618,6 +2687,7 @@ func TestRuleSlotsAreProjectScopedWithASharedGlobalTree(t *testing.T) {
 }
 
 func TestRuleGuideResourceCoversTheAuthoringSurface(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	read, err := h.session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://rule/SKILL.md"})
 	if err != nil {
@@ -2677,6 +2747,7 @@ func TestRuleGuideResourceCoversTheAuthoringSurface(t *testing.T) {
 }
 
 func TestRuleInstallDescriptionIsContractPlusGuidePointer(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	tools, err := h.session.ListTools(context.Background(), nil)
 	if err != nil {

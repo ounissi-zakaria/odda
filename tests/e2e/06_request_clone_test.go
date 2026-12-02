@@ -12,6 +12,7 @@ import (
 )
 
 func TestRequestCloneWritesRequestAndMeta(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	url := dyn.TLSBase() + "/a?body=clone-test&status=200&header=Content-Type:application/json"
@@ -36,6 +37,7 @@ func TestRequestCloneWritesRequestAndMeta(t *testing.T) {
 }
 
 func TestRequestCloneCollisionThenForceOverwrites(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	url := dyn.TLSBase() + "/a?body=clone-force&status=200&header=Content-Type:application/json"

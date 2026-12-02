@@ -25,6 +25,7 @@ import (
 
 // See ADR-0032.
 func TestBrowserListRowsAndClosing(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	if got := h.Call("browser_list", map[string]any{}); len(asList(got)) != 0 {
@@ -60,6 +61,7 @@ func TestBrowserListRowsAndClosing(t *testing.T) {
 
 // See ADR-0040.
 func TestOpenRunsOnAVirtualDisplay(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	r := asMap(h.Call("browser_open", map[string]any{}))
 	bid, tid := asStr(r["browser_id"]), asInt(r["tab_id"])
@@ -114,6 +116,7 @@ func TestOpenRunsOnAVirtualDisplay(t *testing.T) {
 
 // See ADR-0040.
 func TestHardKilledSessionCannotLeakItsDisplay(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGKILL, syscall.SIGTERM} {
 		t.Run(sig.String(), func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestDisplayChildProcess$", "-test.v")
@@ -165,6 +168,7 @@ func fileExists(p string) bool {
 }
 
 func TestDisplayChildProcess(t *testing.T) {
+	t.Parallel()
 	raw := os.Getenv("ODDA_E2E_DISPLAY_CHILD")
 	if raw == "" {
 		t.Skip("helper process for TestHardKilledSessionCannotLeakItsDisplay")
@@ -186,6 +190,7 @@ func atoi(s string) int {
 }
 
 func TestEvalRunsJsAndRendersValues(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -202,6 +207,7 @@ func TestEvalRunsJsAndRendersValues(t *testing.T) {
 }
 
 func TestEvalFileModeAndValidation(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -226,6 +232,7 @@ func TestEvalFileModeAndValidation(t *testing.T) {
 }
 
 func TestScreenshotDefaultAndOutputPath(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -242,6 +249,7 @@ func TestScreenshotDefaultAndOutputPath(t *testing.T) {
 
 // See ADR-0027.
 func TestScreenshotInlinePixelsDefaultAndOptOut(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -275,6 +283,7 @@ func TestScreenshotInlinePixelsDefaultAndOptOut(t *testing.T) {
 }
 
 func TestEventListenersListsWindowAndDocumentTypes(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -289,6 +298,7 @@ func TestEventListenersListsWindowAndDocumentTypes(t *testing.T) {
 }
 
 func TestWaitForAlreadyTrue(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -298,6 +308,7 @@ func TestWaitForAlreadyTrue(t *testing.T) {
 }
 
 func TestWaitForPollsUntilDelayedValueLands(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -308,6 +319,7 @@ func TestWaitForPollsUntilDelayedValueLands(t *testing.T) {
 }
 
 func TestWaitForTimesOutWhenNeverTruthy(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -319,6 +331,7 @@ func TestWaitForTimesOutWhenNeverTruthy(t *testing.T) {
 
 // See ADR-0014.
 func TestWaitForTreatsThrownErrorAsFalsy(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -330,6 +343,7 @@ func TestWaitForTreatsThrownErrorAsFalsy(t *testing.T) {
 
 // See ADR-0032.
 func TestReopenRecordRestoresProfile(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
@@ -366,6 +380,7 @@ func isDir(p string) bool {
 
 // See ADR-0030, ADR-0032.
 func TestOpenErrorsUnknownAndOpenBrowsers(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	if got := h.CallErr("browser_open", map[string]any{"browser_id": "zzzzz"}); got != "Browser zzzzz not found." {
 		t.Fatalf("err = %q", got)
@@ -381,6 +396,7 @@ func TestOpenErrorsUnknownAndOpenBrowsers(t *testing.T) {
 
 // See ADR-0032.
 func TestStaleLockReadsClosed(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dead := 0
 	for p := 4194000; p > 4193000; p-- {
@@ -411,6 +427,7 @@ func TestStaleLockReadsClosed(t *testing.T) {
 
 // See ADR-0032.
 func TestLegacyDirsAreNotRecords(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	browsers := filepath.Join(h.DataDir, "browsers")
 	for _, p := range []string{"1", filepath.Join("abcde", "userscripts-extension")} {
@@ -428,6 +445,7 @@ func TestLegacyDirsAreNotRecords(t *testing.T) {
 
 // See ADR-0032.
 func TestBaseProfileSeedsCreationOnly(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	base := filepath.Join(h.CfgHome, "chrome-profile")
 	if err := os.MkdirAll(base, 0o755); err != nil {
@@ -457,6 +475,7 @@ func TestBaseProfileSeedsCreationOnly(t *testing.T) {
 
 // See ADR-0032.
 func TestOpenInAnotherSession(t *testing.T) {
+	t.Parallel()
 	h1 := Start(t)
 	h2 := StartOn(t, h1.DataDir, h1.CfgHome)
 	bid, _ := h1.OpenBrowser()

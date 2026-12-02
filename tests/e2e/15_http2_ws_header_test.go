@@ -10,6 +10,7 @@ import (
 )
 
 func TestWSPaddedH2HeaderDoesNot502(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	cert, key := e2efix.SelfSignedCert(t)
 	srv := e2efix.WSHeaderH2Server(t, cert, key)

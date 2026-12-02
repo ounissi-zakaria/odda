@@ -11,6 +11,7 @@ import (
 )
 
 func TestDefaultTerminatorCRLFInPathRejected(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	cert, key := e2efix.SelfSignedCert(t)
 	echo := e2efix.EchoPathH2Server(t, cert, key)
@@ -23,6 +24,7 @@ func TestDefaultTerminatorCRLFInPathRejected(t *testing.T) {
 }
 
 func TestCustomTerminatorPreservesCRLFIntoH2Frame(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	cert, key := e2efix.SelfSignedCert(t)
 	echo := e2efix.EchoPathH2Server(t, cert, key)
@@ -40,6 +42,7 @@ func TestCustomTerminatorPreservesCRLFIntoH2Frame(t *testing.T) {
 }
 
 func TestH1IgnoresCustomTerminator(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "h1-lt", "host": "127.0.0.1", "port": dyn.Port, "line_terminator": []int{0}, "force": true})

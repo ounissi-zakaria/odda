@@ -10,6 +10,7 @@ import (
 )
 
 func TestTwoBrowsersAttributeToOwnTokens(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "hi")
 	b1, t1 := h.OpenBrowser()
@@ -30,6 +31,7 @@ func TestTwoBrowsersAttributeToOwnTokens(t *testing.T) {
 }
 
 func TestHTTPSFlowsAttributeViaListener(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	bid, tid := h.OpenBrowser()
@@ -42,6 +44,7 @@ func TestHTTPSFlowsAttributeViaListener(t *testing.T) {
 }
 
 func TestNonBrowserTrafficAttributesToNull(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "hi")
 	proxy := h.ProxyURL()
@@ -61,6 +64,7 @@ func TestNonBrowserTrafficAttributesToNull(t *testing.T) {
 }
 
 func TestNoSeedHostFlowsAreEverRecorded(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.OpenBrowser()
 	if flows := h.FlowsWith("odda-seed.invalid"); len(flows) != 0 {

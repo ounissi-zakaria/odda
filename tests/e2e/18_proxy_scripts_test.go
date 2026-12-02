@@ -33,6 +33,7 @@ func writeScript(t *testing.T, name, source string) string {
 }
 
 func TestProxyScriptInstallFilePersistsSource(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	r := asMap(h.Call("proxy_script_install", map[string]any{"name": "minimal", "file": writeScript(t, "ps_minimal.js", psMinimal)}))
 	if r["name"] != "minimal" || asInt(r["size"]) <= 0 {
@@ -44,6 +45,7 @@ func TestProxyScriptInstallFilePersistsSource(t *testing.T) {
 }
 
 func TestProxyScriptInstallSourceInline(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	r := asMap(h.Call("proxy_script_install", map[string]any{"name": "inline", "source": "function response(flow) {}"}))
 	if r["name"] != "inline" || asInt(r["size"]) <= 0 {
@@ -55,6 +57,7 @@ func TestProxyScriptInstallSourceInline(t *testing.T) {
 }
 
 func TestProxyScriptListReturnsInstalledSorted(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("proxy_script_install", map[string]any{"name": "minimal", "file": writeScript(t, "ps_minimal.js", psMinimal)})
 	h.Call("proxy_script_install", map[string]any{"name": "inline", "source": "function response(flow) {}"})
@@ -69,6 +72,7 @@ func TestProxyScriptListReturnsInstalledSorted(t *testing.T) {
 }
 
 func TestProxyScriptRemoveDeletesScriptAndStopsHook(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.Call("proxy_script_install", map[string]any{"name": "addheader", "file": writeScript(t, "ps_addheader.js", psAddheader)})
@@ -96,6 +100,7 @@ func TestProxyScriptRemoveDeletesScriptAndStopsHook(t *testing.T) {
 }
 
 func TestProxyScriptCollisionAndForceSwap(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.Call("proxy_script_install", map[string]any{"name": "minimal", "source": psMinimal})
@@ -121,6 +126,7 @@ func TestProxyScriptCollisionAndForceSwap(t *testing.T) {
 }
 
 func TestProxyScriptValidationErrorsVerbatim(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	minimal := writeScript(t, "ps_minimal.js", psMinimal)
 
@@ -144,6 +150,7 @@ func TestProxyScriptValidationErrorsVerbatim(t *testing.T) {
 }
 
 func TestProxyScriptExecFailureErrors(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	err := h.CallErr("proxy_script_install", map[string]any{"name": "bad", "file": writeScript(t, "ps_bad.js", psBroken), "force": true})
 	if !strings.Contains(err, "Failed to exec proxy-script 'bad'") {
@@ -152,6 +159,7 @@ func TestProxyScriptExecFailureErrors(t *testing.T) {
 }
 
 func TestProxyScriptRuntimeHookErrorDoesNotCrashProxy(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.Call("proxy_script_install", map[string]any{"name": "raiser", "file": writeScript(t, "ps_raise.js", psRaiser)})
@@ -167,6 +175,7 @@ func TestProxyScriptRuntimeHookErrorDoesNotCrashProxy(t *testing.T) {
 }
 
 func TestProxyScriptCaptureHonestyFlowfileAhead(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 	h.Call("proxy_script_install", map[string]any{"name": "injector", "file": writeScript(t, "ps_inject.js", psInject)})
@@ -187,6 +196,7 @@ func TestProxyScriptCaptureHonestyFlowfileAhead(t *testing.T) {
 }
 
 func TestProxyScriptBootRestoreReaddsPersistedScript(t *testing.T) {
+	t.Parallel()
 	cfgHome := newConfigHome(t)
 	dataDir := t.TempDir()
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
@@ -219,6 +229,7 @@ func psHasName(list []string, s string) bool {
 }
 
 func TestProxyScriptBootWithBrokenScriptDoesNotKillSession(t *testing.T) {
+	t.Parallel()
 	cfgHome := newConfigHome(t)
 	dataDir := t.TempDir()
 	scriptDir := filepath.Join(dataDir, "proxy-scripts", "broken")

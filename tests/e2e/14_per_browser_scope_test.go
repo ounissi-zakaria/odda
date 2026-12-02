@@ -12,6 +12,7 @@ const brWrapPrefix = "__odda-wrap__"
 
 // See ADR-0010.
 func TestWrapScopeIsPerBrowser(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid1, _ := h.OpenBrowser(fx.Base() + "/")
@@ -51,6 +52,7 @@ func brHasName(rows []map[string]any, name string) bool {
 
 // See ADR-0010.
 func TestUserscriptScopeIsPerBrowser(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid1, tid1 := h.OpenBrowser(fx.Base() + "/")
@@ -81,6 +83,7 @@ func TestUserscriptScopeIsPerBrowser(t *testing.T) {
 
 // See ADR-0010, ADR-0004.
 func TestDefaultUserscriptsShipInEveryBrowser(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid1, tid1 := h.OpenBrowser(fx.Base() + "/")

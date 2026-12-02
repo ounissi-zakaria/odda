@@ -76,6 +76,7 @@ func ruleRows(t *testing.T, h *Harness) map[ruleKey]map[string]any {
 }
 
 func TestDisableByNameSuppressesFutureOnlyAndEnableRestores(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -109,6 +110,7 @@ func TestDisableByNameSuppressesFutureOnlyAndEnableRestores(t *testing.T) {
 }
 
 func TestDisableByIDTakesOneRuleOfASlot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -137,6 +139,7 @@ func TestDisableByIDTakesOneRuleOfASlot(t *testing.T) {
 }
 
 func TestDisableAndEnableAreStrictEverywhere(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("rule_install", map[string]any{"name": "canary", "source": ruleCanary})
 
@@ -172,6 +175,7 @@ func TestDisableAndEnableAreStrictEverywhere(t *testing.T) {
 }
 
 func TestRemovingAGlobalNameErrorsAndDisableCoversGlobals(t *testing.T) {
+	t.Parallel()
 	cfgHome := e2efix.TempConfigHome(t)
 	placeGlobal(t, cfgHome, "curated", ruleAlt)
 	h := StartOn(t, t.TempDir(), cfgHome)
@@ -204,6 +208,7 @@ func TestRemovingAGlobalNameErrorsAndDisableCoversGlobals(t *testing.T) {
 }
 
 func TestRemoveClearsItsDisableEntriesReinstallStartsActive(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -243,6 +248,7 @@ func hasEntries(t *testing.T, dir string) bool {
 }
 
 func TestForceReinstallKeepsTheNameDisable(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -262,6 +268,7 @@ func TestForceReinstallKeepsTheNameDisable(t *testing.T) {
 }
 
 func TestForceReinstallSameRuleIDReloadsTheLiveRule(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -281,6 +288,7 @@ func TestForceReinstallSameRuleIDReloadsTheLiveRule(t *testing.T) {
 }
 
 func TestDisablesPersistAcrossBoots(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cfgHome := e2efix.TempConfigHome(t)
 	first := StartOn(t, dataDir, cfgHome)
@@ -303,6 +311,7 @@ func TestDisablesPersistAcrossBoots(t *testing.T) {
 }
 
 func TestStaleDisableEntryRendersTargetMissingAndClears(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	cfgHome := e2efix.TempConfigHome(t)
 	placeGlobal(t, cfgHome, "gone", ruleCanary)
@@ -328,6 +337,7 @@ func TestStaleDisableEntryRendersTargetMissingAndClears(t *testing.T) {
 }
 
 func TestCrossScopeIDCollisionRejectedAtInstall(t *testing.T) {
+	t.Parallel()
 	cfgHome := e2efix.TempConfigHome(t)
 	placeGlobal(t, cfgHome, "curated", ruleAlt)
 	h := StartOn(t, t.TempDir(), cfgHome)
@@ -346,6 +356,7 @@ func TestCrossScopeIDCollisionRejectedAtInstall(t *testing.T) {
 }
 
 func TestNameDisableCoversBothScopesTwinNames(t *testing.T) {
+	t.Parallel()
 	cfgHome := e2efix.TempConfigHome(t)
 	placeGlobal(t, cfgHome, "twin", ruleAlt)
 	h := StartOn(t, t.TempDir(), cfgHome)
@@ -374,6 +385,7 @@ func TestNameDisableCoversBothScopesTwinNames(t *testing.T) {
 }
 
 func TestGlobalScopeInstallAndRemoveViaTools(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := scopedSite(t)
 	h.SeedSlot("disclosure")
@@ -412,6 +424,7 @@ func TestGlobalScopeInstallAndRemoveViaTools(t *testing.T) {
 }
 
 func TestRuleScopeParameterShape(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	if err := h.CallErr("rule_install", map[string]any{"name": "x", "source": ruleCanary, "scope": "world"}); err != "scope must be one of project, global" {
 		t.Fatalf("error %q", err)

@@ -134,6 +134,7 @@ func runWSLeg(t *testing.T, h *Harness, body, marker string) {
 }
 
 func TestWSSCapture(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := e2efix.DynServer(t)
 	body := strings.Replace(wsPageBody, "{ws_url}", "wss://127.0.0.1:"+strconv.Itoa(srv.Port)+"/ws?marker-ws-e2e-wss=1", 1)
@@ -141,6 +142,7 @@ func TestWSSCapture(t *testing.T) {
 }
 
 func TestWSPlainCapture(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := e2efix.WSEchoPlain(t)
 	body := strings.Replace(wsPageBody, "{ws_url}", "ws://127.0.0.1:"+strconv.Itoa(srv.Port)+"/ws?marker-ws-e2e-plain=1", 1)

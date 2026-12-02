@@ -24,6 +24,7 @@ func deadPage(markerHost string) string {
 }
 
 func TestHTTPSDNSFailureConnectLandsErrorFlow(t *testing.T) {
+	t.Parallel()
 	host := "t34-https-dead.invalid"
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, deadPage(host))
@@ -61,6 +62,7 @@ func TestHTTPSDNSFailureConnectLandsErrorFlow(t *testing.T) {
 }
 
 func TestHTTPSConnectRefusedErrorIsDistinguishable(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	e2efix.Curl(t, "https://127.0.0.1:1/x.js", h.ProxyURL(), "-o", "/dev/null", "-k", "-w", "%{http_code}")
 
@@ -97,6 +99,7 @@ RULES = [{
 `
 
 func TestRequestSideRuleFiresOnHTTPSErrorFlow(t *testing.T) {
+	t.Parallel()
 	host := "t34-rule-dead.invalid"
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, deadPage(host))
@@ -116,6 +119,7 @@ func TestRequestSideRuleFiresOnHTTPSErrorFlow(t *testing.T) {
 }
 
 func TestSuccessfulConnectWritesNoExtraFlow(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	r := e2efix.Curl(t, dyn.TLSBase()+"/a?body=t34-ok&status=200&marker=t34-tunnel-ok", h.ProxyURL(), "-o", "/dev/null", "-k", "-w", "%{http_code}")
@@ -135,6 +139,7 @@ func TestSuccessfulConnectWritesNoExtraFlow(t *testing.T) {
 }
 
 func TestCleartextHTTPDNSFailureUnchanged(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	e2efix.Curl(t, "http://t34-plain-dead.invalid/a.js?marker=t34-plain", h.ProxyURL(), "-o", "/dev/null", "-w", "%{http_code}")
 
@@ -151,6 +156,7 @@ func TestCleartextHTTPDNSFailureUnchanged(t *testing.T) {
 }
 
 func TestBenignConnectCancelWritesNoFlow(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	proxy := h.ProxyURL()
 	host := "10.255.255.1"

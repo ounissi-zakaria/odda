@@ -21,6 +21,7 @@ func assertContains(t *testing.T, what string, b []byte, sub string) {
 }
 
 func TestH2NegotiatedWhenRequestLineSaysHTTP2(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "h2-test", "host": "127.0.0.1", "port": dyn.Port})
@@ -37,6 +38,7 @@ func TestH2NegotiatedWhenRequestLineSaysHTTP2(t *testing.T) {
 }
 
 func TestFixContentLengthPreservesCRLFAfterCL(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "cl-crlf", "host": "127.0.0.1", "port": dyn.Port})
@@ -57,6 +59,7 @@ func TestFixContentLengthPreservesCRLFAfterCL(t *testing.T) {
 }
 
 func TestFixContentLengthRewritesLFTerminatedRequest(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "cl-lf", "host": "127.0.0.1", "port": dyn.Port})
@@ -83,6 +86,7 @@ func TestFixContentLengthRewritesLFTerminatedRequest(t *testing.T) {
 }
 
 func TestFixContentLengthPreservesCRLFOnH2Path(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "cl-h2", "host": "127.0.0.1", "port": dyn.Port})
@@ -97,6 +101,7 @@ func TestFixContentLengthPreservesCRLFOnH2Path(t *testing.T) {
 }
 
 func TestGzipResponseIsDecoded(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "gzip-test", "host": "127.0.0.1", "port": dyn.Port})
@@ -111,6 +116,7 @@ func TestGzipResponseIsDecoded(t *testing.T) {
 }
 
 func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "insecure-test", "host": "127.0.0.1", "port": dyn.Port})
@@ -139,6 +145,7 @@ func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
 }
 
 func TestConnectionCloseWithoutResponseIsErrorFlow(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := e2efix.CloseWithoutResponseServer(t)
 	h.Call("request_new", map[string]any{"name": "close-no-resp", "host": "127.0.0.1", "port": srv.Port, "protocol": "http"})
@@ -155,6 +162,7 @@ func TestConnectionCloseWithoutResponseIsErrorFlow(t *testing.T) {
 }
 
 func TestEmptyRequestFileIsRejected(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	h.Call("request_new", map[string]any{"name": "empty-test", "host": "127.0.0.1"})
 	err := h.CallErr("request_send", map[string]any{"name": "empty-test", "timeout": 5})

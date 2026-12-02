@@ -58,19 +58,17 @@ func TestFixturesDir(t *testing.T) {
 }
 
 func TestTempConfigHome(t *testing.T) {
+	before := os.Getenv(paths.ConfigHomeEnv)
 	home := TempConfigHome(t)
 	if !filepath.IsAbs(home) {
 		t.Errorf("TempConfigHome() = %q, want absolute", home)
 	}
-	if os.Getenv(paths.ConfigHomeEnv) != home {
-		t.Errorf("%s = %q, want %q", paths.ConfigHomeEnv, os.Getenv(paths.ConfigHomeEnv), home)
+	if os.Getenv(paths.ConfigHomeEnv) != before {
+		t.Errorf("%s = %q, want untouched %q", paths.ConfigHomeEnv, os.Getenv(paths.ConfigHomeEnv), before)
 	}
 	st, err := os.Stat(filepath.Join(home, "chrome-profile"))
 	if err != nil || !st.IsDir() {
 		t.Errorf("chrome-profile: stat err=%v, dir=%v", err, st != nil && st.IsDir())
-	}
-	if paths.ConfigHome() != home || paths.BaseProfileDir() != filepath.Join(home, "chrome-profile") {
-		t.Errorf("paths.ConfigHome()=%q BaseProfileDir()=%q, home=%q", paths.ConfigHome(), paths.BaseProfileDir(), home)
 	}
 }
 

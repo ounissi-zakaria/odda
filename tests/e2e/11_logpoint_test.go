@@ -11,6 +11,7 @@ import (
 
 // See ADR-0004.
 func TestLogpointPlantRecordListAndRemove(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"logpoint.html", "logpoint.js"}, "")
 	jsURL := fx.Base() + "/logpoint.js"
@@ -141,6 +142,7 @@ func TestLogpointPlantRecordListAndRemove(t *testing.T) {
 }
 
 func TestLogpointWarningsErrorsAndTabSession(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"logpoint.html", "logpoint.js"}, "")
 	jsURL := fx.Base() + "/logpoint.js"

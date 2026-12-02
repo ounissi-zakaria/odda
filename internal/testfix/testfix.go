@@ -107,6 +107,5 @@ func TempConfigHome(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(home, paths.BaseProfileName), 0o755); err != nil {
 		t.Fatalf("testfix: config home: %v", err)
 	}
-	t.Setenv(paths.ConfigHomeEnv, home)
 	return home
 }

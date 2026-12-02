@@ -12,6 +12,7 @@ import (
 )
 
 func TestSessionBootsAndDrivesRealChrome(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 
@@ -51,6 +52,7 @@ func TestSessionBootsAndDrivesRealChrome(t *testing.T) {
 
 // See ADR-0017.
 func TestDataDirOwnershipAndIsolation(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	for _, sub := range []string{"flows", "browsers", "requests"} {
 		if _, err := os.Stat(filepath.Join(h.DataDir, sub)); !os.IsNotExist(err) {

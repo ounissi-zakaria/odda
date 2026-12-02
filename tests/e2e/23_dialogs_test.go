@@ -31,6 +31,7 @@ func brClickExpectDialog(h *Harness, bid string, tid int, ref string) any {
 
 // See ADR-0022.
 func TestTriggerRuleThreeTools(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -66,6 +67,7 @@ func TestTriggerRuleThreeTools(t *testing.T) {
 
 // See ADR-0022.
 func TestBlockingRejectsSameTabTools(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -92,6 +94,7 @@ func TestBlockingRejectsSameTabTools(t *testing.T) {
 
 // See ADR-0022.
 func TestDialogHandleSemantics(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -135,6 +138,7 @@ func TestDialogHandleSemantics(t *testing.T) {
 
 // See ADR-0022.
 func TestUserCloseClearsAndUnblocks(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -189,6 +193,7 @@ func TestUserCloseClearsAndUnblocks(t *testing.T) {
 
 // See ADR-0022.
 func TestTabsCloseReportsDialog(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -210,6 +215,7 @@ func TestTabsCloseReportsDialog(t *testing.T) {
 
 // See ADR-0022.
 func TestBeforeunloadDialogOnNavigate(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/dialogs.html")
@@ -252,6 +258,7 @@ func TestBeforeunloadDialogOnNavigate(t *testing.T) {
 
 // See ADR-0022.
 func TestTabsOpenOnloadDialogReturnsDetails(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html", "onload-dialog.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/index.html")

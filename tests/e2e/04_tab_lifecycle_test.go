@@ -8,6 +8,7 @@ import (
 
 // See ADR-0040.
 func TestTabLifecycleAndIdMonotonicity(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid, tid := h.OpenBrowser()
@@ -65,6 +66,7 @@ func TestTabLifecycleAndIdMonotonicity(t *testing.T) {
 }
 
 func TestMultipleBrowsersIsolatedAndIdsNeverReused(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"index.html", "dialogs.html"}, "")
 	bid1, _ := h.OpenBrowser()

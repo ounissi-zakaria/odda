@@ -38,6 +38,7 @@ const brFullTree = `- main [ref=e2]:
 
 // See ADR-0026.
 func TestMaxContentDepthIgnoresPropLines(t *testing.T) {
+	t.Parallel()
 	if browser.MaxContentDepth(strings.Split(brCappedTree, "\n")) != 2 {
 		t.Fatalf("capped depth = %d", browser.MaxContentDepth(strings.Split(brCappedTree, "\n")))
 	}
@@ -51,6 +52,7 @@ func TestMaxContentDepthIgnoresPropLines(t *testing.T) {
 
 // See ADR-0026.
 func TestCappedTreeGetsBoundaryTagAndNote(t *testing.T) {
+	t.Parallel()
 	out := browser.AnnotateCappedSnapshot(brCappedTree, brFullTree, 2)
 	lines := strings.Split(out, "\n")
 	cappedLines := strings.Split(brCappedTree, "\n")
@@ -73,6 +75,7 @@ func TestCappedTreeGetsBoundaryTagAndNote(t *testing.T) {
 
 // See ADR-0026.
 func TestBoundaryWithPropsKeepsColon(t *testing.T) {
+	t.Parallel()
 	capped := "- main [ref=e2]:\n" +
 		"  - link \"Docs\" [ref=e5] [cursor=pointer]:\n" +
 		"    - /url: \"/docs\""
@@ -92,6 +95,7 @@ func TestBoundaryWithPropsKeepsColon(t *testing.T) {
 
 // See ADR-0026.
 func TestFalseAlarmAllLeavesStaysClean(t *testing.T) {
+	t.Parallel()
 	if out := browser.AnnotateCappedSnapshot(brCappedTree, brCappedTree, 2); out != brCappedTree {
 		t.Fatalf("out = %q", out)
 	}
@@ -99,6 +103,7 @@ func TestFalseAlarmAllLeavesStaysClean(t *testing.T) {
 
 // See ADR-0026.
 func TestDriftDegradesToSilence(t *testing.T) {
+	t.Parallel()
 	drifted := strings.Replace(brFullTree, "- list [ref=e9]:", "- list [ref=e99]:", 1)
 	if out := browser.AnnotateCappedSnapshot(brCappedTree, drifted, 2); out != brCappedTree {
 		t.Fatalf("out = %q", out)
@@ -107,6 +112,7 @@ func TestDriftDegradesToSilence(t *testing.T) {
 
 // See ADR-0026, ADR-0028.
 func TestBoxTagsAlignAcrossRenders(t *testing.T) {
+	t.Parallel()
 	boxed := []string{}
 	for _, l := range strings.Split(brCappedTree, "\n") {
 		if l != "" {
@@ -135,6 +141,7 @@ func brRealDepth(h *Harness, bid string, tid int) int {
 
 // See ADR-0026.
 func TestDepthCappedSnapshotAnnouncesCap(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"snapshot-depth.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/snapshot-depth.html")
@@ -154,6 +161,7 @@ func TestDepthCappedSnapshotAnnouncesCap(t *testing.T) {
 
 // See ADR-0026.
 func TestDepthFittingTreeStaysClean(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"snapshot-depth.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/snapshot-depth.html")
@@ -169,6 +177,7 @@ func TestDepthFittingTreeStaysClean(t *testing.T) {
 
 // See ADR-0026.
 func TestDepthFalseAlarmLeavesAtCapStayClean(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"snapshot-depth.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/snapshot-depth.html")
@@ -181,6 +190,7 @@ func TestDepthFalseAlarmLeavesAtCapStayClean(t *testing.T) {
 
 // See ADR-0026, ADR-0028.
 func TestBoxesAndDepthCompose(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"snapshot-depth.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/snapshot-depth.html")
@@ -193,6 +203,7 @@ func TestBoxesAndDepthCompose(t *testing.T) {
 
 // See ADR-0026.
 func TestBelowCapRefActionableAfterCappedSnapshot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"snapshot-depth.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/snapshot-depth.html")

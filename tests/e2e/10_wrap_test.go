@@ -19,6 +19,7 @@ func brHasWrap(rows []map[string]any, name string) bool {
 
 // See ADR-0003, ADR-0004.
 func TestWrapCallAccessRecordsAndClears(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"wrap.html", "iframe-inner.html"}, "")
 	url := fx.Base() + "/wrap.html"
@@ -131,6 +132,7 @@ func sortedKeys(m map[string]any) []string {
 
 // See ADR-0004.
 func TestWrapRecordsWipeInstallationPersistsIframes(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"wrap.html", "iframe-inner.html"}, "")
 	url := fx.Base() + "/wrap.html"
@@ -163,6 +165,7 @@ func TestWrapRecordsWipeInstallationPersistsIframes(t *testing.T) {
 
 // See ADR-0040.
 func TestWrapTruncationRemoveAndErrors(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"wrap.html", "iframe-inner.html"}, "")
 	url := fx.Base() + "/wrap.html"
@@ -231,6 +234,7 @@ func TestWrapTruncationRemoveAndErrors(t *testing.T) {
 }
 
 func TestWrapAccessDataSlotsAndPageDefinedProps(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body><script>window.__oddaLib = 'page-set';</script></body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -284,6 +288,7 @@ func TestWrapAccessDataSlotsAndPageDefinedProps(t *testing.T) {
 }
 
 func TestWrapAccessFrozenTargetsStayUnwrapped(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body>ok</body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -306,6 +311,7 @@ func TestWrapAccessFrozenTargetsStayUnwrapped(t *testing.T) {
 }
 
 func TestWrapAccessProtoDataSlotIsPerReceiver(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body>ok</body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -327,6 +333,7 @@ func TestWrapAccessProtoDataSlotIsPerReceiver(t *testing.T) {
 }
 
 func TestWrapAccessOwnerAppearingLater(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body><script>window.libX = {modY: {flag: 1}};let gobjL = {flag: 1}; gobjL.flag = 8;</script></body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -357,6 +364,7 @@ func TestWrapAccessOwnerAppearingLater(t *testing.T) {
 }
 
 func TestWrapAccessArmedChainSurvivesChurn(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body><script>for (var i = 0; i < 30; i++) window.libX = null;window.libX = {modY: {flag: 2}};</script></body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -373,6 +381,7 @@ func TestWrapAccessArmedChainSurvivesChurn(t *testing.T) {
 }
 
 func TestWrapAccessExistingPrefixReplaced(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, "<!doctype html><html><body>ok</body></html>")
 	url := fx.Base() + "/"
@@ -389,6 +398,7 @@ func TestWrapAccessExistingPrefixReplaced(t *testing.T) {
 }
 
 func TestWrapCallsOwnerAndFunctionAppearingLater(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body><script>window.libC = {modC: {calc: function (x) { return x * 2; }}};window.__laterFn = function (y) { return y + 1; };</script></body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)
@@ -428,6 +438,7 @@ func TestWrapCallsOwnerAndFunctionAppearingLater(t *testing.T) {
 }
 
 func TestWrapRecordsPageDeclaredGlobals(t *testing.T) {
+	t.Parallel()
 	body := "<!doctype html><html><body><script>function jsAlert() { return 'alerted'; }var declVar = 5;</script></body></html>"
 	h := Start(t)
 	fx := testfix.FixtureSite(t, nil, body)

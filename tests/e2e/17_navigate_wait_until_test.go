@@ -25,6 +25,7 @@ func brSlowSiteDir(t *testing.T) string {
 
 // See ADR-0027.
 func TestNavigateTimeoutErrorsAndNamesLoadEvent(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := testfix.SlowLoadServer(t, brSlowSiteDir(t))
 	bid, tid := h.OpenBrowser()
@@ -43,6 +44,7 @@ func TestNavigateTimeoutErrorsAndNamesLoadEvent(t *testing.T) {
 }
 
 func TestNavigateWaitUntilDomcontentloadedSucceeds(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := testfix.SlowLoadServer(t, brSlowSiteDir(t))
 	bid, tid := h.OpenBrowser()
@@ -64,6 +66,7 @@ func TestNavigateWaitUntilDomcontentloadedSucceeds(t *testing.T) {
 }
 
 func TestNavigateWaitUntilCommitSucceeds(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := testfix.SlowLoadServer(t, brSlowSiteDir(t))
 	bid, tid := h.OpenBrowser()
@@ -77,6 +80,7 @@ func TestNavigateWaitUntilCommitSucceeds(t *testing.T) {
 }
 
 func TestNavigateWaitUntilNetworkidleTimesOut(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	srv := testfix.SlowLoadServer(t, brSlowSiteDir(t))
 	bid, tid := h.OpenBrowser()
@@ -91,6 +95,7 @@ func TestNavigateWaitUntilNetworkidleTimesOut(t *testing.T) {
 
 // See ADR-0027.
 func TestNavigateWaitUntilRejectsInvalidEvent(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	bid, tid := h.OpenBrowser()
 
@@ -102,6 +107,7 @@ func TestNavigateWaitUntilRejectsInvalidEvent(t *testing.T) {
 }
 
 func TestNavigateInputSchemaDefaults(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	res, err := h.session.ListTools(h.Ctx, nil)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 )
 
 func TestRepeatH2FiveConcurrentCopies(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	raceDir := filepath.Join(h.DataDir, "race")
 	dyn := e2efix.DynServerWithRaceDir(t, raceDir)
@@ -47,6 +48,7 @@ func repeatRecords(t *testing.T, h *Harness, args map[string]any) []map[string]a
 }
 
 func TestRepeatH1ParallelConnections(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	requestNew(t, h, "h1-race", dyn.Port, nil)
@@ -64,6 +66,7 @@ func TestRepeatH1ParallelConnections(t *testing.T) {
 }
 
 func TestRepeatH2PostBodySinglePacket(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	raceDir := filepath.Join(h.DataDir, "race")
 	dyn := e2efix.DynServerWithRaceDir(t, raceDir)
@@ -86,6 +89,7 @@ func TestRepeatH2PostBodySinglePacket(t *testing.T) {
 }
 
 func TestRepeatH2LargeBody(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	requestNew(t, h, "h2-big", dyn.Port, nil)
@@ -104,6 +108,7 @@ func TestRepeatH2LargeBody(t *testing.T) {
 }
 
 func TestRepeatFixContentLengthAllowed(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	requestNew(t, h, "cl-repeat", dyn.Port, nil)
@@ -121,6 +126,7 @@ func TestRepeatFixContentLengthAllowed(t *testing.T) {
 }
 
 func TestRepeatComboRejections(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	for _, n := range []string{"h2-race", "h1-race"} {
@@ -141,6 +147,7 @@ func TestRepeatComboRejections(t *testing.T) {
 }
 
 func TestRepeatOneIsSingleShot(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
 	requestNew(t, h, "h2-race", dyn.Port, nil)

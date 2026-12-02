@@ -46,6 +46,7 @@ func brAllPrefixed(lines []string, prefix string) bool {
 
 // See ADR-0026.
 func TestFirstDiffAnnouncesFullTreeThenNoChangeSentinel(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -61,6 +62,7 @@ func TestFirstDiffAnnouncesFullTreeThenNoChangeSentinel(t *testing.T) {
 
 // See ADR-0026.
 func TestDiffShowsChangeAndPlusRefIsActionable(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -90,6 +92,7 @@ func TestDiffShowsChangeAndPlusRefIsActionable(t *testing.T) {
 
 // See ADR-0026.
 func TestDiffReportsRemovalWithMinusLines(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -107,6 +110,7 @@ func TestDiffReportsRemovalWithMinusLines(t *testing.T) {
 
 // See ADR-0026.
 func TestNavigationWipesBaseline(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -121,6 +125,7 @@ func TestNavigationWipesBaseline(t *testing.T) {
 
 // See ADR-0026.
 func TestDepthShapesNeverCrossDiff(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -141,6 +146,7 @@ func TestDepthShapesNeverCrossDiff(t *testing.T) {
 
 // See ADR-0026, ADR-0028.
 func TestScrollChurnsBoxesButNeverReadsAsChange(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -158,6 +164,7 @@ func TestScrollChurnsBoxesButNeverReadsAsChange(t *testing.T) {
 
 // See ADR-0025, ADR-0026.
 func TestPageFindNeverTouchesTheBaseline(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
@@ -178,6 +185,7 @@ func TestPageFindNeverTouchesTheBaseline(t *testing.T) {
 
 // See ADR-0026.
 func TestRenameIsAMinusPlusPair(t *testing.T) {
+	t.Parallel()
 	h := Start(t)
 	fx := testfix.FixtureSite(t, []string{"page-snapshot-diff.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/page-snapshot-diff.html")
