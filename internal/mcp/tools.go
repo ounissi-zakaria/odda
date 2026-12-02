@@ -349,7 +349,11 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Name == nil {
 			return nil, toolError("Provide name (single or repeat) or names (pipeline)")
 		}
-		return request.Send(st.Writer, *in.Name, opts)
+		rec, err := request.Send(st.Writer, *in.Name, opts)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"result": rec}, nil
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
