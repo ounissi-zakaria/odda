@@ -1,4 +1,6 @@
 # odda's proxy skips upstream TLS certificate validation
+The mechanism moved to the hand-rolled proxy (ADR-0048): upstream TLS certificates are never verified; the decision stands.
+
 
 odda's mitmproxy wrapper sets `ssl_insecure=True`, so the proxy does not
 verify upstream TLS certificates when forwarding requests. This is the

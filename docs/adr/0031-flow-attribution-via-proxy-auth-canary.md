@@ -1,4 +1,6 @@
 # Flow attribution rides proxy credentials, seeded by a canary request
+Superseded by ADR-0050 — attribution rides per-browser proxy listeners.
+
 
 Every browser launches with Playwright proxy credentials whose username
 is its browser identifier token. A mitmproxy addon sits ahead of

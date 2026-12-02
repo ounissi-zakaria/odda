@@ -1,4 +1,6 @@
 # Dialogs are protocol-level, open until handled
+The driver is the embedded Node shim now (ADR-0047); the dialog semantics are unchanged.
+
 
 odda stops pre-empting JavaScript dialogs in-page. The built-in dialog
 interceptor userscript (`override-dialogs.js`, which monkey-patched

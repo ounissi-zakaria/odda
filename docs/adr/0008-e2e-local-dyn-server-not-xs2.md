@@ -1,4 +1,6 @@
 # e2e tests use a local dynamic HTTP/2 server instead of xs2.top
+The fixture side moved in-process: the dyn server is a Go constructor in `internal/testfix` (ADR-0051); the local-not-remote decision stands.
+
 
 The `request clone` and `request send` test documents previously relied
 on the remote `xs2.top` testing server for HTTPS, HTTP/2, gzip, and

@@ -1,4 +1,6 @@
 # The dyn server's ASGI app drains the request body before responding
+Superseded by ADR-0051 — the fixture servers are in-process Go.
+
 
 The dyn server (ADR-0008) is a ~15-line ASGI app that answers from the
 query string alone. It never called `receive()`. An ASGI app may return

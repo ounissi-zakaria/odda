@@ -1,4 +1,6 @@
 # WebSocket messages capture to a per-flow sidecar, latin-1-escaped, invisible to the scanner
+The relay is the hand-rolled proxy's (ADR-0048); the sidecar format is unchanged.
+
 
 WebSocket traffic through the proxy captures as data, passively: mitmproxy
 (12.x) represents a WebSocket as an `HTTPFlow` with `.websocket` set, and

@@ -1,4 +1,6 @@
 # Captured request/response files serialize duplicate headers per-line, not `, `-folded
+The serializer lives in `internal/httpx` now; the per-line decision stands.
+
 
 odda's `_build_request_bytes` and `_build_response_headers_bytes`
 (flowstore.py) serialize headers via `headers.items(multi=True)`,

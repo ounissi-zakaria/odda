@@ -1,4 +1,6 @@
 # Depth-capped snapshots announce their cap — boundary `[deeper=k]` tags plus a trailing real-depth note
+The driver is the embedded Node shim now (ADR-0047); the feature is unchanged.
+
 
 `page_snapshot(..., depth=N)` renders the a11y tree only down to level N,
 but the result never said so: nodes at the cut render childless and are

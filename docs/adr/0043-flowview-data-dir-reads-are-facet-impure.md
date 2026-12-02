@@ -1,4 +1,6 @@
 # FlowView carries the data dir; scans that read it never memoize
+FlowView is the object a goja rule reads (ADR-0049); the decision stands.
+
 
 A `scan()` override that needs cross-flow context — a sibling body to
 compare against, the flows index for what the session already saw —

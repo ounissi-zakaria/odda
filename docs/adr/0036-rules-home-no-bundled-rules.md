@@ -1,4 +1,6 @@
 # Rule slots live in two scopes; the package ships none
+Rules are `rule.js` files now (ADR-0049); the no-bundled-rules decision stands.
+
 
 No rules ship with odda. The Scanner boots with an empty ruleset, and
 a fresh install scans nothing until rule slots arrive — a deliberate,

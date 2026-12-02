@@ -1,4 +1,6 @@
 # odda's proxy skips inbound HTTP header validation
+The mechanism moved to the hand-rolled proxy (ADR-0048): raw head bytes are stored and relayed as received, HTTP/2 included; the leniency decision stands.
+
 
 odda's mitmproxy wrapper sets `validate_inbound_headers=False`, so the
 proxy does not enforce RFC 7540 §8.1.2.5 (no leading/trailing whitespace

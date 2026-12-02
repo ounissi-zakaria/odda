@@ -1,4 +1,6 @@
 # Proxy-scripts: global scope, exec mitmproxy `-s` scripts
+Superseded by ADR-0049 for the file format — proxy-scripts are JavaScript on goja, not mitmproxy addons; the scope, exec-at-boot and capture-before-hooks decisions stand, on the hand-rolled proxy (ADR-0048).
+
 
 odda lets the user install mitmproxy addons on the fly via `odda proxy-script
 install`, mirroring the `userscript install` lifecycle (install/list/remove,

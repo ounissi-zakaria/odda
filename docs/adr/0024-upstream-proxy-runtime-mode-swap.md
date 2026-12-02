@@ -1,4 +1,6 @@
 # Upstream proxy: runtime mode swap, per-session tool config
+The mechanism moved to the hand-rolled proxy (ADR-0048): one upstream configuration shared by every listener, swapped at runtime with a drain of live connections; the decisions stand.
+
 
 odda's proxy can chain all of its server-side traffic through a second
 forward proxy (mitmproxy's upstream mode): Chrome keeps connecting to

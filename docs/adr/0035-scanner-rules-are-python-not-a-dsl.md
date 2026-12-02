@@ -1,4 +1,6 @@
 # Scanner rules are Python registrations, not a rule DSL
+Superseded by ADR-0049 — rules are JavaScript on goja; the no-DSL decision, the signal bar and the pinned author surface stand.
+
 
 Rules are typed Python objects: builtins are literals (a match spec plus
 gates — scheme, status, content type, browser attribution) grouped in

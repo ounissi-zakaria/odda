@@ -1,4 +1,6 @@
 # The scanner observes flows through the FlowRecordWriter post-append hook, session-live and forward-only
+The hook is the flow store's record observer and the drain a goroutine; the three invariants stand.
+
 
 The passive scanner receives each flow at the moment it is written: a hook
 fired by `FlowRecordWriter` after the `flows.jsonl` line lands (when the
