@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -57,7 +58,7 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "tabs_list", "List open tabs, optionally filtered to one browser.", func(in struct {
 		BrowserID *string `json:"browser_id,omitempty"`
 	}) (any, error) {
-		return b.ListTabs(in.BrowserID), nil
+		return b.ListTabs(in.BrowserID)
 	})
 	add(s, "tabs_open", "Open a new tab in a browser, optionally navigating to a URL.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
@@ -92,7 +93,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		return b.Navigate(in.BrowserID, in.TabID, in.URL, timeout*1000, waitUntil)
+		return b.Navigate(in.BrowserID, in.TabID, in.URL, time.Duration(timeout*float64(time.Second)), waitUntil)
 	})
 	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression, not statements; returned Promises are\nawaited; the return value must be JSON-serializable.\n", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
@@ -126,7 +127,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, timeout*1000)
+		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, time.Duration(timeout*float64(time.Second)))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 		BrowserID   string  `json:"browser_id" jsonschema:"required"`
@@ -190,7 +191,7 @@ func registerTools(s *mcp.Server, st *State) {
 			timeout = *in.Timeout
 		}
 		return targetAction(in.Ref, in.X, in.Y, func(x, y float64) (map[string]any, error) { return b.PageClickCoords(in.BrowserID, in.TabID, x, y) }, func(ref string) (map[string]any, error) {
-			return b.PageClick(in.BrowserID, in.TabID, ref, timeout*1000)
+			return b.PageClick(in.BrowserID, in.TabID, ref, time.Duration(timeout*float64(time.Second)))
 		})
 	})
 	add(s, "page_fill", "Fill the element identified by ref with value.", func(in struct {
@@ -219,7 +220,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		return b.PageFill(in.BrowserID, in.TabID, in.Ref, *value, timeout*1000)
+		return b.PageFill(in.BrowserID, in.TabID, in.Ref, *value, time.Duration(timeout*float64(time.Second)))
 	})
 	add(s, "page_hover", "Hover the element identified by ref, or at viewport coordinates.", func(in struct {
 		BrowserID string   `json:"browser_id" jsonschema:"required"`
@@ -234,7 +235,7 @@ func registerTools(s *mcp.Server, st *State) {
 			timeout = *in.Timeout
 		}
 		return targetAction(in.Ref, in.X, in.Y, func(x, y float64) (map[string]any, error) { return b.PageHoverCoords(in.BrowserID, in.TabID, x, y) }, func(ref string) (map[string]any, error) {
-			return b.PageHover(in.BrowserID, in.TabID, ref, timeout*1000)
+			return b.PageHover(in.BrowserID, in.TabID, ref, time.Duration(timeout*float64(time.Second)))
 		})
 	})
 	add(s, "page_upload", "Upload local files to the file input identified by ref.", func(in struct {
@@ -248,14 +249,18 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		return b.PageUpload(in.BrowserID, in.TabID, in.Ref, in.Files, timeout*1000)
+		return b.PageUpload(in.BrowserID, in.TabID, in.Ref, in.Files, time.Duration(timeout*float64(time.Second)))
 	})
 	add(s, "event_listeners", "List JavaScript event listeners on window and document in the target tab.", func(in tabIn) (any, error) { return b.EventListeners(in.BrowserID, in.TabID) })
 	add(s, "cookies_list", "Return a browser's cookie jar as one JSON array.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
 		URL       *string `json:"url,omitempty"`
 	}) (any, error) {
-		return b.CookiesList(in.BrowserID, in.URL)
+		url := ""
+		if in.URL != nil {
+			url = *in.URL
+		}
+		return b.CookiesList(in.BrowserID, url)
 	})
 	add(s, "cookies_clear", "Delete cookies from a browser's jar.", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
@@ -373,7 +378,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.WrapAccessAdd(in.BrowserID, in.Name, in.Expr)
 	})
-	add(s, "wrap_list", "List installed wraps (name, type, expr) for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID), nil })
+	add(s, "wrap_list", "List installed wraps (name, type, expr) for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID) })
 	add(s, "wrap_remove", "Remove a wrap; it stops recording on future navigations.", func(in struct {
 		BrowserID string `json:"browser_id" jsonschema:"required"`
 		Name      string `json:"name" jsonschema:"required"`
@@ -385,7 +390,7 @@ func registerTools(s *mcp.Server, st *State) {
 		TabID     int     `json:"tab_id" jsonschema:"required"`
 		Name      *string `json:"name,omitempty"`
 	}) (any, error) {
-		return b.WrapDump(in.BrowserID, in.TabID, in.Name), nil
+		return b.WrapDump(in.BrowserID, in.TabID, in.Name)
 	})
 	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
 	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col).", func(in struct {
@@ -398,7 +403,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.LogpointAdd(in.BrowserID, in.TabID, in.URL, in.Line, in.Col, in.Expr)
 	})
-	add(s, "logpoint_list", "List planted logpoints on the target tab.", func(in tabIn) (any, error) { return b.LogpointList(in.BrowserID, in.TabID), nil })
+	add(s, "logpoint_list", "List planted logpoints on the target tab.", func(in tabIn) (any, error) { return b.LogpointList(in.BrowserID, in.TabID) })
 	add(s, "logpoint_remove", "Remove a planted logpoint by its id.", func(in struct {
 		BrowserID string `json:"browser_id" jsonschema:"required"`
 		TabID     int    `json:"tab_id" jsonschema:"required"`
@@ -406,7 +411,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.LogpointRemove(in.BrowserID, in.TabID, in.LPID)
 	})
-	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID), nil })
+	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID) })
 	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
 	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world).", func(in struct {
 		BrowserID string  `json:"browser_id" jsonschema:"required"`
