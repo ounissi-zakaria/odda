@@ -1,4 +1,4 @@
-// See ADR-0018, ADR-0031, ADR-0041.
+// See ADR-0018, ADR-0050, ADR-0041.
 package exchange
 
 import (

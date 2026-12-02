@@ -1,6 +1,6 @@
 package e2e
 
-// See ADR-0031.
+// See ADR-0050.
 
 import (
 	"strings"

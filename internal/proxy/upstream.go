@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"io"
 	"net"
 	"net/url"
@@ -51,18 +52,18 @@ func parseUpstream(rawURL, auth string) (*upstream, error) {
 		return nil, errs.Param("upstream URL must not embed credentials (user:pass@host) — pass them via the auth parameter as 'username:password'")
 	}
 	if !strings.Contains(rawURL, "://") {
-		return nil, errs.Param("upstream URL %s must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)", pyRepr(rawURL))
+		return nil, errs.Param("upstream URL %s must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)", pyjson.Repr(rawURL))
 	}
 	scheme := strings.ToLower(strings.SplitN(rawURL, "://", 2)[0])
 	if scheme != "http" && scheme != "https" {
-		return nil, errs.Param("unsupported upstream proxy scheme %s: only http:// and https:// upstreams are supported (no SOCKS)", pyRepr(scheme))
+		return nil, errs.Param("unsupported upstream proxy scheme %s: only http:// and https:// upstreams are supported (no SOCKS)", pyjson.Repr(scheme))
 	}
 	if auth != "" && !strings.Contains(auth, ":") {
 		return nil, errs.Param("auth must be 'username:password'")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
-		return nil, errs.Param("invalid upstream proxy URL %s: %v", pyRepr(rawURL), err)
+		return nil, errs.Param("invalid upstream proxy URL %s: %v", pyjson.Repr(rawURL), err)
 	}
 	def := 80
 	if scheme == "https" {
@@ -186,32 +187,4 @@ func connectCallFailed(errno syscall.Errno, host string, port int) string {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
-}
-
-func pyRepr(s string) string {
-	quote := byte('\'')
-	if strings.ContainsRune(s, '\'') && !strings.ContainsRune(s, '"') {
-		quote = '"'
-	}
-	var b strings.Builder
-	b.WriteByte(quote)
-	for _, r := range s {
-		switch {
-		case r == '\\' || r == rune(quote):
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString("\\n")
-		case r == '\r':
-			b.WriteString("\\r")
-		case r == '\t':
-			b.WriteString("\\t")
-		case r < 0x20:
-			fmt.Fprintf(&b, "\\x%02x", r)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte(quote)
-	return b.String()
 }

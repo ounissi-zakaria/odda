@@ -4,6 +4,8 @@ type CDPSession struct {
 	emitters
 	c    *Client
 	id   int64
+	ctx  int64
+	page int64
 	disp dispatcher
 }
 
@@ -39,5 +41,6 @@ func (s *CDPSession) On(event string, fn func(params map[string]any)) (off func(
 }
 
 func (s *CDPSession) Detach() error {
+	s.c.forgetSession(s.id)
 	return s.c.call("cdpDetach", sessionRef{s.id}, nil)
 }

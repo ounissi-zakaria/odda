@@ -168,7 +168,7 @@ func injectBody(headers *httpx.Headers, body []byte, cands []candidate) []byte {
 	return []byte(form)
 }
 
-// See odda-fas ADR-0001, ADR-0006.
+// See ADR-0046.
 type Fingerprint struct {
 	Status int
 	Len    int
@@ -256,7 +256,7 @@ func junkFor(name string, pool, used map[string]bool) string {
 	return j
 }
 
-// See odda-fas ADR-0007.
+// See ADR-0046.
 type engine struct {
 	replayer   *request.ReplayClient
 	target     request.Target

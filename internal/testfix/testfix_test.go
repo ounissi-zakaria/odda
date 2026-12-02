@@ -50,7 +50,7 @@ func TestFixturesDir(t *testing.T) {
 	if filepath.Base(dir) != "fixtures" || filepath.Base(filepath.Dir(dir)) != "e2e" {
 		t.Errorf("FixturesDir() = %q, want tests/e2e/fixtures", dir)
 	}
-	for _, name := range []string{"index.html", "dyn_asgi.py", "rules"} {
+	for _, name := range []string{"index.html", "rules"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Errorf("fixtures missing %s: %v", name, err)
 		}

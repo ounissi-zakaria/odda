@@ -5,11 +5,8 @@ import (
 	"sync/atomic"
 )
 
-// See ADR-0031, ADR-0041.
+// See ADR-0050, ADR-0041.
 
-// Captured carries a Flow's stored bytes in memory with its Flow event, so
-// observers skip re-reading them from disk. A nil field means nothing was
-// retained and the file is the only copy.
 type Captured struct {
 	Request []byte
 	Head    []byte
@@ -21,9 +18,6 @@ const (
 	maxRetainedFlows   = 4096
 )
 
-// requestBuffer remembers stored request bytes per flow until that flow's
-// index record is appended; oldest entries are dropped past maxRetainedFlows
-// so a request that never gets a record cannot accumulate.
 type requestBuffer struct {
 	mu    sync.Mutex
 	m     map[string][]byte
@@ -56,8 +50,6 @@ func (b *requestBuffer) take(flowID string) []byte {
 	return req
 }
 
-// Retainer bounds the body bytes one consumer holds from Captured values.
-// Keep returns a copy without the body once the budget is spent.
 type Retainer struct {
 	held atomic.Int64
 	Max  int64

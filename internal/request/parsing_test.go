@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"errors"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"io"
 	"net"
 	"strings"
@@ -110,8 +111,6 @@ func TestFixContentLengthBytes(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	// ^ only matches after a newline, so a non-CRLF terminator never
-	// matches the existing header and a second one is appended (Python too).
 	if got := fixContentLengthBytes([]byte("POST / HTTP/2\x00Content-Length: 9\x00\x00abc"), []byte{0}); string(got) != "POST / HTTP/2\x00Content-Length: 9\x00Content-Length: 3\x00\x00abc" {
 		t.Errorf("custom terminator: %q", got)
 	}
@@ -148,8 +147,8 @@ func TestPyRepr(t *testing.T) {
 		"http/1.1": "'http/1.1'",
 	}
 	for in, want := range cases {
-		if got := pyRepr(in); got != want {
-			t.Errorf("pyRepr(%q) = %s, want %s", in, got, want)
+		if got := pyjson.Repr(in); got != want {
+			t.Errorf("pyjson.Repr(%q) = %s, want %s", in, got, want)
 		}
 	}
 	if pyReprOrNone("") != "None" {
@@ -169,8 +168,8 @@ func TestPyBytesRepr(t *testing.T) {
 		"h:1234":     "b'h:1234'",
 	}
 	for in, want := range cases {
-		if got := pyBytesRepr([]byte(in)); got != want {
-			t.Errorf("pyBytesRepr(%q) = %s, want %s", in, got, want)
+		if got := pyjson.ReprBytes([]byte(in)); got != want {
+			t.Errorf("pyjson.ReprBytes(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
@@ -423,19 +422,19 @@ func TestReadToEndStopsAtEOFOreDeadline(t *testing.T) {
 }
 
 func TestPyErrFormatsOSFailures(t *testing.T) {
-	if got := pyErr(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}); got != "[Errno 111] Connection refused" {
+	if got := errnoRepr(&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}); got != "[Errno 111] Connection refused" {
 		t.Errorf("refused: %q", got)
 	}
-	if got := pyErr(&net.DNSError{Err: "no such host", IsNotFound: true}); got != "[Errno -2] Name or service not known" {
+	if got := errnoRepr(&net.DNSError{Err: "no such host", IsNotFound: true}); got != "[Errno -2] Name or service not known" {
 		t.Errorf("dns: %q", got)
 	}
-	if got := pyErr(&net.DNSError{Err: "temporary", IsTemporary: true}); got != "[Errno -3] Temporary failure in name resolution" {
+	if got := errnoRepr(&net.DNSError{Err: "temporary", IsTemporary: true}); got != "[Errno -3] Temporary failure in name resolution" {
 		t.Errorf("dns temporary: %q", got)
 	}
-	if got := pyErr(errors.New("plain")); got != "plain" {
+	if got := errnoRepr(errors.New("plain")); got != "plain" {
 		t.Errorf("plain: %q", got)
 	}
-	if pyErr(nil) != "" || pyErr(errBareTimeout) != "TimeoutError" {
+	if errnoRepr(nil) != "" || errnoRepr(errBareTimeout) != "TimeoutError" {
 		t.Error("nil / sentinel")
 	}
 }

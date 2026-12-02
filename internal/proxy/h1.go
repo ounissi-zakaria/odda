@@ -35,7 +35,7 @@ type h1Origin struct {
 	port  int
 	tls   bool
 	mu    sync.Mutex
-	conn  atomic.Value // connRef
+	conn  atomic.Value
 	br    *bufio.Reader
 	addr_ string
 }

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -376,6 +377,53 @@ func TestDrainKeepsOrderDuringSlowScans(t *testing.T) {
 	}
 }
 
+func TestLaneHoldsLaterArrivalsBehindEarlierInFlightOnes(t *testing.T) {
+	s := New(t.TempDir())
+	rule := &Rule{ID: "test.lane-order", Severity: Info, Title: "Lane order", Serial: new(int), Scan: func(*FlowView, [][]Span) ([]Finding, error) {
+		return nil, nil
+	}}
+	if err := s.Register(rule); err != nil {
+		t.Fatal(err)
+	}
+	l := s.epoch.Load().lanes[0].lane
+	for range 3 {
+		s.Observe(flowstore.Record{ID: "in-flight"})
+	}
+	entered := make(chan struct{})
+	go func() {
+		s.laneEnter(l, 3)
+		close(entered)
+	}()
+	blocked := func(what string, wait time.Duration) {
+		select {
+		case <-entered:
+			t.Fatal(what)
+		case <-time.After(wait):
+		}
+	}
+	blocked("arrival 3 entered the lane while arrivals 1 and 2 were still in flight", 100*time.Millisecond)
+	s.laneRelease(l, 1)
+	blocked("arrival 3 entered after only arrival 1 released", 50*time.Millisecond)
+	s.laneRelease(l, 2)
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("arrival 3 never entered after arrivals 1 and 2 released")
+	}
+	s.laneRelease(l, 3)
+	s.Observe(flowstore.Record{ID: "next"})
+	done := make(chan struct{})
+	go func() {
+		s.laneEnter(l, 4)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("arrival 4 blocked behind arrivals that already released the lane")
+	}
+}
+
 func TestScanFailuresAndBlockedFindingsAreContained(t *testing.T) {
 	dataDir := t.TempDir()
 	boom := &Rule{ID: "test.boom", Severity: Low, Title: "Boom", Body: []string{`marker`}, Scan: func(view *FlowView, _ [][]Span) ([]Finding, error) {
@@ -583,9 +631,9 @@ func TestMemoizedBodyResultsStayPreGate(t *testing.T) {
 func TestDatasetScanMemoizedOnFacetWithPerFlowGating(t *testing.T) {
 	dataDir := t.TempDir()
 	body := []byte("/*! jquery v1.6.1 */\n" + t14 + "-7\n")
-	scans := 0
+	var scans atomic.Int32
 	rule := &Rule{ID: "t14.dataset", Severity: High, Title: "Dataset", Scan: func(view *FlowView, _ [][]Span) ([]Finding, error) {
-		scans++
+		scans.Add(1)
 		ct, _ := view.ContentType()
 		if !strings.HasPrefix(ct, "text/javascript") {
 			return nil, nil
@@ -634,8 +682,8 @@ func TestDatasetScanMemoizedOnFacetWithPerFlowGating(t *testing.T) {
 	if !equalJSON(first, third) {
 		t.Fatalf("%v != %v", first, third)
 	}
-	if scans != 2 {
-		t.Fatalf("scans = %d: flows 1 and 3 share body and facet, so the third must replay from the memo", scans)
+	if n := scans.Load(); n != 2 {
+		t.Fatalf("scans = %d: flows 1 and 3 share body and facet, so the third must replay from the memo", n)
 	}
 }
 

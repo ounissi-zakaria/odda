@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"io"
 	"math/big"
 	"os"
@@ -85,7 +86,7 @@ func InitChromeProfile(cfgHome string) (map[string]any, error) {
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("Command %s returned non-zero exit status %d.", pyReprList(args), exitErr.ExitCode())
+			return nil, fmt.Errorf("Command %s returned non-zero exit status %d.", reprList(args), exitErr.ExitCode())
 		}
 		return nil, err
 	}
@@ -93,10 +94,10 @@ func InitChromeProfile(cfgHome string) (map[string]any, error) {
 	return map[string]any{"chrome": chrome, "profile_dir": profileDir, "status": "closed"}, nil
 }
 
-func pyReprList(items []string) string {
+func reprList(items []string) string {
 	parts := make([]string, len(items))
 	for i, it := range items {
-		parts[i] = dynamic.Repr(it)
+		parts[i] = pyjson.Repr(it)
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }

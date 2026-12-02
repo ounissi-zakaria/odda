@@ -16,9 +16,9 @@ core, so odda carries cgo for exactly this one package — the one exception to
 a pure-Go dependency set, justified by there being no pure-Go incremental
 parser for JavaScript and HTML of this quality; the price is a C toolchain at
 build time, which the prebuilt release binaries spare users. jsluice is not
-vendored: its URL and secret extraction, which odda-fas used to harvest
-links, is ported to tree-sitter queries in `internal/ast`, with a parity test
-against the extraction odda-fas produced on the same corpus.
+vendored: the URL extraction odda-fas used to harvest links is ported to
+tree-sitter queries in `internal/ast`, gated as a superset of jsluice on every
+corpus file; its secret extraction is not ported (see Consequences).
 
 ## Consequences
 

@@ -1,6 +1,6 @@
 package scanner
 
-// See ADR-0037.
+// See ADR-0052.
 type acDFA struct {
 	next  []int32
 	out   [][]int32

@@ -2,6 +2,7 @@ package request
 
 import (
 	"bytes"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,7 +30,7 @@ func parseRequest(data, lt []byte) (*ParsedRequest, error) {
 	requestLine := asciiReplace(lines[0])
 	parts := strings.SplitN(requestLine, " ", 3)
 	if len(parts) < 3 {
-		return nil, errs.Param("Invalid request line: %s", pyRepr(requestLine))
+		return nil, errs.Param("Invalid request line: %s", pyjson.Repr(requestLine))
 	}
 	pr := &ParsedRequest{Method: parts[0], Path: parts[1], Version: parts[2], Body: body}
 	seenHost := false

@@ -1,4 +1,4 @@
-// See GLOSSARY.md, odda-fas ADR-0002.
+// See ADR-0046.
 package fas
 
 import (

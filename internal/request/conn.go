@@ -20,7 +20,7 @@ func dialError(err error) error {
 	case isTimeout(err):
 		return errBareTimeout
 	default:
-		return errors.New(pyErr(err))
+		return errors.New(errnoRepr(err))
 	}
 }
 
@@ -42,7 +42,6 @@ func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn str
 	return tc, nil
 }
 
-// dialCtx returns the connect budget left before deadline.
 func dialCtx(deadline time.Time) (context.Context, context.CancelFunc, error) {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {

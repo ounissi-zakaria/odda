@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,7 @@ func Clone(w *flowstore.Writer, flowID, name string, force bool) (map[string]any
 func New(w *flowstore.Writer, name, host, protocol string, port *int, lineTerminator []byte, force bool) (map[string]any, error) {
 	scheme := strings.ToLower(protocol)
 	if scheme != "http" && scheme != "https" {
-		return nil, errs.Param("protocol must be 'http' or 'https', got %s", pyRepr(protocol))
+		return nil, errs.Param("protocol must be 'http' or 'https', got %s", pyjson.Repr(protocol))
 	}
 	p := 443
 	if scheme == "http" {
@@ -144,7 +145,6 @@ type prewritten struct {
 	rmeta  flowstore.RequestMeta
 }
 
-// prewrite records every request before any socket opens.
 func prewrite(w *flowstore.Writer, reqs ...*loadedRequest) ([]prewritten, error) {
 	out := make([]prewritten, 0, len(reqs))
 	for _, r := range reqs {
@@ -244,7 +244,7 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 	start := time.Now()
 	raw, sendErr := sendLoaded(req, start.Add(seconds(opts.Timeout)), opts.Insecure)
 	if sendErr != nil {
-		return writeError(w, pw[0].flowID, req.rmeta, pyErr(sendErr))
+		return writeError(w, pw[0].flowID, req.rmeta, errnoRepr(sendErr))
 	}
 	return writeResponse(w, pw[0].flowID, req.rmeta, raw, start)
 }
@@ -252,10 +252,10 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 // See ADR-0019.
 func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelining bool) ([]any, error) {
 	if opts.FixContentLength {
-		return nil, errs.Param("%s", "--fix-content-length mutates request bytes and would overwrite the intentionally-wrong Content-Length that smuggling payloads depend on; send each request separately with --fix-content-length or omit the flag for multi-name send")
+		return nil, errs.Param("%s", "fix_content_length mutates request bytes and would overwrite the intentionally-wrong Content-Length that smuggling payloads depend on; send each request separately with fix_content_length or omit it for multi-name send")
 	}
 	if len(names) < 2 {
-		return nil, errs.Param("send_pipeline requires at least two names")
+		return nil, errs.Param("multi-name send requires at least two names")
 	}
 	var loaded []*loadedRequest
 	isH2All, isH1All := true, true
@@ -275,7 +275,7 @@ func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelin
 		loaded = append(loaded, req)
 	}
 	if !isH2All && !isH1All {
-		return nil, errs.Param("%s", "multi-name send cannot mix HTTP/1.1 and HTTP/2 request lines; use all HTTP/2 for concurrent stream-multiplex (ADR-0020) or all HTTP/1.1 for the sequential pipeline")
+		return nil, errs.Param("%s", "multi-name send cannot mix HTTP/1.1 and HTTP/2 request lines; use all HTTP/2 for concurrent stream-multiplex or all HTTP/1.1 for the sequential pipeline")
 	}
 	if isH2All && pipelining {
 		return nil, errs.Param("%s", "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name is already concurrent stream-multiplex — drop pipelining for H2")
@@ -296,7 +296,7 @@ func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelin
 		if cerr != nil {
 			var cce *concurrentConnError
 			if !errors.As(cerr, &cce) {
-				return writeStepError(w, pw, 0, nil, pyErr(cerr), start)
+				return writeStepError(w, pw, 0, nil, errnoRepr(cerr), start)
 			}
 		}
 		return writeConcurrentResults(w, pw, raws, start)
@@ -311,7 +311,7 @@ func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelin
 		if errors.As(perr, &pe) {
 			return writeStepError(w, pw, pe.failedStep, pe.partial, pe.Error(), start)
 		}
-		return writeStepError(w, pw, 0, nil, pyErr(perr), start)
+		return writeStepError(w, pw, 0, nil, errnoRepr(perr), start)
 	}
 	out := make([]any, len(raws))
 	for i, raw := range raws {
@@ -324,8 +324,6 @@ func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelin
 	return out, nil
 }
 
-// writeStepError records the responses received before the failed step,
-// the failed step's own error, and an abort message for every later step.
 func writeStepError(w *flowstore.Writer, pw []prewritten, failedStep int, partial []*RawResponse, msg string, start time.Time) ([]any, error) {
 	out := make([]any, 0, len(pw))
 	for i, raw := range partial {
@@ -400,7 +398,7 @@ func SendRepeat(w *flowstore.Writer, name string, repeat int, opts SendOptions) 
 		if cerr != nil {
 			var cce *concurrentConnError
 			if !errors.As(cerr, &cce) {
-				return allErrors(w, pw, pyErr(cerr))
+				return allErrors(w, pw, errnoRepr(cerr))
 			}
 		}
 	} else {

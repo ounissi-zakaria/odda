@@ -3,7 +3,6 @@ package request
 // See ADR-0019, ADR-0020, ADR-0021.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -11,9 +10,9 @@ import (
 	"os"
 	"strings"
 	"syscall"
-	"unicode"
 
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
 const (
@@ -87,7 +86,7 @@ type pipelineError struct {
 	cause      error
 }
 
-func (e *pipelineError) Error() string { return pyErr(e.cause) }
+func (e *pipelineError) Error() string { return errnoRepr(e.cause) }
 
 type concurrentConnError struct {
 	results []concurrentResult
@@ -126,7 +125,7 @@ func asciiReplace(b []byte) string {
 	return string(out)
 }
 
-func pyErr(err error) string {
+func errnoRepr(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -168,70 +167,9 @@ func readOutcomeOf(err error) readOutcome {
 	}
 }
 
-func pyRepr(s string) string {
-	quote := byte('\'')
-	if strings.ContainsRune(s, '\'') && !strings.ContainsRune(s, '"') {
-		quote = '"'
-	}
-	var b strings.Builder
-	b.WriteByte(quote)
-	for _, r := range s {
-		switch {
-		case r == rune(quote) || r == '\\':
-			b.WriteByte('\\')
-			b.WriteRune(r)
-		case r == '\n':
-			b.WriteString(`\n`)
-		case r == '\r':
-			b.WriteString(`\r`)
-		case r == '\t':
-			b.WriteString(`\t`)
-		case !unicode.IsPrint(r):
-			if r < 0x100 {
-				fmt.Fprintf(&b, `\x%02x`, r)
-			} else {
-				fmt.Fprintf(&b, `\u%04x`, r)
-			}
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte(quote)
-	return b.String()
-}
-
-func pyBytesRepr(b []byte) string {
-	quote := byte('\'')
-	if bytes.IndexByte(b, '\'') >= 0 && bytes.IndexByte(b, '"') < 0 {
-		quote = '"'
-	}
-	var sb strings.Builder
-	sb.WriteByte('b')
-	sb.WriteByte(quote)
-	for _, c := range b {
-		switch {
-		case c == quote || c == '\\':
-			sb.WriteByte('\\')
-			sb.WriteByte(c)
-		case c == '\n':
-			sb.WriteString(`\n`)
-		case c == '\r':
-			sb.WriteString(`\r`)
-		case c == '\t':
-			sb.WriteString(`\t`)
-		case c < 0x20 || c >= 0x7f:
-			fmt.Fprintf(&sb, `\x%02x`, c)
-		default:
-			sb.WriteByte(c)
-		}
-	}
-	sb.WriteByte(quote)
-	return sb.String()
-}
-
 func pyReprOrNone(s string) string {
 	if s == "" {
 		return "None"
 	}
-	return pyRepr(s)
+	return pyjson.Repr(s)
 }

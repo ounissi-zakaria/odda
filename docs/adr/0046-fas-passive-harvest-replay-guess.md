@@ -12,13 +12,13 @@ goroutines, so a slow harvest never delays a request; `fas_guess` drains the
 pending queue synchronously before it starts, so a guess sees everything the
 agent has already captured. Guesses replay the captured flow as raw bytes
 through the request package's replay client, so the probe travels the same
-wire path as `request_send` and its responses land in the flow store as
-ordinary flows. The candidate pool follows Param Miner: the request's own
+wire path as `request_send`; its responses are recorded in the FAS store,
+never as flows. The candidate pool follows Param Miner: the request's own
 parameter names are blacklisted per surface (query and body keys for url and
 body, cookie names for cookies, request header names for headers) so observed
 parameters are never reported as hidden, flag-valued keys are probed with the
 inverted observed value (`true`→`false`, `1`→`0`) against a junk control of
-the same shape, candidates are ordered by observed frequency across hosts and
+the same shape, candidates are pooled per host in source-precedence order and
 truncated to 32 characters, and wordlist entries are used verbatim. The
 harvest stores flat candidates under `<data dir>/fas/` (`words.jsonl`,
 `candidates.jsonl`, `links.jsonl`, `runs.jsonl`, `progress.json`) and keeps

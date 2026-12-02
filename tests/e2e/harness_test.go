@@ -67,8 +67,6 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 	return StartOn(t, dataDir, e2efix.TempConfigHome(t))
 }
 
-// StartOn boots a session over an existing data dir, the way a restart
-// does; Shutdown (also registered as cleanup) tears it down once.
 func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 	t.Helper()
 	cfg, err := config.Load(nil, filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
@@ -112,10 +110,10 @@ func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 
 func (h *Harness) Shutdown() { h.shutdown() }
 
-func StartSubprocess(t *testing.T) *Harness {
+func StartSubprocess(t *testing.T, dataDir string, args ...string) *Harness {
 	t.Helper()
-	h := &Harness{T: t, Ctx: context.Background(), DataDir: t.TempDir(), CfgHome: e2efix.TempConfigHome(t)}
-	cmd := exec.Command(binPath, "mcp")
+	h := &Harness{T: t, Ctx: context.Background(), DataDir: dataDir, CfgHome: e2efix.TempConfigHome(t)}
+	cmd := exec.Command(binPath, append([]string{"mcp"}, args...)...)
 	cmd.Dir = h.DataDir
 	cmd.Env = append(os.Environ(), "ODDA_CONFIG_HOME="+h.CfgHome)
 	client := mcp.NewClient(&mcp.Implementation{Name: "odda-e2e", Version: "0"}, nil)

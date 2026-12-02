@@ -5,56 +5,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
-
-func Repr(s string) string {
-	quote := "'"
-	if strings.Contains(s, "'") && !strings.Contains(s, "\"") {
-		quote = "\""
-	}
-	var b strings.Builder
-	b.WriteString(quote)
-	for i, r := range s {
-		if r == utf8.RuneError && len(s)-i >= 3 && s[i] == 0xef && s[i+1] == 0xbf && s[i+2] == 0xbd {
-			b.WriteRune(utf8.RuneError)
-			continue
-		}
-		switch {
-		case r == utf8.RuneError:
-			fmt.Fprintf(&b, "\\x%02x", s[i])
-		case r == '\\':
-			b.WriteString("\\\\")
-		case string(r) == quote:
-			b.WriteString("\\" + quote)
-		case r == '\n':
-			b.WriteString("\\n")
-		case r == '\r':
-			b.WriteString("\\r")
-		case r == '\t':
-			b.WriteString("\\t")
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&b, "\\x%02x", r)
-		case !unicode.IsPrint(r):
-			switch {
-			case r < 0x100:
-				fmt.Fprintf(&b, "\\x%02x", r)
-			case r < 0x10000:
-				fmt.Fprintf(&b, "\\u%04x", r)
-			default:
-				fmt.Fprintf(&b, "\\U%08x", r)
-			}
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteString(quote)
-	return b.String()
-}
 
 func dumpsString(s string) string {
 	var b strings.Builder

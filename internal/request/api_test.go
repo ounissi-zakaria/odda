@@ -186,7 +186,7 @@ func TestCloneCollisionThenForceOverwrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := Clone(w, id, "clone-force", false)
-	wantErr(t, err, "Request 'clone-force' already exists. Use --force to overwrite.")
+	wantErr(t, err, "Request 'clone-force' already exists. Use force to overwrite.")
 	id2, _ := w.AllocFlowID()
 	w.WriteRequest(id2, []byte("GET /second HTTP/1.1\r\nHost: b\r\n\r\n"))
 	w.WriteMeta(id2, flowstore.RequestMeta{Scheme: "http", Host: "b", Port: 81})
@@ -371,8 +371,6 @@ func TestSendH2TranslatesHeaders(t *testing.T) {
 	if r.proto != "HTTP/2.0" || r.method != "POST" || r.path != "/a?body=h2-headers&status=200" {
 		t.Errorf("request line %s %s %s", r.method, r.path, r.proto)
 	}
-	// Host already carries the port and meta.port is not 80/443, so the
-	// port is appended again (Python appends unconditionally).
 	if want := "127.0.0.1:" + strconv.Itoa(srv.port) + ":" + strconv.Itoa(srv.port); r.header.Get("Host") != "" || r.authority != want {
 		t.Errorf("authority %q, want %q; host header %q", r.authority, want, r.header.Get("Host"))
 	}
@@ -731,7 +729,7 @@ func TestPipelineRejections(t *testing.T) {
 	_, err = SendPipeline(w, []string{"bare-body", "pipe-a"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	wantErr(t, err, "Content-Length")
 	_, err = SendPipeline(w, []string{"pipe-a"}, SendOptions{Insecure: true}, false)
-	wantErr(t, err, "send_pipeline requires at least two names")
+	wantErr(t, err, "multi-name send requires at least two names")
 	_, err = SendPipeline(w, []string{"pipe-a", "missing"}, SendOptions{Insecure: true}, false)
 	wantErr(t, err, "Request 'missing' not found")
 	if len(records(t, w)) != 0 {
@@ -988,9 +986,6 @@ func TestH2MultinameRejections(t *testing.T) {
 	wantErr(t, err, "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name is already concurrent stream-multiplex — drop pipelining for H2")
 }
 
-// scriptedH2 answers streams per script: "ok" responds 200, "rst" resets
-// with CANCEL, "hang" never answers; goaway makes the server send GOAWAY
-// (error code 11) right after the first HEADERS batch.
 func scriptedH2Server(t *testing.T, script map[uint32]string, goaway bool) *recordingServer {
 	t.Helper()
 	ln := listen(t)

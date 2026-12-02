@@ -44,7 +44,7 @@ Tool descriptions exist only where an agent consumes them verbatim: the
 `&mcp.Tool{Description: ...}` literals in `internal/mcp`. CLI help lives in
 flag usage strings, never doc comments. Scope: all first-party Go under
 `cmd/`, `internal/`, and `tests/` (vendored trees exempt: `internal/display/novnc/`,
-`internal/driverjs/node_modules/`). Reviewers: flag any comment that is
+`internal/driverjs/driverjs/node_modules/`). Reviewers: flag any comment that is
 neither a citation nor a directive — the fix is code that says it, or an ADR
 it points to.
 
@@ -71,9 +71,8 @@ everything else is a crash.
 
 ## Release consistency
 
-The version lives in one place, `internal/version`, and is overridden at
-build time with `-ldflags "-X github.com/ounissi-zakaria/odda/internal/version.Version=<v>"`;
-the publish workflow refuses a tag that disagrees with it.
+The version lives in one place, `internal/version`, baked into the binary at
+build time; the publish workflow refuses a tag that disagrees with it.
 
 Version bumps happen only on explicit request: the user merges dev branches
 first and increments the version afterwards, so never touch the version on a
@@ -81,7 +80,7 @@ dev branch unless asked.
 
 ## Dependencies
 
-`patchright` stays pinned to an exact version in `internal/driverjs/package.json`,
+`patchright` stays pinned to an exact version in `internal/driverjs/driverjs/package.json`,
 never ranged, and its `node_modules` is committed so the embedded driver
 builds from a fresh clone. A bump requires the `chromeargs` drift audit —
 the audit protocol itself lives in AGENTS.md (procedure, not rule). Every

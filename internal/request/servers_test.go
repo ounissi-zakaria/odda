@@ -35,8 +35,6 @@ type recordedRequest struct {
 	authority string
 }
 
-// recordingHandler serves the dyn contract (body, status, header, gzip)
-// and keeps what arrived so tests can assert on the server's view.
 type recordingHandler struct {
 	mu   sync.Mutex
 	seen []recordedRequest
@@ -131,9 +129,6 @@ func plainRecordingServer(t *testing.T) *recordingServer {
 	return &recordingServer{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port, handler: h}
 }
 
-// tlsRecordingServer terminates TLS with one ALPN protocol (none when
-// alpn is empty) and a self-signed certificate made at test time; "h2"
-// is served through http2.Server.ServeConn, anything else as HTTP/1.1.
 func tlsRecordingServer(t *testing.T, alpn string) *recordingServer {
 	t.Helper()
 	ln := listen(t)
@@ -166,8 +161,6 @@ func tlsRecordingServer(t *testing.T, alpn string) *recordingServer {
 	return &recordingServer{host: "127.0.0.1", port: ln.Addr().(*net.TCPAddr).Port, handler: h}
 }
 
-// singleConnListener lets an http.Server serve one already-accepted
-// connection; it closes for good when that connection closes.
 type singleConnListener struct {
 	conn  net.Conn
 	first atomic.Bool

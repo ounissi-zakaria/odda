@@ -353,7 +353,10 @@ func (c *Client) dispatchEvent(m rpcMessage) {
 		}
 		if p := c.page(e.Page); p != nil {
 			p.closed.Store(true)
-			p.disp.run(func() { p.fire("close", map[string]any{}) })
+			p.disp.run(func() {
+				p.fire("close", map[string]any{})
+				c.forgetPage(e.Page)
+			})
 		}
 	case "pageDialog":
 		var e struct {
@@ -394,6 +397,7 @@ func (c *Client) dispatchEvent(m rpcMessage) {
 		c.regMu.Unlock()
 		if ctx != nil {
 			ctx.closed.Store(true)
+			c.forgetContext(e.Context)
 		}
 	case "cdpEvent":
 		var e struct {
@@ -431,15 +435,51 @@ func (c *Client) pageFor(id int64, ctx *Context, closed bool) *Page {
 	return p
 }
 
-func (c *Client) sessionFor(id int64) *CDPSession {
+func (c *Client) sessionFor(id, ctx, page int64) *CDPSession {
 	c.regMu.Lock()
 	defer c.regMu.Unlock()
 	if s, ok := c.sessions[id]; ok {
 		return s
 	}
-	s := &CDPSession{c: c, id: id}
+	s := &CDPSession{c: c, id: id, ctx: ctx, page: page}
 	c.sessions[id] = s
 	return s
+}
+
+func (c *Client) forgetPage(page int64) {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+	delete(c.pages, page)
+	if page == 0 {
+		return
+	}
+	for id, s := range c.sessions {
+		if s.page == page {
+			delete(c.sessions, id)
+		}
+	}
+}
+
+func (c *Client) forgetContext(id int64) {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+	delete(c.contexts, id)
+	for page, p := range c.pages {
+		if p.ctx != nil && p.ctx.id == id {
+			delete(c.pages, page)
+		}
+	}
+	for sid, s := range c.sessions {
+		if s.ctx == id {
+			delete(c.sessions, sid)
+		}
+	}
+}
+
+func (c *Client) forgetSession(id int64) {
+	c.regMu.Lock()
+	defer c.regMu.Unlock()
+	delete(c.sessions, id)
 }
 
 type launchRequest struct {

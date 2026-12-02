@@ -20,7 +20,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
-// See ADR-0034, ADR-0037, ADR-0045.
+// See ADR-0034, ADR-0052, ADR-0045.
 const (
 	evidenceDetailMax = 200
 	memoBudgetBytes   = 8 << 20
@@ -66,8 +66,7 @@ type Scanner struct {
 }
 
 type lane struct {
-	next int
-	done map[int]bool
+	queue []int
 }
 
 type laneEntry struct {
@@ -116,6 +115,11 @@ func (s *Scanner) ObserveCaptured(rec flowstore.Record, cap *flowstore.Captured)
 	s.seq++
 	a.seq = s.seq
 	s.queue = append(s.queue, a)
+	s.laneMu.Lock()
+	for _, entry := range a.epoch.lanes {
+		entry.lane.queue = append(entry.lane.queue, a.seq)
+	}
+	s.laneMu.Unlock()
 	s.queueMu.Unlock()
 	select {
 	case s.notify <- struct{}{}:
@@ -294,7 +298,7 @@ func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
 		}
 		entry, ok := byKey[r.Serial]
 		if !ok {
-			entry = &laneEntry{lane: &lane{done: map[int]bool{}}}
+			entry = &laneEntry{lane: &lane{}}
 			byKey[r.Serial] = entry
 			e.lanes = append(e.lanes, entry)
 		}
@@ -306,10 +310,7 @@ func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
 func (s *Scanner) laneEnter(l *lane, seq int) bool {
 	s.laneMu.Lock()
 	defer s.laneMu.Unlock()
-	if l.next == 0 || seq < l.next {
-		l.next = seq
-	}
-	for l.next != seq {
+	for len(l.queue) == 0 || l.queue[0] != seq {
 		if s.lanesClosed {
 			return false
 		}
@@ -321,10 +322,8 @@ func (s *Scanner) laneEnter(l *lane, seq int) bool {
 func (s *Scanner) laneRelease(l *lane, seq int) {
 	s.laneMu.Lock()
 	defer s.laneMu.Unlock()
-	l.done[seq] = true
-	for l.done[l.next] {
-		delete(l.done, l.next)
-		l.next++
+	if len(l.queue) > 0 && l.queue[0] == seq {
+		l.queue = l.queue[1:]
 	}
 	s.laneCond.Broadcast()
 }

@@ -1,10 +1,11 @@
 package dynamic
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -344,54 +345,36 @@ func TestRepr(t *testing.T) {
 		"\U0001F600":  "'\U0001F600'",
 	}
 	for in, want := range cases {
-		if got := Repr(in); got != want {
-			t.Errorf("Repr(%q) = %s, want %s", in, got, want)
+		if got := pyjson.Repr(in); got != want {
+			t.Errorf("pyjson.Repr(%q) = %s, want %s", in, got, want)
 		}
 	}
 }
 
-func TestLiveParityWithPython(t *testing.T) {
-	root, _ := filepath.Abs(filepath.Join("..", ".."))
-	python := filepath.Join(root, ".venv", "bin", "python")
-	if _, err := os.Stat(python); err != nil {
-		t.Skip("python venv not available")
+func TestWrappersMatchPythonGolden(t *testing.T) {
+	var want struct {
+		CallSHA256   []string `json:"call_sha256"`
+		AccessSHA256 []string `json:"access_sha256"`
+		Cond         []string
+		Repr         []string
 	}
-	if _, err := os.Stat(filepath.Join(root, "src", "odda", "wrap.py")); err != nil {
-		t.Skip("python spec removed (post-cutover)")
-	}
-	script := `
-import json
-from odda import wrap, logpoint, userscript
-names = ["jp", "ünï\"x\\", "a'b", ""]
-exprs = ["JSON.parse", "wîndow['a'].b\n\t", "x$HELPERS$", ""]
-print(json.dumps({
-  "call": [wrap.generate_call_wrapper(n, e) for n in names for e in exprs],
-  "access": [wrap.generate_access_wrapper(n, e) for n in names for e in exprs],
-  "cond": [logpoint.build_condition("lp-1", u, 2, 0, e) for u in ["http://h/x.js", "http://h/ünï.js"] for e in exprs],
-  "repr": [repr(s) for s in ["accept", "it's", "a'b\"c", "ünï", "\x00\x7f", "tab\there\n", "", "back\\slash", "\u2028", "\U0001F600", "日本語", "\x85", "\u200b"]],
-}))
-`
-	cmd := exec.Command(python, "-c", script)
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "PYTHONPATH=src")
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("python: %v", err)
-	}
-	var want struct{ Call, Access, Cond, Repr []string }
-	if err := json.Unmarshal(out, &want); err != nil {
+	if err := json.Unmarshal(golden(t, "wrap_golden.json"), &want); err != nil {
 		t.Fatal(err)
+	}
+	digest := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
 	}
 	names := []string{"jp", "ünï\"x\\", "a'b", ""}
 	exprs := []string{"JSON.parse", "wîndow['a'].b\n\t", "x$HELPERS$", ""}
 	i := 0
 	for _, n := range names {
 		for _, e := range exprs {
-			if got := GenerateCallWrapper(n, e); got != want.Call[i] {
-				t.Fatalf("call wrapper parity failed for %q / %q", n, e)
+			if got := digest(GenerateCallWrapper(n, e)); got != want.CallSHA256[i] {
+				t.Fatalf("call wrapper differs from the Python spec for %q / %q", n, e)
 			}
-			if got := GenerateAccessWrapper(n, e); got != want.Access[i] {
-				t.Fatalf("access wrapper parity failed for %q / %q", n, e)
+			if got := digest(GenerateAccessWrapper(n, e)); got != want.AccessSHA256[i] {
+				t.Fatalf("access wrapper differs from the Python spec for %q / %q", n, e)
 			}
 			i++
 		}
@@ -400,15 +383,15 @@ print(json.dumps({
 	for _, u := range []string{"http://h/x.js", "http://h/ünï.js"} {
 		for _, e := range exprs {
 			if got := BuildCondition("lp-1", u, 2, 0, e); got != want.Cond[i] {
-				t.Fatalf("condition parity failed for %q / %q", u, e)
+				t.Fatalf("condition differs from the Python spec for %q / %q", u, e)
 			}
 			i++
 		}
 	}
-	reprInputs := []string{"accept", "it's", "a'b\"c", "ünï", "\x00\x7f", "tab\there\n", "", "back\\slash", "\u2028", "\U0001F600", "日本語", "\u0085", "\u200b"}
+	reprInputs := []string{"accept", "it's", "a'b\"c", "ünï", "\x00\x7f", "tab\there\n", "", "back\\slash", "\u2028", "\U0001F600", "日本語", "\x85", "\u200b"}
 	for k, in := range reprInputs {
-		if got := Repr(in); got != want.Repr[k] {
-			t.Errorf("Repr(%q) = %s, python %s", in, got, want.Repr[k])
+		if got := pyjson.Repr(in); got != want.Repr[k] {
+			t.Errorf("pyjson.Repr(%q) = %s, python %s", in, got, want.Repr[k])
 		}
 	}
 }

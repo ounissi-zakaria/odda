@@ -1,25 +1,22 @@
 package pyjson
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
-// Pair is one key/value entry of an Obj.
 type Pair struct {
 	Key   string
 	Value any
 }
 
-// Obj is a JSON object that marshals its pairs in order, the way a Python
-// dict serializes.
 type Obj []Pair
 
-// Marshal renders v the way Python's json.dumps(v, ensure_ascii=False)
-// does: ", " and ": " separators, raw non-ASCII, and no HTML escaping.
 func Marshal(v any) ([]byte, error) {
 	var b strings.Builder
 	if err := encode(&b, v); err != nil {
@@ -28,7 +25,6 @@ func Marshal(v any) ([]byte, error) {
 	return []byte(b.String()), nil
 }
 
-// MarshalLine is Marshal plus the trailing newline every JSONL file carries.
 func MarshalLine(v any) ([]byte, error) {
 	b, err := Marshal(v)
 	if err != nil {
@@ -106,8 +102,6 @@ func encodeSlice(b *strings.Builder, items []any) {
 	b.WriteByte(']')
 }
 
-// FormatFloat renders f like Python's repr of a float: fixed notation while
-// the decimal point sits within (-4, 16], scientific outside.
 func FormatFloat(f float64) string {
 	if f != f || f > maxFloat || f < -maxFloat {
 		return "null"
@@ -168,4 +162,77 @@ func encodeString(b *strings.Builder, s string) {
 		i += size
 	}
 	b.WriteByte('"')
+}
+
+func Repr(s string) string {
+	quote := "'"
+	if strings.Contains(s, "'") && !strings.Contains(s, "\"") {
+		quote = "\""
+	}
+	var b strings.Builder
+	b.WriteString(quote)
+	for i, r := range s {
+		if r == utf8.RuneError && len(s)-i >= 3 && s[i] == 0xef && s[i+1] == 0xbf && s[i+2] == 0xbd {
+			b.WriteRune(utf8.RuneError)
+			continue
+		}
+		switch {
+		case r == utf8.RuneError:
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case r == '\\':
+			b.WriteString("\\\\")
+		case string(r) == quote:
+			b.WriteString("\\" + quote)
+		case r == '\n':
+			b.WriteString("\\n")
+		case r == '\r':
+			b.WriteString("\\r")
+		case r == '\t':
+			b.WriteString("\\t")
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\x%02x", r)
+		case !unicode.IsPrint(r):
+			switch {
+			case r < 0x100:
+				fmt.Fprintf(&b, "\\x%02x", r)
+			case r < 0x10000:
+				fmt.Fprintf(&b, "\\u%04x", r)
+			default:
+				fmt.Fprintf(&b, "\\U%08x", r)
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteString(quote)
+	return b.String()
+}
+
+func ReprBytes(b []byte) string {
+	quote := byte('\'')
+	if bytes.IndexByte(b, '\'') >= 0 && bytes.IndexByte(b, '"') < 0 {
+		quote = '"'
+	}
+	var sb strings.Builder
+	sb.WriteByte('b')
+	sb.WriteByte(quote)
+	for _, c := range b {
+		switch {
+		case c == quote || c == '\\':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case c == '\n':
+			sb.WriteString(`\n`)
+		case c == '\r':
+			sb.WriteString(`\r`)
+		case c == '\t':
+			sb.WriteString(`\t`)
+		case c < 0x20 || c >= 0x7f:
+			fmt.Fprintf(&sb, `\x%02x`, c)
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	sb.WriteByte(quote)
+	return sb.String()
 }

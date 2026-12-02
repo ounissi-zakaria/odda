@@ -3,6 +3,7 @@ package browser
 import (
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"log"
 	"os"
 	"path/filepath"
@@ -219,7 +220,7 @@ func (in *instance) rejectIfDialog(tabID int) error {
 	defer in.mu.Unlock()
 	if entry := in.dialogs[tabID]; entry != nil {
 		return errs.Browser("Tab %d has an open %s dialog (%s) — handle it with dialog_handle, then retry this call.",
-			tabID, entry.typ, dynamic.Repr(entry.message))
+			tabID, entry.typ, pyjson.Repr(entry.message))
 	}
 	return nil
 }
@@ -407,7 +408,7 @@ func (in *instance) openDialogs() []map[string]any {
 // See ADR-0022.
 func (in *instance) handleDialog(tabID int, action string, promptText *string) (map[string]any, error) {
 	if action != "accept" && action != "dismiss" {
-		return nil, errs.Browser("Invalid dialog action %s; use 'accept' or 'dismiss'.", dynamic.Repr(action))
+		return nil, errs.Browser("Invalid dialog action %s; use 'accept' or 'dismiss'.", pyjson.Repr(action))
 	}
 	in.mu.Lock()
 	entry := in.dialogs[tabID]

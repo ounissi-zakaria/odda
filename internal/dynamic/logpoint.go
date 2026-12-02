@@ -60,7 +60,7 @@ func Add(cdp Sender, lpID, url string, line, col int, expr string, scriptMap map
 		"status": "planted", "id": lpID, "cdp_id": cdpID, "url": url, "line": line, "col": col, "expr": expr,
 	}
 	if !URLMatchesScriptMap(url, scriptMap) {
-		result["warning"] = "No loaded script matches url " + Repr(url) + "; the logpoint will " +
+		result["warning"] = "No loaded script matches url " + pyjson.Repr(url) + "; the logpoint will " +
 			"not record until a script at that URL is loaded."
 	}
 	return result, nil

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -112,21 +113,31 @@ func rulePath(rulesDir, name string) string {
 
 func checkSlotName(name string) error {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || strings.ContainsRune(name, 0) {
-		return fmt.Errorf("Invalid rule slot name %q", name)
+		return errs.Param("Invalid rule slot name %q", name)
 	}
 	return nil
+}
+
+func fsErr(err error, root string) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		if rel, rerr := filepath.Rel(root, pe.Path); rerr == nil && !strings.HasPrefix(rel, "..") {
+			pe.Path = filepath.Join("<rules dir>", rel)
+		}
+	}
+	return errs.Param("%s", err)
 }
 
 func installSource(rulesDir, name, source string) (string, error) {
 	path := rulePath(rulesDir, name)
 	if err := os.RemoveAll(filepath.Dir(path)); err != nil {
-		return "", err
+		return "", fsErr(err, rulesDir)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return "", err
+		return "", fsErr(err, rulesDir)
 	}
 	if err := os.WriteFile(path, []byte(source), 0o644); err != nil {
-		return "", err
+		return "", fsErr(err, rulesDir)
 	}
 	return path, nil
 }
@@ -134,7 +145,7 @@ func installSource(rulesDir, name, source string) (string, error) {
 func installAssets(rulesDir, name, sourceFile string) ([]string, error) {
 	src, err := filepath.EvalSymlinks(filepath.Dir(sourceFile))
 	if err != nil {
-		return nil, err
+		return nil, errs.Param("%s", err)
 	}
 	dst := filepath.Join(rulesDir, name)
 	entries, err := os.ReadDir(src)
@@ -143,7 +154,7 @@ func installAssets(rulesDir, name, sourceFile string) ([]string, error) {
 	}
 	var copied []string
 	for _, e := range entries {
-		if ext := filepath.Ext(e.Name()); ext == ".js" || ext == ".py" {
+		if filepath.Ext(e.Name()) == ".js" {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(src, e.Name()))
@@ -152,10 +163,10 @@ func installAssets(rulesDir, name, sourceFile string) ([]string, error) {
 		}
 		data, err := os.ReadFile(filepath.Join(src, e.Name()))
 		if err != nil {
-			return nil, err
+			return nil, errs.Param("%s", err)
 		}
 		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, info.Mode().Perm()); err != nil {
-			return nil, err
+			return nil, fsErr(err, rulesDir)
 		}
 		copied = append(copied, e.Name())
 	}
@@ -166,11 +177,14 @@ func removeSource(rulesDir, name string) error {
 	d := filepath.Join(rulesDir, name)
 	if _, err := os.Lstat(d); err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("Rule slot '%s' not found", name)
+			return errs.Param("Rule slot '%s' not found", name)
 		}
-		return err
+		return fsErr(err, rulesDir)
 	}
-	return os.RemoveAll(d)
+	if err := os.RemoveAll(d); err != nil {
+		return fsErr(err, rulesDir)
+	}
+	return nil
 }
 
 type slotInfo struct {
@@ -214,7 +228,7 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !force && nameExists(m.dirs[scope], name) {
-		return nil, fmt.Errorf("Rule slot '%s' already installed. Use force to overwrite.", name)
+		return nil, errs.Param("Rule slot '%s' already installed. Use force to overwrite.", name)
 	}
 	path := rulePath(m.dirs[scope], name)
 	assetDir := ""
@@ -223,12 +237,12 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	}
 	rules, slot, err := LoadSlotFrom(name, source, path, assetDir)
 	if err != nil {
-		return nil, fmt.Errorf("%s\nA rule file must look like:\n%s", err.Error(), RuleFileSkeleton)
+		return nil, errs.Param("%s\nA rule file must look like:\n%s", err.Error(), RuleFileSkeleton)
 	}
 	slot.dir = filepath.Dir(path)
 	if err := m.rejectIDCollisions(scope, name, rules); err != nil {
 		slot.Close()
-		return nil, err
+		return nil, errs.Param("%s", err)
 	}
 	if _, err := installSource(m.dirs[scope], name, source); err != nil {
 		slot.Close()
@@ -250,7 +264,7 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return nil, fsErr(err, m.dirs[scope])
 	}
 	ids := make([]string, len(rules))
 	for i, r := range rules {

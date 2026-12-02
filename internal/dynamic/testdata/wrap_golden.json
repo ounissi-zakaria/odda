@@ -1,0 +1,63 @@
+{
+ "call_sha256": [
+  "153c50ba423bcdf86d4e9fb9932a5720a72941b5255d204be6a3ba06ff8af9a4",
+  "dd8914084db1c65ad3520e911c751d1ba7af4d339cee4e53ed6553b85a0a254a",
+  "30b80c249b464e2833a65b20cb7458a7e90f18d54d1e52e65e553eaa689d60ff",
+  "2068269b593cb7c220946418fd920cbdbf48c39c76d2302e190974a85c2f7aff",
+  "9abbb0f67c8dba7be114cae4e6c77421576ba1010e55e20d9270c0ebc09c135d",
+  "f9a0be9313cf282c81bf1354b02b658e6d0eec93001e69aa7e2514576fe3f6af",
+  "d90f01498b57cb112637ad38a6087c10f455e98b3b691367303a588de9533af6",
+  "6358e5ad146ba3828bde308aaf076862b9679ae803b5d9a19c66a530c4d2631f",
+  "583be5907b0068d48afdc5a239ac0f96d11b9bcf0f4d1b9b37e45d0760a3939c",
+  "2da808a51340c52f6667f3f99ed6078829038e329c3090ea87498193d26df315",
+  "b1d14aaaa483793e4ded935f5d281e3dd53fb34e2dd9189a6647b23cf0bedc39",
+  "6c282a867ca2f10e06608002b734fc8d5ecf29ae4fb74cf69cabc5709991e91e",
+  "61e09a98709bb21d66662f182fe95f02a210cd2f161fb1d73334315f0c0859c6",
+  "79fde65d65d786398576c2a35536c298a139d8ee79a943fa1caefb3290a6b770",
+  "ffa39fd4c3c0f7bd25f787e770083d9c5b661e7d05a28ed51c6a135af6bfb9cf",
+  "309525bf961363d326086284d286c8f556a587d7d945731b6bfb33fc356a4dcd"
+ ],
+ "access_sha256": [
+  "f21b8409b9b5b56cafc375359470057f0efa1ba7ccc85002e62cbc91dba96668",
+  "1d9003b086d4070834a800e1f08faafce2f09736882348df08a4f4e62e50b215",
+  "4c93493fdd6bab134ebb19ab38297adede0ecc75e71c0d0476c28704950823e5",
+  "87f7bddc807d6e2f324740e687f19332a059243b62ce6c51e29283df95ed2810",
+  "6d5ff6d53d1ee918ade3baff1fbe35952eb41e35c6b5eda7bdabbae4cc67dd4f",
+  "6a1bc18e441174e17cc986cdd46f9829742ce01a26694ae4eb7545c77585f4b9",
+  "8e17c66b08a5137c4cfe7037f3a4ffbb8c83f1b7fce17aef184b868baa95e3b0",
+  "fac6f9c20cca0cde280edbd62eb1a4d307631f18fbac7361a5b0f03ab7c34ad2",
+  "ad10c0dd9d2a9305b92880f7e1cd8d5c8ccef2c47205afbcf382b3f23adb68b5",
+  "e4a377415b8b4d04b4c74dcc93d697e7ffc6f8b0775247cb66434f14d53f66e8",
+  "b4f40d53b3a07244792836ea524a364772e26637548727b07916119a3914d18e",
+  "7a4b6f77835cbbb46ed71709022b5aaba065ff909af328f13c5031522943121d",
+  "fb0c6762a1caead77eac3df49b5619f151a758cb85113efa5f63fc93fd0bb481",
+  "21bb0e54444d7a80eeda95729ed4b41458c3d96af2cb96a520ecdabd1ce0485b",
+  "04c373c72df93c9768f2c8719ca915c831232ddc77da15cf16b9b92fe832056f",
+  "966d55c62e13068831b06a2a949f79ddb1984e0e5602410e80a039bc9bb7479b"
+ ],
+ "cond": [
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/x.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (JSON.parse);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/x.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (wîndow['a'].b\n\t);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/x.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (x$HELPERS$);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/x.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = ();\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/\\u00fcn\\u00ef.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (JSON.parse);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/\\u00fcn\\u00ef.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (wîndow['a'].b\n\t);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/\\u00fcn\\u00ef.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = (x$HELPERS$);\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()",
+  "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/\\u00fcn\\u00ef.js\", \"line\": 2, \"col\": 0};\n  try {\n    var v = ();\n    __oddaMeta.value = window.__oddaSerialize\n      ? window.__oddaSerialize(v, 0, new Set())\n      : v;\n    __oddaMeta.error = null;\n  } catch (e) {\n    __oddaMeta.value = null;\n    __oddaMeta.error = String(e);\n  }\n  try { window.__oddaLogpointPush(__oddaMeta); } catch (pushErr) {}\n  return false;\n})()"
+ ],
+ "repr": [
+  "'accept'",
+  "\"it's\"",
+  "'a\\'b\"c'",
+  "'ünï'",
+  "'\\x00\\x7f'",
+  "'tab\\there\\n'",
+  "''",
+  "'back\\\\slash'",
+  "'\\u2028'",
+  "'😀'",
+  "'日本語'",
+  "'\\x85'",
+  "'\\u200b'"
+ ]
+}

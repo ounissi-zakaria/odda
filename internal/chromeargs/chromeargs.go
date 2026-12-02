@@ -72,7 +72,7 @@ var chromiumSwitches = []string{
 
 // See ADR-0040.
 func Build(userDataDir, proxyURL string) []string {
-	// See ADR-0031.
+	// See ADR-0047.
 	switches := append(append([]string{}, chromiumSwitches...), "--disable-features="+disableFeaturesValue())
 	if enabled := enableFeaturesValue(); enabled != "" {
 		switches = append(switches, enabled)

@@ -13,8 +13,6 @@ import (
 
 // See ADR-0019, ADR-0020, ADR-0021.
 
-// resultOf unwraps {"result": x} the way odda_tool's structured content is
-// shaped, from a raw call result.
 func resultOf(t *testing.T, r *mcp.CallToolResult) map[string]any {
 	t.Helper()
 	sc := normalize(r.StructuredContent)

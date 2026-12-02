@@ -11,7 +11,7 @@ import (
 	"github.com/dlclark/regexp2/v2"
 )
 
-// See ADR-0037.
+// See ADR-0052.
 const matchTimeout = 5 * time.Second
 
 var errMatchTimeout = errors.New("match timed out")

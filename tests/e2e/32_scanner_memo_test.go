@@ -46,9 +46,6 @@ func TestDuplicateBodyBurstDrainsInSmallFractionOfUniqueTime(t *testing.T) {
 	}
 	line := "var t14 = 'payload-abcdefghijklmnopqrstuvwxyz-0123456789';\n"
 	filler := strings.Repeat(line, 1*1024*1024/len(line))
-	// The oracle's serial drain served 11 of 12 duplicates from the memo. ADR-0052
-	// drains on min(NumCPU-1, 4) goroutines, so a 12-flow burst is one round against
-	// three at best; 48 flows restore the oracle's margin at any pool width.
 	const burstFlows = 48
 	burst := func(markerValue int, nonce *int) []byte {
 		tail := ""

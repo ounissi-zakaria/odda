@@ -69,11 +69,8 @@ func validate(key string, value any, source string) (any, error) {
 	return nil, &ConfigError{fmt.Sprintf("%s: unknown config key %s; valid keys: %s", source, repr(key), strings.Join(keys, ", "))}
 }
 
-// Overrides are CLI flag values keyed by config key; nil entries are skipped.
 type Overrides map[string]any
 
-// Load resolves the three levels: defaults, then the global and project
-// files in that order, then overrides.
 func Load(overrides Overrides, globalPath, projectPath string) (Config, error) {
 	if globalPath == "" {
 		globalPath = paths.ConfigHome() + string(os.PathSeparator) + paths.ConfigFileName

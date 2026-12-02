@@ -27,7 +27,6 @@ type Skill struct {
 	Resources   []File         `json:"resources"`
 }
 
-// All lists every embedded skill with its manifest.
 func All() ([]Skill, error) {
 	entries, err := fs.ReadDir(files, ".")
 	if err != nil {
@@ -72,8 +71,6 @@ func load(name string) (Skill, error) {
 	return sk, err
 }
 
-// ParseFrontmatter reads the `key: value` lines of a SKILL.md frontmatter
-// block; values are strings (JSON-quoted or bare).
 func ParseFrontmatter(md []byte) map[string]any {
 	out := map[string]any{}
 	text := string(md)
@@ -106,7 +103,6 @@ func ParseFrontmatter(md []byte) map[string]any {
 	return out
 }
 
-// Get returns the skill whose SKILL.md has the given URI.
 func Get(uri string) (Skill, bool) {
 	all, err := All()
 	if err != nil {
@@ -120,7 +116,6 @@ func Get(uri string) (Skill, bool) {
 	return Skill{}, false
 }
 
-// Read returns a skill file's bytes and MIME type.
 func Read(uri string) ([]byte, string, bool) {
 	p, ok := strings.CutPrefix(uri, "skill://")
 	if !ok {

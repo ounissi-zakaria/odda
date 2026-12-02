@@ -106,10 +106,6 @@ func targetPort(t Target) int {
 	return 80
 }
 
-// Send replays raw on a connection to t, reusing an idle keep-alive
-// connection to the same target when one exists. The response body is as
-// received on the wire (transfer-decoded, content-encoded); the second
-// return is the raw head bytes.
 func (c *ReplayClient) Send(ctx context.Context, t Target, raw []byte) (*httpx.Response, []byte, error) {
 	if c.proxyErr != nil {
 		return nil, nil, c.proxyErr
@@ -149,7 +145,7 @@ func (c *ReplayClient) Send(ctx context.Context, t Target, raw []byte) (*httpx.R
 		}
 		pc.conn.Close()
 		if fresh || attempt > 0 || !staleFailure(err) {
-			return nil, nil, errors.New(pyErr(err))
+			return nil, nil, errors.New(errnoRepr(err))
 		}
 	}
 	if reusable {
@@ -196,8 +192,6 @@ func (c *ReplayClient) release(key targetKey, pc *replayConn) {
 	c.idle[key] = append(c.idle[key], pc)
 }
 
-// staleFailure reports a pooled connection that the server closed while
-// idle: nothing came back, so one fresh attempt is in order.
 func staleFailure(err error) bool {
 	return errors.Is(err, errClosedBeforeHeaders) || errors.Is(err, errClosedBeforeComplete) || readOutcomeOf(err) == readClosed
 }
@@ -360,7 +354,7 @@ func wrapReplayConn(conn net.Conn, isH2 bool) (*replayConn, error) {
 	pc.h2 = newH2Conn(conn)
 	if err := pc.h2.flush(); err != nil {
 		conn.Close()
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 	return pc, nil
 }
@@ -407,8 +401,6 @@ func (c *ReplayClient) connectViaProxy(ctx context.Context, t Target) (*replayCo
 	return wrapReplayConn(conn, t.IsH2)
 }
 
-// connectTunnel opens a CONNECT tunnel through the proxy and returns the
-// connection with the proxy's reply consumed.
 func (c *ReplayClient) connectTunnel(ctx context.Context, conn net.Conn, host string, port int) (net.Conn, error) {
 	stop := arm(conn, ctx, time.Now().Add(c.opts.Timeout))
 	defer stop()

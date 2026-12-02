@@ -154,7 +154,7 @@ func (m *Manager) unlisten(proxyURL string) {
 }
 
 // See ADR-0042.
-func (m *Manager) RunStaleReaper(timeout time.Duration) {
+func (m *Manager) RunStaleReaper(ctx context.Context, timeout time.Duration) {
 	for {
 		now := time.Now()
 		ids, insts := m.liveInstances()
@@ -189,6 +189,8 @@ func (m *Manager) RunStaleReaper(timeout time.Duration) {
 		}
 		select {
 		case <-time.After(delay):
+		case <-ctx.Done():
+			return
 		case <-m.ctx.Done():
 			return
 		}
@@ -240,7 +242,7 @@ func chromeEnv(displayEnv map[string]string) map[string]string {
 	return env
 }
 
-// See ADR-0031, ADR-0032, ADR-0040.
+// See ADR-0050, ADR-0032, ADR-0040.
 func (m *Manager) createInstance(browserID string) (*instance, error) {
 	proxyURL := ""
 	if m.proxy != nil {

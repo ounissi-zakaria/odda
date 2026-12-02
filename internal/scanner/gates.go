@@ -6,7 +6,7 @@ import (
 	"unicode/utf8"
 )
 
-// See ADR-0037.
+// See ADR-0052.
 const gateMinLiteral = 3
 
 type gateLiteral struct {

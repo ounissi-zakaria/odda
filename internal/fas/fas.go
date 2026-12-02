@@ -34,7 +34,7 @@ func (o runOutcome) payload() map[string]any {
 	}
 }
 
-// See odda-fas ADR-0003, ADR-0005.
+// See ADR-0046.
 type FAS struct {
 	dataDir   string
 	replays   func(request.ReplayOptions) *request.ReplayClient
@@ -176,7 +176,7 @@ func (f *FAS) harvest(a fasArrival) {
 	if !IsTexty(ct) || rec.BodyFile == nil {
 		return
 	}
-	// See odda-fas ADR-0005.
+	// See ADR-0046.
 	bodyKey := ""
 	if rec.BodySHA256 != nil {
 		bodyKey = host + "\x00" + *rec.BodySHA256
@@ -210,7 +210,7 @@ func (f *FAS) harvest(a fasArrival) {
 	}
 }
 
-// See odda-fas ADR-0001, ADR-0002, ADR-0006, ADR-0007.
+// See ADR-0046.
 func (f *FAS) Guess(ctx context.Context, in GuessInput) (map[string]any, error) {
 	where := Where(in.Where)
 	if !where.valid() {

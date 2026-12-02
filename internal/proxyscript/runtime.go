@@ -342,12 +342,25 @@ func querySuffix(req *httpx.Request) string {
 }
 
 func (s *script) queryObject(q string) goja.Value {
-	vals, _ := url.ParseQuery(q)
-	obj := map[string]any{}
-	for k := range vals {
-		obj[k] = vals.Get(k)
+	obj := s.vm.NewObject()
+	seen := map[string]bool{}
+	for _, part := range strings.Split(q, "&") {
+		if part == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(strings.ReplaceAll(k, "+", " "))
+		if err != nil {
+			continue
+		}
+		val, err := url.QueryUnescape(strings.ReplaceAll(v, "+", " "))
+		if err != nil || seen[key] {
+			continue
+		}
+		seen[key] = true
+		obj.Set(key, val)
 	}
-	return s.vm.ToValue(obj)
+	return obj
 }
 
 func (s *script) queryFromValue(v goja.Value) (string, error) {

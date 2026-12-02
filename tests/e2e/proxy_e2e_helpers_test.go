@@ -15,8 +15,6 @@ import (
 	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
-// startAt boots a session over an existing data dir, the way a restart does;
-// the returned func shuts the session down (also registered as cleanup).
 func startAt(t *testing.T, dataDir, cfgHome string) (*Harness, func()) {
 	t.Helper()
 	h := StartOn(t, dataDir, cfgHome)
@@ -28,7 +26,6 @@ func newConfigHome(t *testing.T) string {
 	return e2efix.TempConfigHome(t)
 }
 
-// proxyOpener mirrors urllib's ProxyHandler for plain http targets.
 func proxyOpener(t *testing.T, proxyURL string) *http.Client {
 	t.Helper()
 	u, err := url.Parse(proxyURL)
@@ -38,7 +35,6 @@ func proxyOpener(t *testing.T, proxyURL string) *http.Client {
 	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}, Timeout: 15 * time.Second}
 }
 
-// fetchHeaders returns the response headers lowercased, last duplicate winning.
 func fetchHeaders(t *testing.T, c *http.Client, target string) map[string]string {
 	t.Helper()
 	resp, err := c.Get(target)

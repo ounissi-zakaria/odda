@@ -6,11 +6,8 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
-// See ADR-0031, ADR-0041.
+// See ADR-0050, ADR-0041.
 
-// Capture records exchanges as Flows: the request when it is seen, the
-// response or error when the exchange ends, and WebSocket messages while
-// the socket lives.
 type Capture struct {
 	w       *Writer
 	mu      sync.Mutex
@@ -29,9 +26,6 @@ func NewCapture(w *Writer) *Capture {
 
 func (c *Capture) Writer() *Writer { return c.w }
 
-// Request stores the request exactly as first seen and returns the flow id
-// the exchange will be recorded under. scheme and port come from the
-// routing decision (CONNECT or absolute-form), not from the wire bytes.
 func (c *Capture) Request(req *httpx.Request, browserID *string, scheme string, port int) (string, error) {
 	flowID, err := c.w.AllocFlowID()
 	if err != nil {
@@ -54,7 +48,6 @@ func (c *Capture) Request(req *httpx.Request, browserID *string, scheme string, 
 	return flowID, nil
 }
 
-// Response completes the exchange with a response.
 func (c *Capture) Response(flowID string, resp *httpx.Response, ws bool) (Record, error) {
 	p, ok := c.take(flowID)
 	if !ok {
@@ -65,7 +58,6 @@ func (c *Capture) Response(flowID string, resp *httpx.Response, ws bool) (Record
 	return c.w.WriteResponse(in)
 }
 
-// Error completes the exchange with a failure and no response.
 func (c *Capture) Error(flowID, msg string) (Record, error) {
 	p, ok := c.take(flowID)
 	if !ok {
@@ -74,8 +66,6 @@ func (c *Capture) Error(flowID, msg string) (Record, error) {
 	return c.w.WriteError(flowID, p.meta, p.browserID, msg)
 }
 
-// ConnectError records a failed CONNECT tunnel whose upstream connection
-// never produced an exchange.
 func (c *Capture) ConnectError(req *httpx.Request, browserID *string, msg string) (Record, error) {
 	return c.w.WriteError(mustAlloc(c.w, req), RequestMeta{Method: req.Method, Scheme: "https", Host: req.Host, Port: req.Port, Path: req.Target}, browserID, msg)
 }
@@ -98,12 +88,10 @@ func (c *Capture) take(flowID string) (pendingFlow, bool) {
 	return p, ok
 }
 
-// WSMessage appends a WebSocket message to a Flow's sidecar.
 func (c *Capture) WSMessage(flowID, direction, opcode, content string) error {
 	return c.w.WriteWSMessage(flowID, direction, opcode, content, Now())
 }
 
-// WSClose seals a Flow's sidecar with the terminal close record.
 func (c *Capture) WSClose(flowID string, code *int, reason *string, closedByClient bool) error {
 	return c.w.WriteWSClose(flowID, code, reason, closedByClient)
 }

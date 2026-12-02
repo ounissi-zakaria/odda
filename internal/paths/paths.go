@@ -14,8 +14,6 @@ const (
 	DefaultConfigDir = ".config/odda"
 )
 
-// ConfigHome is the machine-global state root: $ODDA_CONFIG_HOME when set,
-// else ~/.config/odda.
 func ConfigHome() string {
 	if override := os.Getenv(ConfigHomeEnv); override != "" {
 		return expandUser(override)
@@ -42,13 +40,10 @@ func trimPrefix(s, prefix string) (string, bool) {
 	return s, false
 }
 
-// BaseProfileDir is the seed Chrome profile under the config home.
 func BaseProfileDir() string { return filepath.Join(ConfigHome(), BaseProfileName) }
 
-// GlobalRulesDir is the global Rule slots' home.
 func GlobalRulesDir() string { return filepath.Join(ConfigHome(), RulesDirName) }
 
-// ProjectDataDir is the Data dir under the working directory.
 func ProjectDataDir() string {
 	abs, _ := filepath.Abs(DataDirName)
 	return abs

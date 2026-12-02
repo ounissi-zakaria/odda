@@ -109,7 +109,7 @@ func (c *Context) NewCDPSession(p *Page) (*CDPSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.c.sessionFor(r.Session), nil
+	return c.c.sessionFor(r.Session, c.id, p.id), nil
 }
 
 func (c *Context) NewBrowserCDPSession() (*CDPSession, error) {
@@ -120,7 +120,7 @@ func (c *Context) NewBrowserCDPSession() (*CDPSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.c.sessionFor(r.Session), nil
+	return c.c.sessionFor(r.Session, c.id, 0), nil
 }
 
 type Cookie struct {

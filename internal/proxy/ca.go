@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+const leafCacheMax = 4096
+
 type authority struct {
 	mu    sync.Mutex
 	dir   string
@@ -147,6 +149,9 @@ func (a *authority) leafFor(host string) (*tls.Certificate, error) {
 		return nil, err
 	}
 	cert := &tls.Certificate{Certificate: [][]byte{der, a.ca.Raw}, PrivateKey: key, Leaf: leaf}
+	if len(a.leafs) >= leafCacheMax {
+		clear(a.leafs)
+	}
 	a.leafs[host] = cert
 	return cert, nil
 }

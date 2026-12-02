@@ -7,9 +7,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// shapeResult renders a tool's value the way the Python SDK did: a dict is
-// the structured payload and its JSON the text; anything else is wrapped
-// as {"result": value} with one text block per element of a list.
 func shapeResult(v any) *mcp.CallToolResult {
 	switch x := v.(type) {
 	case nil:

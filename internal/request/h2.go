@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"net"
 	"strconv"
 	"strings"
@@ -124,7 +125,7 @@ func h2RequestFields(pr *ParsedRequest, scheme, host string, port int) ([]hpack.
 	hostHeader := ""
 	for _, h := range fields {
 		if h.Name == "te" && !strings.EqualFold(h.Value, "trailers") {
-			return nil, fmt.Errorf("Invalid value for TE header: %s", pyBytesRepr([]byte(h.Value)))
+			return nil, fmt.Errorf("Invalid value for TE header: %s", pyjson.ReprBytes([]byte(h.Value)))
 		}
 		if !strings.HasPrefix(h.Name, ":") {
 			if h.Name == "" {
@@ -139,7 +140,7 @@ func h2RequestFields(pr *ParsedRequest, scheme, host string, port int) ([]hpack.
 		}
 	}
 	if hostHeader != "" && hostHeader != authority {
-		return nil, fmt.Errorf("Request header block has mismatched :authority and Host headers: %s / %s", pyBytesRepr([]byte(authority)), pyBytesRepr([]byte(hostHeader)))
+		return nil, fmt.Errorf("Request header block has mismatched :authority and Host headers: %s / %s", pyjson.ReprBytes([]byte(authority)), pyjson.ReprBytes([]byte(hostHeader)))
 	}
 	return fields, nil
 }
@@ -190,8 +191,6 @@ func statusCode(headers []hpack.HeaderField) int {
 	return 0
 }
 
-// step reads one frame, answers the connection-level housekeeping (SETTINGS
-// ACK, PING ACK, flow-control credit) and reports its stream-level events.
 func (c *h2Conn) step() ([]frameEvent, error) {
 	fr, err := c.fr.ReadFrame()
 	if err != nil {
@@ -237,7 +236,7 @@ func (c *h2Conn) step() ([]frameEvent, error) {
 		events = append(events, frameEvent{kind: evGoaway, code: f.ErrCode})
 	}
 	if err := c.flush(); err != nil {
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 	return events, nil
 }
@@ -266,7 +265,7 @@ func sendH2(host string, port int, scheme string, pr *ParsedRequest, deadline ti
 		}
 	}
 	if err := c.flush(); err != nil {
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 	defer c.setReadDeadline(deadline)()
 	st := &streamResult{}
@@ -333,7 +332,7 @@ func sendH2Concurrent(host string, port int, scheme string, prs []*ParsedRequest
 		}
 	}
 	if err := c.flush(); err != nil {
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 	for _, sid := range bodies {
 		body := prs[index[sid]].Body
@@ -347,7 +346,7 @@ func sendH2Concurrent(host string, port int, scheme string, prs []*ParsedRequest
 		}
 	}
 	if err := c.flush(); err != nil {
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 	for _, sid := range bodies {
 		body := prs[index[sid]].Body
@@ -356,7 +355,7 @@ func sendH2Concurrent(host string, port int, scheme string, prs []*ParsedRequest
 		}
 	}
 	if err := c.flush(); err != nil {
-		return nil, errors.New(pyErr(err))
+		return nil, errors.New(errnoRepr(err))
 	}
 
 	defer c.setReadDeadline(deadline)()

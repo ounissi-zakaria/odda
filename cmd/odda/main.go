@@ -37,7 +37,7 @@ func main() {
 		os.Exit(2)
 	}
 	switch args[0] {
-	case "--version", "-V", "version":
+	case "--version", "-V":
 		fmt.Println("odda " + version.Version)
 	case "mcp":
 		os.Exit(runMCP(args[1:]))

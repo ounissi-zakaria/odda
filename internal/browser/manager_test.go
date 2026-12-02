@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -611,7 +612,7 @@ func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 	bid := r["browser_id"].(string)
 	reaperDone := make(chan struct{})
 	go func() {
-		env.m.RunStaleReaper(120 * time.Millisecond)
+		env.m.RunStaleReaper(context.Background(), 120*time.Millisecond)
 		close(reaperDone)
 	}()
 	deadline := time.Now().Add(3 * time.Second)
@@ -641,7 +642,7 @@ func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 	page2.mu.Lock()
 	page2.waitHook = func(fn string, timeout time.Duration) (any, error) { <-release; return "done", nil }
 	page2.mu.Unlock()
-	go env2.m.RunStaleReaper(30 * time.Millisecond)
+	go env2.m.RunStaleReaper(context.Background(), 30*time.Millisecond)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var got any

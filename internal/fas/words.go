@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// See data/PARAM-MINER-LICENSE.
-//
 //go:embed data/params data/headers data/boring_headers data/wafparams
 var files embed.FS
 

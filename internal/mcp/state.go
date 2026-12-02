@@ -84,7 +84,7 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 		st.wg.Add(1)
 		go func() {
 			defer st.wg.Done()
-			st.Browsers.RunStaleReaper(time.Duration(cfg.StaleBrowserTimeout) * time.Second)
+			st.Browsers.RunStaleReaper(ctx, time.Duration(cfg.StaleBrowserTimeout)*time.Second)
 		}()
 	}
 	return st, nil

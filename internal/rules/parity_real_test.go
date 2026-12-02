@@ -15,17 +15,6 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 )
 
-// TestUserCorpusParity runs the real rule corpus (rule.js beside its Python
-// twin) over a real captured data dir and holds it to the Python scanner's
-// findings (oracle_real.py). Gated: all three env vars must be set.
-//
-//	ODDA_RULES_CORPUS=~/.config/odda/rules      <slot>/rule.js (+ datasets)
-//	ODDA_FLOWS_CORPUS=/path/.odda               read only: its flows are symlinked
-//	ODDA_RULES_GOLDEN=/tmp/findings.jsonl       the Python oracle's output
-//	ODDA_PARITY_SYNTHETIC=corpus.json           optional crafted flows, appended
-//	                                        after the real ones (oracle_real.py format)
-//	ODDA_PARITY_SEQUENTIAL=1                    diagnostic: one flow at a time, in index
-//	                                        order (the Python scanner's processing order)
 func TestUserCorpusParity(t *testing.T) {
 	rulesDir := os.Getenv("ODDA_RULES_CORPUS")
 	flowsDir := os.Getenv("ODDA_FLOWS_CORPUS")
@@ -63,9 +52,6 @@ func TestUserCorpusParity(t *testing.T) {
 		t.Errorf("boot failure: %s", f)
 	}
 
-	// ODDA_PARITY_SEQUENTIAL=1 hands the scanner one flow at a time — the
-	// Python scanner's processing order — to separate rule-translation diffs
-	// from the order-dependent stateful rules' behaviour under scan concurrency.
 	if os.Getenv("ODDA_PARITY_SEQUENTIAL") != "" {
 		for _, rec := range records {
 			h.s.Observe(rec)
@@ -104,13 +90,6 @@ func expand(t *testing.T, p string) string {
 	return p
 }
 
-// stageFlows mirrors the real flows into the session's data dir without
-// exposing the real dir to any write: `flows/` is a real directory holding a
-// symlink per real flow directory (read-only use — nothing writes into a flow
-// dir) and a plain COPY of the index, never a symlink of `flows/` or of
-// `flows.jsonl`. The records to observe are the index the Python oracle pinned
-// beside its golden when there is one (the live index can grow between the two
-// runs), else the index as it stands now.
 func stageFlows(t *testing.T, dataDir, flowsDir, goldenPath string) []flowstore.Record {
 	t.Helper()
 	realFlows := filepath.Join(flowsDir, "flows")
@@ -144,15 +123,12 @@ func stageFlows(t *testing.T, dataDir, flowsDir, goldenPath string) []flowstore.
 		index.Write(line)
 		index.WriteByte('\n')
 	}
-	// A regular file, not a symlink: rule.js cross-flow reads (flows/flows.jsonl)
-	// and the synthetic flows below land only in the temp dir.
 	if err := os.WriteFile(filepath.Join(dst, "flows.jsonl"), index.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return records
 }
 
-// appendSynthetic materialises the crafted corpus after the real flows.
 func appendSynthetic(t *testing.T, dataDir string, records []flowstore.Record, syntheticPath, goldenPath string) []flowstore.Record {
 	t.Helper()
 	var doc corpusDoc
@@ -164,8 +140,6 @@ func appendSynthetic(t *testing.T, dataDir string, records []flowstore.Record, s
 		t.Fatalf("%s: %v", syntheticPath, err)
 	}
 	materialised := materialiseCorpus(t, dataDir, doc)
-	// The pinned index already lists the synthetic flows when the oracle ran
-	// with them; its records are authoritative, the materialisation is for files.
 	if _, err := os.Stat(goldenPath + ".flows.jsonl"); err == nil {
 		return records
 	}
@@ -216,8 +190,6 @@ func readIndex(t *testing.T, path string) []flowstore.Record {
 	return records
 }
 
-// readFindings returns each finding normalised: parsed, per-run ids and
-// timestamps dropped, keys sorted.
 func readFindings(t *testing.T, path string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -258,8 +230,6 @@ func ruleID(line string) string {
 	return f.RuleID
 }
 
-// compareFindings asserts the multisets are identical and reports per-slot
-// counts, the rules that never fired, and the differing pairs.
 func compareFindings(t *testing.T, got, golden []string, slotOf map[string]string, slots []string) {
 	t.Helper()
 	count := func(lines []string) map[string]int {

@@ -19,7 +19,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
-// See ADR-0031, ADR-0034, ADR-0041, ADR-0045.
+// See ADR-0050, ADR-0034, ADR-0041, ADR-0045.
 
 var mimeToExt = map[string]string{
 	"application/json": ".json", "application/javascript": ".js", "text/javascript": ".js",
@@ -54,7 +54,6 @@ const (
 	ObjectsName  = "objects"
 )
 
-// MimeToExt maps a Content-Type to the extension of the stored body file.
 func MimeToExt(contentType string) string {
 	if contentType == "" {
 		return ".bin"
@@ -66,7 +65,6 @@ func MimeToExt(contentType string) string {
 	return ".bin"
 }
 
-// RequestMeta is the routing facts recorded beside every request file.
 type RequestMeta struct {
 	Scheme string `json:"scheme"`
 	Host   string `json:"host"`
@@ -75,7 +73,6 @@ type RequestMeta struct {
 	Path   string `json:"-"`
 }
 
-// Record is one line of flows.jsonl.
 type Record struct {
 	ID            string   `json:"id"`
 	Method        string   `json:"method"`
@@ -101,8 +98,6 @@ func (r Record) BodyPath(dataDir string) string {
 	return filepath.Join(dataDir, filepath.FromSlash(*r.BodyFile))
 }
 
-// MarshalLine renders the record in the index's field order. An error record
-// carries no body_sha256; ws appears only when true.
 func (r Record) MarshalLine() ([]byte, error) {
 	obj := pyjson.Obj{
 		{Key: "id", Value: r.ID}, {Key: "method", Value: r.Method}, {Key: "scheme", Value: r.Scheme},
@@ -141,8 +136,6 @@ func floatValue(f *float64) any {
 	return *f
 }
 
-// Writer appends Flows to the Data dir. Every exported method is safe for
-// concurrent use.
 type Writer struct {
 	DataDir  string
 	flowsDir string
@@ -153,8 +146,6 @@ type Writer struct {
 	reqs     *requestBuffer
 }
 
-// NewWriter returns a writer over dataDir, numbering flows after the highest
-// id already on disk.
 func NewWriter(dataDir string) *Writer {
 	return &Writer{
 		DataDir:  dataDir,
@@ -165,8 +156,6 @@ func NewWriter(dataDir string) *Writer {
 	}
 }
 
-// Init scans the flows dir so new ids continue after the highest stored one.
-// It is called once by the session boot, after the data dir is known.
 func (w *Writer) Init() {
 	w.next.Store(scanMaxFlowID(w.flowsDir) + 1)
 }
@@ -188,12 +177,10 @@ func scanMaxFlowID(flowsDir string) int64 {
 	return max
 }
 
-// FlowsDir is the directory holding flow records and the index.
 func (w *Writer) FlowsDir() string { return w.flowsDir }
 
 func (w *Writer) ensureFlowsDir() error { return os.MkdirAll(w.flowsDir, 0o755) }
 
-// AllocFlowID reserves the next flow directory.
 func (w *Writer) AllocFlowID() (string, error) {
 	if err := w.ensureFlowsDir(); err != nil {
 		return "", err
@@ -217,13 +204,11 @@ func writeReadOnly(path string, data []byte) error {
 	return os.Chmod(path, readOnlyMode)
 }
 
-// WriteRequest stores a request's bytes (origin-form, as captured).
 func (w *Writer) WriteRequest(flowID string, request []byte) error {
 	w.reqs.keep(flowID, request)
 	return writeReadOnly(filepath.Join(w.flowsDir, flowID, "request"), request)
 }
 
-// WriteMeta stores the routing facts beside a request.
 func (w *Writer) WriteMeta(flowID string, meta RequestMeta) error {
 	line, err := pyjson.Marshal(pyjson.Obj{{Key: "scheme", Value: meta.Scheme}, {Key: "host", Value: meta.Host}, {Key: "port", Value: meta.Port}})
 	if err != nil {
@@ -232,7 +217,6 @@ func (w *Writer) WriteMeta(flowID string, meta RequestMeta) error {
 	return writeReadOnly(filepath.Join(w.flowsDir, flowID, "meta.json"), line)
 }
 
-// ResponseInput carries what WriteResponse needs beyond the request's meta.
 type ResponseInput struct {
 	FlowID      string
 	Meta        RequestMeta
@@ -246,8 +230,6 @@ type ResponseInput struct {
 	WS          bool
 }
 
-// WriteResponse stores the response, dedupes the body into the objects pool,
-// and appends the index record.
 func (w *Writer) WriteResponse(in ResponseInput) (Record, error) {
 	flowDir := filepath.Join(w.flowsDir, in.FlowID)
 	code := in.StatusCode
@@ -302,7 +284,6 @@ func (w *Writer) writeObject(flowID string, body []byte) (string, error) {
 	return digest, nil
 }
 
-// WriteError stores an error Flow: request recorded, no response.
 func (w *Writer) WriteError(flowID string, meta RequestMeta, browserID *string, msg string) (Record, error) {
 	if err := writeReadOnly(filepath.Join(w.flowsDir, flowID, "error"), []byte(msg)); err != nil {
 		return Record{}, err
@@ -350,12 +331,10 @@ func (w *Writer) SetObserver(obs func(Record, *Captured)) {
 	w.observer = obs
 }
 
-// WriteWSMessage appends one message line to a Flow's WebSocket sidecar.
 func (w *Writer) WriteWSMessage(flowID, direction, opcode, content string, ts float64) error {
 	return w.appendSidecar(flowID, pyjson.Obj{{Key: "from", Value: direction}, {Key: "opcode", Value: opcode}, {Key: "content", Value: content}, {Key: "ts", Value: ts}})
 }
 
-// WriteWSClose appends the terminal close record and seals the sidecar.
 func (w *Writer) WriteWSClose(flowID string, code *int, reason *string, closedByClient bool) error {
 	err := w.appendSidecar(flowID, pyjson.Obj{{Key: "type", Value: "close"}, {Key: "code", Value: intValue(code)}, {Key: "reason", Value: strValue(reason)}, {Key: "closed_by_client", Value: closedByClient}})
 	if err != nil {
@@ -380,8 +359,6 @@ func (w *Writer) appendSidecar(flowID string, obj pyjson.Obj) error {
 	return err
 }
 
-// Latin1Decode maps every byte to the code point of the same value, the
-// bijective escape the WebSocket sidecar uses for binary frames.
 func Latin1Decode(b []byte) string {
 	var sb strings.Builder
 	sb.Grow(len(b))
@@ -391,13 +368,10 @@ func Latin1Decode(b []byte) string {
 	return sb.String()
 }
 
-// UTF8Replace decodes text leniently, like Python's errors="replace".
 func UTF8Replace(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }
 
-// Now is the clock the sidecar timestamps read, replaceable in tests.
 var Now = func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 
-// ReadRecords parses every index line in order.
 func ReadRecords(dataDir string) ([]Record, error) {
 	f, err := os.Open(filepath.Join(dataDir, FlowsDirName, IndexName))
 	if err != nil {
@@ -424,7 +398,6 @@ func ReadRecords(dataDir string) ([]Record, error) {
 	return out, sc.Err()
 }
 
-// Flow is one stored Flow read back from disk.
 type Flow struct {
 	Record
 	Meta         RequestMeta
@@ -433,7 +406,6 @@ type Flow struct {
 	Body         []byte
 }
 
-// ReadFlow loads a Flow's record, request bytes, meta, response head, and body.
 func ReadFlow(dataDir, id string) (*Flow, error) {
 	dir := filepath.Join(dataDir, FlowsDirName, id)
 	fl := &Flow{}
@@ -469,8 +441,6 @@ func ReadFlow(dataDir, id string) (*Flow, error) {
 	return fl, nil
 }
 
-// SplitHead returns the head of a stored request: everything through the
-// blank line.
 func SplitHead(b []byte) []byte {
 	if i := bytes.Index(b, []byte("\r\n\r\n")); i >= 0 {
 		return b[:i+4]
@@ -481,7 +451,6 @@ func SplitHead(b []byte) []byte {
 	return b
 }
 
-// ValidFlowID reports whether id has the five-digit flow id shape.
 func ValidFlowID(id string) bool {
 	if len(id) != 5 {
 		return false

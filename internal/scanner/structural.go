@@ -13,7 +13,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ast"
 )
 
-// See ADR-0037.
+// See ADR-0052.
 const (
 	modeJS   = "js"
 	modeHTML = "html"

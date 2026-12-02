@@ -10,7 +10,6 @@ import (
 	"image/png"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -234,12 +233,7 @@ func TestRenderFind(t *testing.T) {
 	}
 }
 
-func TestSequenceMatcherParityWithPythondifflib(t *testing.T) {
-	root, _ := filepath.Abs(filepath.Join("..", ".."))
-	python := filepath.Join(root, ".venv", "bin", "python")
-	if _, err := os.Stat(python); err != nil {
-		t.Skip("python venv not available")
-	}
+func TestSequenceMatcherMatchesDifflibGolden(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 7))
 	var cases [][2][]string
 	pairs := [][2]string{{cappedTree, fullTree}, {fullTree, cappedTree}}
@@ -259,35 +253,26 @@ func TestSequenceMatcherParityWithPythondifflib(t *testing.T) {
 		b, _ := diffableLines(p[1])
 		cases = append(cases, [2][]string{a, b})
 	}
-	input, _ := json.Marshal(cases)
-	script := `
-import difflib, json, sys
-cases = json.loads(sys.stdin.read())
-out = []
-for a, b in cases:
-    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    out.append([list(op) for op in sm.get_opcodes()])
-print(json.dumps(out))
-`
-	cmd := exec.Command(python, "-c", script)
-	cmd.Stdin = bytes.NewReader(input)
-	out, err := cmd.Output()
+	golden, err := os.ReadFile(filepath.Join("testdata", "difflib_opcodes.json"))
 	if err != nil {
-		t.Fatalf("python: %v", err)
+		t.Fatal(err)
 	}
 	var want [][][5]any
-	if err := json.Unmarshal(out, &want); err != nil {
+	if err := json.Unmarshal(golden, &want); err != nil {
 		t.Fatal(err)
+	}
+	if len(want) != len(cases) {
+		t.Fatalf("%d golden cases for %d generated", len(want), len(cases))
 	}
 	for i, c := range cases {
 		ops := newSequenceMatcher(c[0], c[1]).opcodes()
 		if len(ops) != len(want[i]) {
-			t.Fatalf("case %d: %d opcodes, python %d", i, len(ops), len(want[i]))
+			t.Fatalf("case %d: %d opcodes, golden %d", i, len(ops), len(want[i]))
 		}
 		for j, op := range ops {
 			w := want[i][j]
 			if op.tag != w[0] || float64(op.i1) != w[1] || float64(op.i2) != w[2] || float64(op.j1) != w[3] || float64(op.j2) != w[4] {
-				t.Fatalf("case %d opcode %d = %+v, python %v", i, j, op, w)
+				t.Fatalf("case %d opcode %d = %+v, golden %v", i, j, op, w)
 			}
 		}
 	}

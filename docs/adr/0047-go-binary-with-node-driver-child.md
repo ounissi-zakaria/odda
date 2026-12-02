@@ -9,7 +9,7 @@ exception is the browser driver: patchright has no Go port and its stealth
 patches live in its Node driver (the Python package was itself a wrapper over
 that driver), so odda embeds the npm `patchright` package, materializes it to
 the cache dir on boot, and drives it through a spawned `node` process over a
-newline-delimited JSON-RPC shim (`internal/driverjs/shim.js`). The shim exposes
+newline-delimited JSON-RPC shim (`internal/driverjs/driverjs/shim.js`). The shim exposes
 named operations only (launch, goto, evaluate, aria snapshot, click by ref,
 CDP send, …); the Go side never speaks Playwright's own protocol, so a
 patchright bump audits one file. Rejected: chromedp and rod (no stealth —

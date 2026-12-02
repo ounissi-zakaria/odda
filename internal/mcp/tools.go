@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
+	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"github.com/ounissi-zakaria/odda/internal/request"
 	"github.com/ounissi-zakaria/odda/internal/rules"
 	"github.com/ounissi-zakaria/odda/internal/version"
@@ -52,17 +55,28 @@ type tabIn struct {
 }
 
 func add[In any](s *mcp.Server, name, desc string, h func(in In) (any, error)) {
-	addWith(s, &mcp.Tool{Name: name, Description: desc}, h)
+	addCtx(s, &mcp.Tool{Name: name, Description: desc}, func(_ context.Context, in In) (any, error) { return h(in) })
 }
 
-func addWith[In any](s *mcp.Server, tool *mcp.Tool, h func(in In) (any, error)) {
-	mcp.AddTool(s, tool, func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
-		v, err := h(in)
+func addCtx[In any](s *mcp.Server, tool *mcp.Tool, h func(ctx context.Context, in In) (any, error)) {
+	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		v, err := h(ctx, in)
 		if err != nil {
+			var te toolError
+			if !errs.IsAnticipated(err) && !errors.As(err, &te) {
+				slog.Error("unexpected tool error", "tool", tool.Name, "err", err)
+			}
 			return nil, nil, err
 		}
 		return shapeResult(v), nil, nil
 	})
+}
+
+func anticipated(v any, err error) (any, error) {
+	if err != nil {
+		return nil, errs.Param("%s", err)
+	}
+	return v, nil
 }
 
 func registerTools(s *mcp.Server, st *State) {
@@ -97,7 +111,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.HandleDialog(in.BrowserID, in.TabID, in.Action, in.PromptText)
 	})
-	addWith(s, &mcp.Tool{Name: "navigate", Description: "Navigate an existing tab to a URL.", InputSchema: navigateSchema}, func(in struct {
+	addCtx(s, &mcp.Tool{Name: "navigate", Description: "Navigate an existing tab to a URL.", InputSchema: navigateSchema}, func(_ context.Context, in struct {
 		BrowserID string   `json:"browser_id"`
 		TabID     int      `json:"tab_id"`
 		URL       string   `json:"url"`
@@ -109,7 +123,7 @@ func registerTools(s *mcp.Server, st *State) {
 			waitUntil = *in.WaitUntil
 		}
 		if !contains(NavigateWaitUntil, waitUntil) {
-			return nil, errs.Param("wait_until must be one of %s, got %s", strings.Join(NavigateWaitUntil, ", "), pythonRepr(waitUntil))
+			return nil, errs.Param("wait_until must be one of %s, got %s", strings.Join(NavigateWaitUntil, ", "), pyjson.Repr(waitUntil))
 		}
 		timeout := 30.0
 		if in.Timeout != nil {
@@ -319,7 +333,7 @@ func registerTools(s *mcp.Server, st *State) {
 		Name   string `json:"name"`
 		Force  *bool  `json:"force,omitempty"`
 	}) (any, error) {
-		return request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force))
+		return anticipated(request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force)))
 	})
 	add(s, "request_new", "Create a new empty editable request.\n\nWrites .odda/requests/<name>/request plus a meta.json sidecar.\nHTTP/1.1 request files are wire-faithful: their bytes go on the\nsocket verbatim. HTTP/2 request files are frame-sources: parsed\ninto header values and translated to H2 frames, so the line\nterminator (line_terminator, default CRLF) decides how the file\nsplits into header values; a Host header translates to\n:authority.\n", func(in struct {
 		Name           string  `json:"name"`
@@ -340,7 +354,7 @@ func registerTools(s *mcp.Server, st *State) {
 				lt[i] = byte(v)
 			}
 		}
-		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
+		return anticipated(request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force)))
 	})
 	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow; names (two or\nmore) → one connection, in order (HTTP/1.1 sequential\nkeep-alive, or pipelining for send-all-then-read-all; HTTP/2\nconcurrent streams); repeat >= 2 with one name → N concurrent\ncopies. Errors are recorded as error flows, not tool errors.\nRequests dial direct from this machine, never through odda's\nproxy.\n", func(in struct {
 		Name             *string   `json:"name,omitempty"`
@@ -363,19 +377,16 @@ func registerTools(s *mcp.Server, st *State) {
 			return nil, toolError("repeat is concurrent; pipelining is H1 multi-name sequential — they cannot be combined")
 		}
 		if in.Names != nil && len(*in.Names) >= pipelineMinNames {
-			return request.SendPipeline(st.Writer, *in.Names, opts, flag(in.Pipelining))
+			return anticipated(request.SendPipeline(st.Writer, *in.Names, opts, flag(in.Pipelining)))
 		}
 		if in.Repeat != nil && *in.Repeat >= repeatMin {
-			return request.SendRepeat(st.Writer, *in.Name, *in.Repeat, opts)
+			return anticipated(request.SendRepeat(st.Writer, *in.Name, *in.Repeat, opts))
 		}
 		if in.Name == nil {
 			return nil, toolError("Provide name (single or repeat) or names (pipeline)")
 		}
 		rec, err := request.Send(st.Writer, *in.Name, opts)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"result": rec}, nil
+		return anticipated(map[string]any{"result": rec}, err)
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
@@ -439,7 +450,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID) })
 	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
-	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world).", func(in struct {
+	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the userscript skill.", func(in struct {
 		BrowserID string  `json:"browser_id"`
 		Name      string  `json:"name"`
 		File      *string `json:"file,omitempty"`
@@ -461,7 +472,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.UserscriptRemove(in.BrowserID, in.Name)
 	})
-	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source.", func(in struct {
+	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source. The full authoring guide is the proxy-script skill.", func(in struct {
 		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`
 		Source *string `json:"source,omitempty"`
@@ -549,7 +560,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return r.Enable(kind, value)
 	})
-	add(s, "fas_guess", "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Sends traffic direct, never through the proxy.", func(in struct {
+	addCtx(s, &mcp.Tool{Name: "fas_guess", Description: "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Sends traffic direct, never through the proxy."}, func(ctx context.Context, in struct {
 		FlowID        string   `json:"flow_id" jsonschema:"ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
 		Where         string   `json:"where" jsonschema:"which surface to guess: url, body, cookies, or headers"`
 		Wordlists     []string `json:"wordlists,omitempty" jsonschema:"paths to wordlist files, one parameter name per line, added to the candidate pool"`
@@ -558,7 +569,7 @@ func registerTools(s *mcp.Server, st *State) {
 		Proxy         string   `json:"proxy,omitempty" jsonschema:"outbound proxy URL for the replay, e.g. http://127.0.0.1:8080; default dials the target direct"`
 		DelayMs       int      `json:"delay_ms,omitempty" jsonschema:"pause between requests in milliseconds"`
 	}) (any, error) {
-		res, err := st.FAS.Guess(context.Background(), fas.GuessInput{FlowID: in.FlowID, Where: in.Where, Wordlists: in.Wordlists, MaxCandidates: in.MaxCandidates, Insecure: in.Insecure, ProxyURL: in.Proxy, DelayMs: in.DelayMs})
+		res, err := st.FAS.Guess(ctx, fas.GuessInput{FlowID: in.FlowID, Where: in.Where, Wordlists: in.Wordlists, MaxCandidates: in.MaxCandidates, Insecure: in.Insecure, ProxyURL: in.Proxy, DelayMs: in.DelayMs})
 		if err != nil {
 			return nil, err
 		}
@@ -632,8 +643,6 @@ func str(s *string) string {
 	}
 	return *s
 }
-
-func pythonRepr(s string) string { return "'" + s + "'" }
 
 type toolError string
 

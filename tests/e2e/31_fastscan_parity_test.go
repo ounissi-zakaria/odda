@@ -289,10 +289,6 @@ func TestEmptyPatternSetScansNothing(t *testing.T) {
 }
 
 func TestMultichunkSizedBodiesSpansMatchDirectFindAll(t *testing.T) {
-	// The oracle sized its bodies around the Python engine's GIL hand-off chunk
-	// (256 KiB runes). The Go engine has no such chunk; its rune-offset table marks
-	// every 4 KiB of bytes, so the same shapes are built over that stride, which
-	// keeps every-position matches at an e2e-sized evidence volume.
 	chunk := 1 << 12
 	pats := compileCorpus(t, exactCorpus)
 	bodies := []string{

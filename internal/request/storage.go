@@ -27,7 +27,7 @@ func resolveNameDir(w *flowstore.Writer, name string, force bool) (string, error
 	reqDir := filepath.Join(base, name)
 	if _, err := os.Stat(reqDir); err == nil {
 		if !force {
-			return "", errs.Param("Request '%s' already exists. Use --force to overwrite.", name)
+			return "", errs.Param("Request '%s' already exists. Use force to overwrite.", name)
 		}
 		if err := os.RemoveAll(reqDir); err != nil {
 			return "", err

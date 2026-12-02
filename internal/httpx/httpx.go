@@ -18,8 +18,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Header is one header field exactly as sent: a name, a value, and a
-// position. Headers keep duplicates and order because the capture files do.
 type Header struct {
 	Name  string
 	Value string
@@ -98,8 +96,6 @@ func (h Headers) ContentEncoding() string {
 	return strings.ToLower(strings.TrimSpace(v))
 }
 
-// ContentLength is the declared Content-Length, or -1 when absent or not a
-// non-negative integer.
 func (h Headers) ContentLength() int64 {
 	v, ok := h.Get("Content-Length")
 	if !ok {
@@ -125,7 +121,6 @@ func (h Headers) IsChunked() bool {
 	return false
 }
 
-// Request is a parsed request message.
 type Request struct {
 	Method  string
 	Version string
@@ -138,8 +133,6 @@ type Request struct {
 	RawHead []byte
 }
 
-// Path is the origin-form request target: path and query, never the scheme
-// or authority.
 func (r *Request) Path() string {
 	if strings.HasPrefix(r.Target, "/") {
 		return r.Target
@@ -160,8 +153,6 @@ func (r *Request) Path() string {
 func (r *Request) ContentLength() int64 { return r.Headers.ContentLength() }
 func (r *Request) IsChunked() bool      { return r.Headers.IsChunked() }
 
-// DecodeBody is the body with its Content-Encoding removed; undecodable
-// content comes back as sent.
 func (r *Request) DecodeBody() []byte {
 	return DecodeContentEncoding(r.Body, r.Headers.ContentEncoding())
 }
@@ -174,7 +165,6 @@ func (r *Request) SetText(s string) {
 	r.Headers.Remove("Transfer-Encoding")
 }
 
-// Response is a parsed response message.
 type Response struct {
 	Version    string
 	StatusCode int
@@ -206,8 +196,6 @@ var (
 	ErrBadStartLine   = errors.New("malformed start line")
 )
 
-// ReadHead reads one message head through its terminating blank line.
-// CRLF and bare LF line endings both terminate a line.
 func ReadHead(br *bufio.Reader, max int) ([]byte, error) {
 	var buf []byte
 	for {
@@ -232,10 +220,6 @@ func isBlankLine(line []byte) bool {
 	return len(line) == 1 && line[0] == '\n' || len(line) == 2 && line[0] == '\r' && line[1] == '\n'
 }
 
-// ParseHead splits a head into its first line and ordered Headers. Header
-// syntax is read leniently: the name is everything before the first colon,
-// the value everything after it with surrounding whitespace stripped; lines
-// without a colon are dropped.
 func ParseHead(head []byte) (first string, headers Headers, err error) {
 	lines := SplitLines(head)
 	if len(lines) == 0 {
@@ -267,8 +251,6 @@ func SplitLines(head []byte) [][]byte {
 	return bytes.Split(head, []byte("\n"))
 }
 
-// ASCIIReplace replaces every non-ASCII byte with '?', the way the capture
-// writers do.
 func ASCIIReplace(s string) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 }) {
 		return s
@@ -329,8 +311,6 @@ func ParseResponseHead(head []byte) (*Response, error) {
 	return resp, nil
 }
 
-// SplitHostPort splits "host[:port]", applying defaultPort when no port is
-// present and unwrapping bracketed IPv6 literals.
 func SplitHostPort(hostport string, defaultPort int) (string, int) {
 	if h, p, err := net.SplitHostPort(hostport); err == nil {
 		if pn, err := strconv.Atoi(p); err == nil {
@@ -340,9 +320,6 @@ func SplitHostPort(hostport string, defaultPort int) (string, int) {
 	return strings.Trim(hostport, "[]"), defaultPort
 }
 
-// ReadBody reads a message body framed by the headers: Content-Length,
-// chunked, or (when allowEOF) to the end of the stream. Chunked bodies come
-// back decoded.
 func ReadBody(br *bufio.Reader, headers Headers, allowEOF bool) ([]byte, error) {
 	if headers.IsChunked() {
 		return readChunked(br)
@@ -403,8 +380,6 @@ func readChunked(br *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// FormatRequestHead renders a request the way the capture files store it:
-// origin-form target, one line per header field, duplicates kept.
 func FormatRequestHead(method, target, version string, headers Headers, body []byte) []byte {
 	var b bytes.Buffer
 	b.WriteString(ASCIIReplace(method))
@@ -420,8 +395,6 @@ func FormatRequestHead(method, target, version string, headers Headers, body []b
 	return b.Bytes()
 }
 
-// FormatResponseHead renders a status line plus headers the way the capture
-// files store them.
 func FormatResponseHead(version string, code int, reason string, headers Headers) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%s %d %s\r\n", ASCIIReplace(version), code, ASCIIReplace(reason))
@@ -439,8 +412,6 @@ func writeHeaders(b *bytes.Buffer, headers Headers) {
 	b.WriteString("\r\n")
 }
 
-// DecodeContentEncoding removes gzip, deflate, brotli, or zstd; anything it
-// cannot decode is returned as received.
 func DecodeContentEncoding(data []byte, encoding string) []byte {
 	if encoding == "" || len(data) == 0 {
 		return data

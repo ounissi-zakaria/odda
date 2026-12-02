@@ -15,9 +15,6 @@ import (
 
 var crlf = []byte("\r\n")
 
-// readUntil returns the bytes through the first newline-terminated sep
-// (read line by line so nothing past it leaves the buffer), or the
-// partial bytes read before the error.
 func readUntil(br *bufio.Reader, sep []byte) ([]byte, error) {
 	var buf []byte
 	for {
@@ -34,7 +31,6 @@ func readUntil(br *bufio.Reader, sep []byte) ([]byte, error) {
 	}
 }
 
-// readExactly returns n bytes, or the partial bytes read before the error.
 func readExactly(br *bufio.Reader, n int64) ([]byte, error) {
 	if n < 0 {
 		return nil, errNegativeReadExactly
@@ -52,8 +48,6 @@ func readExactly(br *bufio.Reader, n int64) ([]byte, error) {
 	return out, nil
 }
 
-// readChunkedBody returns the decoded body and whether the terminator
-// arrived before the connection closed.
 func readChunkedBody(br *bufio.Reader) ([]byte, bool, error) {
 	var body []byte
 	for {
@@ -106,9 +100,6 @@ func readChunkedBody(br *bufio.Reader) ([]byte, bool, error) {
 	}
 }
 
-// chunkedReadError maps a non-close failure inside the chunked reader the
-// way asyncio.wait_for surfaces it: a timeout is a bare TimeoutError, the
-// rest are the transport's own errors.
 func chunkedReadError(err error) error {
 	if readOutcomeOf(err) == readTimedOut {
 		return errBareTimeout
@@ -131,9 +122,6 @@ func readToEnd(br *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// bodyReadError maps a failed readexactly: a timeout is a bare
-// TimeoutError, a close is an IncompleteReadError, the rest are the
-// transport's own errors.
 func bodyReadError(partial []byte, err error, expected int64) error {
 	switch readOutcomeOf(err) {
 	case readTimedOut:
@@ -158,9 +146,6 @@ func headerReadError(partial []byte, err error) error {
 	}
 }
 
-// readOneResponse reads one response; framed reports whether its body
-// ended on its own framing (not on a close or a timeout), so the
-// connection can carry another exchange.
 func readOneResponse(br *bufio.Reader, method string, deadline time.Time) (*RawResponse, bool, error) {
 	if !time.Now().Before(deadline) {
 		return nil, false, errTimeoutBeforeResponse
@@ -212,7 +197,7 @@ func writeErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(pyErr(err))
+	return errors.New(errnoRepr(err))
 }
 
 func sendH1(host string, port int, scheme, method string, requestBytes []byte, deadline time.Time, insecure bool, hasBody, hasContentLength, hasTransferEncoding bool) (*RawResponse, error) {
@@ -283,14 +268,14 @@ func sendOneH1Parallel(host string, port int, scheme string, it pipelineItem, de
 	}
 	defer conn.Close()
 	if _, err := conn.Write(it.bytes); err != nil {
-		return &StreamError{Msg: pyErr(err)}
+		return &StreamError{Msg: errnoRepr(err)}
 	}
 	if isBareBody(it.parsed) {
 		closeWrite(conn)
 	}
 	raw, err := readOneResponseConn(conn, it.parsed.Method, deadline)
 	if err != nil {
-		return &StreamError{Msg: pyErr(err)}
+		return &StreamError{Msg: errnoRepr(err)}
 	}
 	return raw
 }
