@@ -2,6 +2,7 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +83,95 @@ func TestPlainHTTPRoundTrip(t *testing.T) {
 	}
 	if rb := rig.readFile(rec.ID, "response_body.json"); rb != body {
 		t.Fatalf("captured body %q != %q", rb, body)
+	}
+}
+
+func startScriptedOrigin(t *testing.T, respond func(n int, c net.Conn)) (string, *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	conns := &atomic.Int32{}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conns.Add(1)
+			go func() {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				for n := 1; ; n++ {
+					if _, err := readHeadBytes(br); err != nil {
+						return
+					}
+					respond(n, c)
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), conns
+}
+
+func getOK(t *testing.T, c net.Conn, br *bufio.Reader, addr string) {
+	t.Helper()
+	if _, err := io.WriteString(c, "GET http://"+addr+"/ HTTP/1.1\r\nHost: "+addr+"\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := readHeadBytes(br)
+	if err != nil || !strings.Contains(string(head), "200 OK") {
+		t.Fatalf("response %q %v", head, err)
+	}
+	body := make([]byte, 2)
+	if _, err := io.ReadFull(br, body); err != nil || string(body) != "OK" {
+		t.Fatalf("body %q %v", body, err)
+	}
+}
+
+func TestStalePooledOriginConnIsReplaced(t *testing.T) {
+	addr, _ := startScriptedOrigin(t, func(n int, c net.Conn) {
+		io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+		c.Close()
+	})
+	rig := newRig(t, nil)
+	c := rawDial(t, addrOf(t, rig.p.URL()))
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(c)
+	for i := 0; i < 3; i++ {
+		getOK(t, c, br, addr)
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestIdempotentRequestRetriedOnceOnDeadReusedConn(t *testing.T) {
+	addr, conns := startScriptedOrigin(t, func(n int, c net.Conn) {
+		if n == 1 {
+			io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+			return
+		}
+		c.Close()
+	})
+	rig := newRig(t, nil)
+	c := rawDial(t, addrOf(t, rig.p.URL()))
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	br := bufio.NewReader(c)
+	getOK(t, c, br, addr)
+	getOK(t, c, br, addr)
+	if got := conns.Load(); got != 2 {
+		t.Fatalf("origin saw %d connections, want 2", got)
+	}
+	if _, err := io.WriteString(c, "POST http://"+addr+"/ HTTP/1.1\r\nHost: "+addr+"\r\nContent-Length: 5\r\n\r\nhello"); err != nil {
+		t.Fatal(err)
+	}
+	head, err := readHeadBytes(br)
+	if err != nil || !strings.Contains(string(head), "502") {
+		t.Fatalf("POST %q %v", head, err)
+	}
+	if got := conns.Load(); got != 2 {
+		t.Fatalf("POST was retried: origin saw %d connections", got)
 	}
 }
 

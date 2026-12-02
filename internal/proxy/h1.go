@@ -38,6 +38,7 @@ type h1Origin struct {
 	conn  atomic.Value
 	br    *bufio.Reader
 	addr_ string
+	idle  chan bool
 }
 
 func newH1Origin(p *Proxy, up, via *upstream, host string, port int, useTLS bool) *h1Origin {
@@ -67,11 +68,16 @@ func (o *h1Origin) kill() {
 		o.conn.Store(connRef{})
 	}
 	o.br = nil
+	o.idle = nil
 }
 
 func (o *h1Origin) dial(ctx context.Context) error {
-	if o.loaded() != nil {
-		return nil
+	if c := o.loaded(); c != nil {
+		buffered := o.br.Buffered() > 0
+		if !buffered && o.quiesce() {
+			return nil
+		}
+		o.kill()
 	}
 	var conn net.Conn
 	var err error
@@ -91,19 +97,48 @@ func (o *h1Origin) dial(ctx context.Context) error {
 	return nil
 }
 
-func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if err := o.dial(ctx); err != nil {
-		return nil, err
+func (o *h1Origin) watch() {
+	done := make(chan bool, 1)
+	o.idle = done
+	c := o.loaded()
+	go func() {
+		var b [1]byte
+		_, err := c.Read(b[:])
+		done <- isTimeout(err)
+	}()
+}
+
+func (o *h1Origin) quiesce() bool {
+	done := o.idle
+	if done == nil {
+		return true
 	}
+	o.idle = nil
+	if c := o.loaded(); c != nil {
+		_ = c.SetReadDeadline(time.Now())
+		alive := <-done
+		_ = c.SetReadDeadline(time.Time{})
+		return alive
+	}
+	<-done
+	return false
+}
+
+func idempotentMethod(method string) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE":
+		return true
+	}
+	return false
+}
+
+func (o *h1Origin) exchange(req *httpx.Request) (*httpx.Response, error) {
 	conn := o.loaded()
 	head, chunked, err := requestWireHead(req, o.via, wireVersion(req.Version))
 	if err != nil {
 		return nil, err
 	}
 	if _, err := conn.Write(head); err != nil {
-		o.kill()
 		return nil, err
 	}
 	if chunked {
@@ -112,16 +147,37 @@ func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Re
 		_, err = conn.Write(req.Body)
 	}
 	if err != nil {
-		o.kill()
 		return nil, err
 	}
-	resp, err := readResponse(o.br, req.Method)
+	return readResponse(o.br, req.Method)
+}
+
+func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	pooled := o.loaded()
+	if err := o.dial(ctx); err != nil {
+		return nil, err
+	}
+	reused := pooled != nil && o.loaded() == pooled
+	resp, err := o.exchange(req)
 	if err != nil {
 		o.kill()
-		return nil, err
+		if !reused || !idempotentMethod(req.Method) {
+			return nil, err
+		}
+		if err := o.dial(ctx); err != nil {
+			return nil, err
+		}
+		if resp, err = o.exchange(req); err != nil {
+			o.kill()
+			return nil, err
+		}
 	}
 	if connectionClose(resp.Version, resp.Headers) {
 		o.kill()
+	} else {
+		o.watch()
 	}
 	return resp, nil
 }
