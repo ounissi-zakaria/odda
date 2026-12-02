@@ -672,14 +672,7 @@ func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 	env2.m.CloseAll()
 }
 
-func TestFormatMSAndNormalize(t *testing.T) {
-	for d, want := range map[time.Duration]string{
-		2 * time.Second: "2000.0", 500 * time.Millisecond: "500.0", 0: "0.0", time.Second + 250*time.Millisecond: "1250.0",
-	} {
-		if got := formatMS(d); got != want {
-			t.Errorf("formatMS(%v) = %s, want %s", d, got, want)
-		}
-	}
+func TestNormalize(t *testing.T) {
 	in := map[string]any{"a": float64(2), "b": []any{float64(1.5), float64(3)}, "c": "x", "d": float64(1e20)}
 	want := map[string]any{"a": 2, "b": []any{1.5, 3}, "c": "x", "d": 1e20}
 	got := normalize(in)

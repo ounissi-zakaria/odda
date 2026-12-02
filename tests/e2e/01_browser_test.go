@@ -312,7 +312,7 @@ func TestWaitForTimesOutWhenNeverTruthy(t *testing.T) {
 	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
 	bid, tid := h.OpenBrowser(fx.Base() + "/")
 	err := h.CallErr("wait_for", map[string]any{"browser_id": bid, "tab_id": tid, "expression": "window.__never__", "timeout": 2})
-	if !strings.Contains(err, "Timeout") || !strings.Contains(err, "2000.0ms") {
+	if !strings.Contains(err, "Timeout after 2s") {
 		t.Fatalf("err = %q", err)
 	}
 }

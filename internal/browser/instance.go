@@ -261,14 +261,6 @@ func isTimeoutError(err error) bool {
 	return errors.As(err, &de) && strings.Contains(de.Name, "Timeout")
 }
 
-func formatMS(d time.Duration) string {
-	f := float64(d) / float64(time.Millisecond)
-	if f == float64(int64(f)) && f < 1e15 && f > -1e15 {
-		return fmt.Sprintf("%d.0", int64(f))
-	}
-	return formatFloat(f)
-}
-
 func (in *instance) runAction(tabID int, verb string, action func() (any, error), convert func(error) error) (any, error) {
 	v, err := action()
 	if err == nil {
@@ -582,7 +574,7 @@ func (in *instance) waitFor(tabID int, expression string, timeout time.Duration)
 		return in.runAction(tabID, "wait-for", func() (any, error) { return page.WaitForFunction(fn, nil, timeout) },
 			func(exc error) error {
 				if isTimeoutError(exc) {
-					return errs.Browser("Timeout after %sms waiting for expression to become truthy", formatMS(timeout))
+					return errs.Browser("Timeout after %gs waiting for expression to become truthy", timeout.Seconds())
 				}
 				return nil
 			})
@@ -717,7 +709,7 @@ func (in *instance) pageFind(tabID int, pattern *regexp.Regexp, boxes bool) (str
 func (in *instance) refConvert(ref, verb string, timeout time.Duration) func(error) error {
 	return func(exc error) error {
 		if isTimeoutError(exc) {
-			return errs.Browser("ref %s did not resolve or become actionable within %sms (the element may have been removed, or it may be disabled or covered by an overlay; take a new snapshot if stale)", ref, formatMS(timeout))
+			return errs.Browser("ref %s did not resolve or become actionable within %gs (the element may have been removed, or it may be disabled or covered by an overlay; take a new snapshot if stale)", ref, timeout.Seconds())
 		}
 		return errs.Browser("%s error: %s", strings.ToUpper(verb[:1])+verb[1:], exc)
 	}

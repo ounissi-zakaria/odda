@@ -141,14 +141,14 @@ func TestNavigateAndEvalAndWaitFor(t *testing.T) {
 	}
 	page.mu.Unlock()
 	_, err = env.m.WaitFor(bid, 1, "window.__never__", 2*time.Second)
-	env.mustErr(t, "Timeout after 2000.0ms waiting for expression to become truthy", err)
+	env.mustErr(t, "Timeout after 2s waiting for expression to become truthy", err)
 	page.mu.Lock()
 	page.waitHook = func(fn string, timeout time.Duration) (any, error) {
 		return nil, &driverError{Name: "TimeoutError", Message: "waiting for function"}
 	}
 	page.mu.Unlock()
 	_, err = env.m.WaitFor(bid, 1, "window.__never__", time.Second)
-	env.mustErr(t, "Timeout after 1000.0ms waiting for expression to become truthy", err)
+	env.mustErr(t, "Timeout after 1s waiting for expression to become truthy", err)
 }
 
 // See ADR-0022.
@@ -622,7 +622,7 @@ func TestPageInteraction(t *testing.T) {
 	page.locatorErr = &driverError{Name: "TimeoutError", Message: "Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator(\"aria-ref=e99\")"}
 	page.mu.Unlock()
 	_, err = env.m.PageClick(bid, 1, "e99", 5*time.Second)
-	env.mustErr(t, "ref e99 did not resolve or become actionable within 5000.0ms (the element may have been removed, or it may be disabled or covered by an overlay; take a new snapshot if stale)", err)
+	env.mustErr(t, "ref e99 did not resolve or become actionable within 5s (the element may have been removed, or it may be disabled or covered by an overlay; take a new snapshot if stale)", err)
 	page.mu.Lock()
 	page.locatorErr = errors.New("Element is not visible")
 	page.mu.Unlock()

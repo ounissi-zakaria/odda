@@ -251,7 +251,7 @@ func TestStaleCloseSparesAnInFlightCall(t *testing.T) {
 	h := StartWithConfig(t, "stale_browser_timeout = 5\n")
 	bid, tid := h.OpenBrowser()
 	err := h.CallErr("wait_for", map[string]any{"browser_id": bid, "tab_id": tid, "expression": "0", "timeout": 12})
-	if !strings.Contains(err, "Timeout after 12000.0ms") {
+	if !strings.Contains(err, "Timeout after 12s") {
 		t.Fatalf("wait_for: %q", err)
 	}
 	if browserStates(h)[bid] != "open" {
