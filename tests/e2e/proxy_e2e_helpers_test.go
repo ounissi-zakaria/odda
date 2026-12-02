@@ -3,21 +3,15 @@ package e2e
 // See ADR-0018, ADR-0024, ADR-0041.
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/ounissi-zakaria/odda/internal/config"
-	oddamcp "github.com/ounissi-zakaria/odda/internal/mcp"
 	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
@@ -25,41 +19,8 @@ import (
 // the returned func shuts the session down (also registered as cleanup).
 func startAt(t *testing.T, dataDir, cfgHome string) (*Harness, func()) {
 	t.Helper()
-	cfg, err := config.Load(nil, filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
-	if err != nil {
-		t.Fatalf("config: %v", err)
-	}
-	st, err := oddamcp.NewState(cfg, dataDir, cfgHome)
-	if err != nil {
-		t.Fatalf("session boot: %v", err)
-	}
-	h := &Harness{T: t, Ctx: context.Background(), DataDir: dataDir, CfgHome: cfgHome, state: st}
-	server := oddamcp.NewServer(st)
-	ct, stt := mcp.NewInMemoryTransports()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = server.Run(ctx, stt)
-	}()
-	client := mcp.NewClient(&mcp.Implementation{Name: "odda-e2e", Version: "0"}, nil)
-	session, err := client.Connect(ctx, ct, nil)
-	if err != nil {
-		cancel()
-		t.Fatalf("connect: %v", err)
-	}
-	h.session = session
-	var once sync.Once
-	shutdown := func() {
-		once.Do(func() {
-			session.Close()
-			cancel()
-			<-done
-			st.Close()
-		})
-	}
-	t.Cleanup(shutdown)
-	return h, shutdown
+	h := StartOn(t, dataDir, cfgHome)
+	return h, h.Shutdown
 }
 
 func newConfigHome(t *testing.T) string {

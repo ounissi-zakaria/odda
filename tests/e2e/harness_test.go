@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ type Harness struct {
 	session  *mcp.ClientSession
 	state    *oddaState
 	proxyURL string
+	shutdown func()
 }
 
 type oddaState = oddamcp.State
@@ -57,20 +59,27 @@ func Start(t *testing.T) *Harness { return StartWithConfig(t, "") }
 
 func StartWithConfig(t *testing.T, toml string) *Harness {
 	t.Helper()
-	h := &Harness{T: t, Ctx: context.Background(), DataDir: t.TempDir(), CfgHome: e2efix.TempConfigHome(t)}
+	dataDir := t.TempDir()
 	if toml != "" {
-		os.MkdirAll(filepath.Join(h.DataDir, ".odda"), 0o755)
-		os.WriteFile(filepath.Join(h.DataDir, ".odda", "config.toml"), []byte(toml), 0o644)
+		os.MkdirAll(filepath.Join(dataDir, ".odda"), 0o755)
+		os.WriteFile(filepath.Join(dataDir, ".odda", "config.toml"), []byte(toml), 0o644)
 	}
-	cfg, err := config.Load(nil, filepath.Join(h.CfgHome, "config.toml"), filepath.Join(h.DataDir, ".odda", "config.toml"))
+	return StartOn(t, dataDir, e2efix.TempConfigHome(t))
+}
+
+// StartOn boots a session over an existing data dir, the way a restart
+// does; Shutdown (also registered as cleanup) tears it down once.
+func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
+	t.Helper()
+	cfg, err := config.Load(nil, filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
-	st, err := oddamcp.NewState(cfg, h.DataDir, h.CfgHome)
+	st, err := oddamcp.NewState(cfg, dataDir, cfgHome)
 	if err != nil {
 		t.Fatalf("session boot: %v", err)
 	}
-	h.state = st
+	h := &Harness{T: t, Ctx: context.Background(), DataDir: dataDir, CfgHome: cfgHome, state: st}
 	server := oddamcp.NewServer(st)
 	ct, stt := mcp.NewInMemoryTransports()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -86,14 +95,20 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 		t.Fatalf("connect: %v", err)
 	}
 	h.session = session
-	t.Cleanup(func() {
-		session.Close()
-		cancel()
-		<-done
-		st.Close()
-	})
+	var once sync.Once
+	h.shutdown = func() {
+		once.Do(func() {
+			session.Close()
+			cancel()
+			<-done
+			st.Close()
+		})
+	}
+	t.Cleanup(h.Shutdown)
 	return h
 }
+
+func (h *Harness) Shutdown() { h.shutdown() }
 
 func StartSubprocess(t *testing.T) *Harness {
 	t.Helper()

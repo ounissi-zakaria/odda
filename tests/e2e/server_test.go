@@ -57,8 +57,8 @@ type skillManifest struct {
 }
 
 type skillEntry struct {
-	URI         string         `json:"uri"`
-	Frontmatter map[string]any `json:"frontmatter"`
+	URI         string          `json:"uri"`
+	Frontmatter map[string]any  `json:"frontmatter"`
 	Resources   []skillManifest `json:"resources"`
 }
 
