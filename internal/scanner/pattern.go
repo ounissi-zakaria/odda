@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dlclark/regexp2/v2"
 )
@@ -16,11 +17,15 @@ const matchTimeout = 5 * time.Second
 var errMatchTimeout = errors.New("match timed out")
 
 type Pattern struct {
-	Source string
-	expr   string
-	gates  gate
-	re     *regexp.Regexp
-	r2     *regexp2.Regexp
+	Source    string
+	expr      string
+	gates     gate
+	weak      gate
+	multiline bool
+	re        *regexp.Regexp
+	anch      *regexp.Regexp
+	r2        *regexp2.Regexp
+	anch2     *regexp2.Regexp
 }
 
 func CompilePattern(src string) (*Pattern, error) {
@@ -33,6 +38,10 @@ func CompileMultiline(src string) (*Pattern, error) {
 
 func compilePattern(src string, multiline bool) (*Pattern, error) {
 	g := literalGates(src)
+	weak := g
+	if weak == nil {
+		weak = literalGatesMin(src, 2)
+	}
 	re2Src, r2Src := translatePattern(src)
 	expr := re2Src
 	opts := []regexp2.CompileOption{}
@@ -40,16 +49,40 @@ func compilePattern(src string, multiline bool) (*Pattern, error) {
 		expr = "(?m)" + re2Src
 		opts = append(opts, regexp2.Multiline)
 	}
+	ml := multiline || startsMultiline(src)
 	re, reErr := regexp.Compile(expr)
 	if reErr == nil {
-		return &Pattern{Source: src, expr: expr, gates: g, re: re}, nil
+		anch, _ := regexp.Compile(`\A(?:` + expr + `)`)
+		return &Pattern{Source: src, expr: expr, gates: g, weak: weak, multiline: ml, re: re, anch: anch}, nil
 	}
 	r2, r2Err := regexp2.Compile(r2Src, opts...)
 	if r2Err != nil {
 		return nil, fmt.Errorf("invalid pattern %q: %v", src, r2Err)
 	}
+	anch2, _ := regexp2.Compile(`\A(?:`+r2Src+`)`, opts...)
 	r2.MatchTimeout = matchTimeout
-	return &Pattern{Source: src, expr: expr, gates: g, r2: r2}, nil
+	if anch2 != nil {
+		anch2.MatchTimeout = matchTimeout
+	}
+	return &Pattern{Source: src, expr: expr, gates: g, weak: weak, multiline: ml, r2: r2, anch2: anch2}, nil
+}
+
+func startsMultiline(src string) bool {
+	for strings.HasPrefix(src, "(?") {
+		end := strings.IndexByte(src, ')')
+		if end < 0 {
+			return false
+		}
+		flags := src[2:end]
+		if strings.ContainsAny(flags, ":=") {
+			return false
+		}
+		if on, off, _ := strings.Cut(flags, "-"); strings.ContainsRune(on, 'm') && !strings.ContainsRune(off, 'm') {
+			return true
+		}
+		src = src[end+1:]
+	}
+	return false
 }
 
 func translatePattern(src string) (re2, r2 string) {
@@ -145,7 +178,18 @@ func isDigits(s string) bool {
 }
 
 func (p *Pattern) PassesGates(text string) bool {
-	return passGates(p.gates, func(lit gateLiteral) bool { return containsGate(text, lit) })
+	var folded string
+	haveFolded := false
+	return passGates(p.gates, func(lit gateLiteral) bool {
+		if !lit.folded {
+			return strings.Contains(text, lit.text)
+		}
+		if !haveFolded {
+			folded = foldText(text)
+			haveFolded = true
+		}
+		return strings.Contains(folded, lit.text)
+	})
 }
 
 type byteSpan struct{ start, end int }
@@ -173,6 +217,59 @@ func (p *Pattern) findAllByte(text string) ([]byteSpan, error) {
 	return spans, nil
 }
 
+func (p *Pattern) findAllFrom(text, folded string, lit gateLiteral) ([]byteSpan, error) {
+	hay := text
+	if lit.folded {
+		if folded == "" && text != "" {
+			return p.findAllByte(text)
+		}
+		hay = folded
+	}
+	var spans []byteSpan
+	lastEnd := 0
+	for off := 0; off < len(hay); {
+		i := strings.Index(hay[off:], lit.text)
+		if i < 0 {
+			break
+		}
+		start := off + i
+		off = start + 1
+		if start < lastEnd {
+			continue
+		}
+		if lit.lineStart && start > 0 && !(p.multiline && text[start-1] == '\n') {
+			continue
+		}
+		s, e, ok, err := p.matchAt(text, start)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		spans = append(spans, byteSpan{s, e})
+		lastEnd = e
+	}
+	return spans, nil
+}
+
+func (p *Pattern) matchAt(text string, start int) (int, int, bool, error) {
+	rest := text[start:]
+	if p.re != nil {
+		idx := p.anch.FindStringSubmatchIndex(rest)
+		if idx == nil {
+			return 0, 0, false, nil
+		}
+		return start + idx[0], start + idx[1], true, nil
+	}
+	m, err := p.anch2.FindStringMatch(rest)
+	if err != nil || m == nil {
+		return 0, 0, false, matchErr(err)
+	}
+	bend := runeByte(rest, m.RuneLength)
+	return start, start + bend, true, nil
+}
+
 func (p *Pattern) FindAll(text string) ([]Span, error) {
 	bs, err := p.findAllByte(text)
 	if err != nil {
@@ -193,18 +290,12 @@ type PatternMatch struct {
 	bend   int
 	re     []int
 	r2     *regexp2.Match
-	off    *offsets
 }
 
-func (m *PatternMatch) offsets() *offsets {
-	if m.off == nil {
-		m.off = newOffsets(m.text)
-	}
-	return m.off
+func (m *PatternMatch) Start() int { return utf8.RuneCountInString(m.text[:m.bstart]) }
+func (m *PatternMatch) End() int {
+	return m.Start() + utf8.RuneCountInString(m.text[m.bstart:m.bend])
 }
-
-func (m *PatternMatch) Start() int { return m.offsets().toRune(m.bstart) }
-func (m *PatternMatch) End() int   { return m.offsets().toRune(m.bend) }
 func (m *PatternMatch) Span() Span { return Span{m.Start(), m.End()} }
 func (m *PatternMatch) Text() string {
 	return m.text[m.bstart:m.bend]
@@ -261,21 +352,33 @@ func (p *Pattern) Search(text string) (*PatternMatch, error) {
 	if err != nil || m == nil {
 		return nil, matchErr(err)
 	}
-	off := newOffsets(text)
-	return &PatternMatch{p: p, text: text, bstart: off.toByte(m.RuneIndex), bend: off.toByte(m.RuneIndex + m.RuneLength), r2: m, off: off}, nil
+	bstart := runeByte(text, m.RuneIndex)
+	return &PatternMatch{p: p, text: text, bstart: bstart, bend: runeByte(text[bstart:], m.RuneLength) + bstart, r2: m}, nil
+}
+
+func runeByte(text string, runeIndex int) int {
+	if runeIndex <= 0 {
+		return 0
+	}
+	if isASCII(text) {
+		return min(runeIndex, len(text))
+	}
+	pos := 0
+	for count := 0; count < runeIndex && pos < len(text); count++ {
+		_, size := utf8.DecodeRuneInString(text[pos:])
+		pos += size
+	}
+	return pos
 }
 
 func (p *Pattern) Match(text string, pos int) (*PatternMatch, error) {
-	off := newOffsets(text)
-	if pos < 0 || pos > off.runeCount() {
+	if pos > utf8.RuneCountInString(text) {
 		return nil, nil
 	}
-	bpos := off.toByte(pos)
-	if bpos > len(text) {
-		return nil, nil
-	}
+	bpos := runeByte(text, pos)
+	rest := text[bpos:]
 	if p.re != nil {
-		idx := p.re.FindStringSubmatchIndex(text[bpos:])
+		idx := p.anch.FindStringSubmatchIndex(rest)
 		if idx == nil {
 			return nil, nil
 		}
@@ -285,14 +388,12 @@ func (p *Pattern) Match(text string, pos int) (*PatternMatch, error) {
 				idx[i] += bpos
 			}
 		}
-		return &PatternMatch{p: p, text: text, bstart: idx[0], bend: idx[1], re: idx, off: off}, nil
+		return &PatternMatch{p: p, text: text, bstart: idx[0], bend: idx[1], re: idx}, nil
 	}
-	m, err := p.r2.FindStringMatchStartingAt(text, bpos)
+	m, err := p.anch2.FindStringMatch(rest)
 	if err != nil || m == nil {
 		return nil, matchErr(err)
 	}
-	if m.RuneIndex != pos {
-		return nil, nil
-	}
-	return &PatternMatch{p: p, text: text, bstart: bpos, bend: off.toByte(pos + m.RuneLength), r2: m, off: off}, nil
+	bend := runeByte(rest, m.RuneLength) + bpos
+	return &PatternMatch{p: p, text: text, bstart: bpos, bend: bend, r2: m}, nil
 }

@@ -16,10 +16,9 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
-const (
-	loadTimeout = 5 * time.Second
-	scanTimeout = 5 * time.Second
-)
+const loadTimeout = 5 * time.Second
+
+var scanTimeout = 5 * time.Second
 
 var errTimeout = errors.New("timed out")
 
@@ -40,6 +39,7 @@ type env struct {
 type Slot struct {
 	name     string
 	filename string
+	dir      string
 	prog     *goja.Program
 	mu       sync.Mutex
 	cond     *sync.Cond
@@ -48,21 +48,28 @@ type Slot struct {
 	closed   bool
 }
 
-func (s *Slot) Dir() string { return filepath.Dir(s.filename) }
+func (s *Slot) Dir() string { return s.dir }
 
 func maxEnvs() int {
 	return max(1, min(runtime.NumCPU(), 4))
 }
 
 func LoadSlot(name, source, filename string) ([]*scanner.Rule, *Slot, error) {
+	return LoadSlotFrom(name, source, filename, "")
+}
+
+func LoadSlotFrom(name, source, filename, assetDir string) ([]*scanner.Rule, *Slot, error) {
 	if err := checkSlotName(name); err != nil {
 		return nil, nil, err
 	}
 	prog, err := goja.Compile(filename, source, false)
 	if err != nil {
-		return nil, nil, loadFailure(name, err)
+		return nil, nil, loadFailure(name, unwrap(err))
 	}
-	s := &Slot{name: name, filename: filename, prog: prog}
+	if assetDir == "" {
+		assetDir = filepath.Dir(filename)
+	}
+	s := &Slot{name: name, filename: filename, dir: assetDir, prog: prog}
 	s.cond = sync.NewCond(&s.mu)
 	e, rules, err := s.load()
 	if err != nil {
@@ -145,14 +152,19 @@ func (s *Slot) scan(index int, rule *scanner.Rule, view *scanner.FlowView, bodyS
 	return findings, err
 }
 
+type jsError struct{ name, msg string }
+
+func (e *jsError) Error() string { return e.name + ": " + e.msg }
+
 func loadFailure(name string, err error) error {
-	if exc, ok := err.(*goja.Exception); ok {
-		return fmt.Errorf("Failed to load rule slot '%s': %s: %s", name, excName(exc), excMessage(exc))
-	}
-	if errors.Is(err, errTimeout) {
+	var js *jsError
+	switch {
+	case errors.As(err, &js):
+		return fmt.Errorf("Failed to load rule slot '%s': %s: %s", name, js.name, js.msg)
+	case errors.Is(err, errTimeout):
 		return fmt.Errorf("Failed to load rule slot '%s': Error: timed out", name)
 	}
-	return fmt.Errorf("Failed to load rule slot '%s': Error: %s", name, err.Error())
+	return err
 }
 
 func excName(exc *goja.Exception) string {
@@ -170,21 +182,28 @@ func excMessage(exc *goja.Exception) string {
 			return m.String()
 		}
 	}
-	return strings.TrimSpace(exc.String())
+	if v := exc.Value(); v != nil {
+		return strings.TrimSpace(v.String())
+	}
+	return ""
 }
 
 func unwrap(err error) error {
-	if exc, ok := err.(*goja.Exception); ok {
-		return fmt.Errorf("%s: %s", excName(exc), excMessage(exc))
-	}
-	if errors.Is(err, errTimeout) {
+	var (
+		exc *goja.Exception
+		syn *goja.CompilerSyntaxError
+	)
+	switch {
+	case errors.As(err, &exc):
+		return &jsError{excName(exc), excMessage(exc)}
+	case errors.As(err, &syn):
+		return &jsError{"SyntaxError", strings.TrimPrefix(syn.Error(), "SyntaxError: ")}
+	case errors.Is(err, errTimeout):
 		return errTimeout
 	}
 	return err
 }
 
-// guarded runs fn with the interrupt timer armed; a timer that fired during
-// the run is reported as a timeout so the env is never reused.
 func (e *env) guarded(d time.Duration, fn func() error) error {
 	timer := time.AfterFunc(d, func() { e.rt.Interrupt(errTimeout) })
 	err := fn()
@@ -205,10 +224,7 @@ func (s *Slot) load() (*env, []*scanner.Rule, error) {
 		if _, err := rt.RunProgram(s.prog); err != nil {
 			return unwrap(err)
 		}
-		rulesVal, err := rt.RunString("RULES")
-		if err != nil {
-			return unwrap(err)
-		}
+		rulesVal := rt.Get("RULES")
 		if rulesVal == nil || goja.IsUndefined(rulesVal) || goja.IsNull(rulesVal) {
 			return fmt.Errorf("Rule slot '%s' defines no module-level RULES list", s.name)
 		}
@@ -232,8 +248,9 @@ func (s *Slot) load() (*env, []*scanner.Rule, error) {
 				e.scanners[i] = jsRule{scan: fn, hasScan: true}
 			}
 		}
-		rules, err = buildRules(e)
-		return err
+		var buildErr error
+		rules, buildErr = buildRules(e)
+		return buildErr
 	})
 	if err != nil {
 		return nil, nil, err
@@ -271,14 +288,11 @@ func (e *env) runScan(index int, rule *scanner.Rule, view *scanner.FlowView, bod
 }
 
 func recovered(r any) error {
-	if exc, ok := r.(*goja.Exception); ok {
-		return fmt.Errorf("%s: %s", excName(exc), excMessage(exc))
+	switch r := r.(type) {
+	case *goja.Exception:
+		return &jsError{excName(r), excMessage(r)}
+	case error:
+		return unwrap(r)
 	}
-	if err, ok := r.(error); ok {
-		if errors.Is(err, errTimeout) {
-			return errTimeout
-		}
-		return err
-	}
-	return fmt.Errorf("%v", r)
+	return &jsError{"Error", fmt.Sprint(r)}
 }

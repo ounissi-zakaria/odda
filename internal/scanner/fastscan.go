@@ -18,6 +18,8 @@ type fastScan struct {
 	raw       *acDFA
 	fold      *acDFA
 	gates     []idGate
+	weak      []idGate
+	prefixes  []gateLiteral
 	combined  *regexp.Regexp
 	ungatedRE []int
 	ungatedR2 []int
@@ -85,7 +87,6 @@ func newFastScan(pats []*Pattern) *fastScan {
 		return f
 	}
 	gi := &gateIndexer{raw: newACBuilder(), fold: newACBuilder()}
-	f.gates = make([]idGate, len(pats))
 	var combined []string
 	for i, p := range pats {
 		if p.gates == nil {
@@ -102,10 +103,24 @@ func newFastScan(pats []*Pattern) *fastScan {
 		}
 	}
 	gi.foldBase = len(gi.raw.ids)
+	f.gates = make([]idGate, len(pats))
+	f.weak = make([]idGate, len(pats))
+	f.prefixes = make([]gateLiteral, len(pats))
 	for i, p := range pats {
 		if p.gates != nil {
 			f.gates[i] = gi.convert(p.gates)
+			if _, alternation := p.gates.(oneGate); !alternation {
+				f.prefixes[i], _ = prefixLiteral(p.gates)
+			}
+			continue
 		}
+		if p.weak == nil {
+			continue
+		}
+		for _, lit := range collectLiterals(p.weak, nil) {
+			gi.builder(lit.folded).add(lit.text)
+		}
+		f.weak[i] = gi.convert(p.weak)
 	}
 	f.raw = gi.raw.build(0)
 	if len(gi.fold.ids) > 0 {
@@ -138,14 +153,24 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 	}
 	present := make([]bool, f.raw.count+foldCount(f.fold))
 	f.raw.scan(text, present)
+	var folded string
 	if f.fold != nil {
-		f.fold.scan(foldText(text), present)
+		folded = foldText(text)
+		f.fold.scan(folded, present)
 	}
 	run := func(i int) error {
 		if scanHook != nil {
 			scanHook(f.pats[i])
 		}
-		spans, err := f.pats[i].findAllByte(text)
+		var (
+			spans []byteSpan
+			err   error
+		)
+		if f.prefixes[i].text != "" {
+			spans, err = f.pats[i].findAllFrom(text, folded, f.prefixes[i])
+		} else {
+			spans, err = f.pats[i].findAllByte(text)
+		}
 		if err != nil {
 			return matchErr(err)
 		}
@@ -160,7 +185,8 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 			return nil, err
 		}
 	}
-	if f.combined != nil && f.combined.FindStringIndex(text) != nil {
+	possible := func(i int) bool { return f.weak[i] == nil || passIDGates(f.weak[i], present) }
+	if f.combined != nil && f.anyPossible(f.ungatedRE, possible) && f.combined.FindStringIndex(text) != nil {
 		for _, i := range f.ungatedRE {
 			if err := run(i); err != nil {
 				return nil, err
@@ -168,9 +194,20 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 		}
 	}
 	for _, i := range f.ungatedR2 {
-		if err := run(i); err != nil {
-			return nil, err
+		if possible(i) {
+			if err := run(i); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return results, nil
+}
+
+func (f *fastScan) anyPossible(indices []int, possible func(int) bool) bool {
+	for _, i := range indices {
+		if possible(i) {
+			return true
+		}
+	}
+	return false
 }

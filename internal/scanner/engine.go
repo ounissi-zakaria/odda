@@ -53,6 +53,7 @@ type Scanner struct {
 	notify  chan struct{}
 
 	orderMu sync.Mutex
+	drained sync.Cond
 	nextSeq int
 	pending map[int][]Finding
 }
@@ -65,8 +66,20 @@ func New(dataDir string) *Scanner {
 		pending:      map[int][]Finding{},
 		nextSeq:      1,
 	}
+	s.drained.L = &s.orderMu
 	s.epoch.Store(newRulesetEpoch(nil, 0))
 	return s
+}
+
+func (s *Scanner) Flush() {
+	s.queueMu.Lock()
+	last := s.seq
+	s.queueMu.Unlock()
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	for s.nextSeq <= last {
+		s.drained.Wait()
+	}
 }
 
 func (s *Scanner) Observe(rec flowstore.Record) {
@@ -199,6 +212,7 @@ func (s *Scanner) commit(seq int, findings []Finding) {
 		for i := range f {
 			s.emit(&f[i])
 		}
+		s.drained.Broadcast()
 	}
 }
 
@@ -522,7 +536,7 @@ func (s *Scanner) scanRule(rule *Rule, view *FlowView, epoch *rulesetEpoch, dige
 	bodySpans := stage.corpusSpans[index]
 	if digest == nil {
 		findings, err := rule.Scan(view, bodySpans)
-		return findings, true, err
+		return findings, findings != nil, err
 	}
 	key := scanKey{epoch: epoch.serial, digest: bytesToDigest(digest), facet: view.DatasetFacet(), rule: index}
 	if cached, ok := epoch.memo.get(epoch.memo.scan, key); ok {
@@ -543,7 +557,7 @@ func (s *Scanner) scanRule(rule *Rule, view *FlowView, epoch *rulesetEpoch, dige
 	if findings != nil && view.datasetPure(reads) {
 		epoch.memo.put(epoch.memo.scan, key, findings, findingsSize(findings))
 	}
-	return findings, true, nil
+	return findings, findings != nil, nil
 }
 
 func (s *Scanner) match(rule *Rule, view *FlowView, stage *bodyStage, index int) ([]Evidence, error) {

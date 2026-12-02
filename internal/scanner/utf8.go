@@ -113,12 +113,7 @@ func newOffsets(text string) *offsets {
 }
 
 func isASCII(s string) bool {
-	for i := range len(s) {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(s) == len(s)
 }
 
 func (o *offsets) strideStart(k int) int {

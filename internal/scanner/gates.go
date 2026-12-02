@@ -10,8 +10,10 @@ import (
 const gateMinLiteral = 3
 
 type gateLiteral struct {
-	text   string
-	folded bool
+	text      string
+	folded    bool
+	prefix    bool
+	lineStart bool
 }
 
 type gate interface{ isGate() }
@@ -65,7 +67,11 @@ func collectLiterals(g gate, out []gateLiteral) []gateLiteral {
 }
 
 func literalGates(src string) gate {
-	p := &gateParser{s: src}
+	return literalGatesMin(src, gateMinLiteral)
+}
+
+func literalGatesMin(src string, minLit int) gate {
+	p := &gateParser{s: src, atStart: true, minLit: minLit}
 	g := p.alternation()
 	if g == nil || len(collectLiterals(g, nil)) == 0 {
 		return nil
@@ -73,28 +79,38 @@ func literalGates(src string) gate {
 	return g
 }
 
-func containsGate(text string, lit gateLiteral) bool {
-	if lit.folded {
-		return strings.Contains(foldText(text), lit.text)
-	}
-	return strings.Contains(text, lit.text)
+type gateParser struct {
+	s       string
+	i       int
+	ci      bool
+	x       bool
+	atStart bool
+	minLit  int
 }
 
-type gateParser struct {
-	s  string
-	i  int
-	ci bool
-	x  bool
+func prefixLiteral(g gate) (gateLiteral, bool) {
+	switch x := g.(type) {
+	case litGate:
+		if x.prefix {
+			return gateLiteral(x), true
+		}
+	case allGate:
+		return prefixLiteral(x[0])
+	}
+	return gateLiteral{}, false
 }
 
 type concatState struct {
-	run      []rune
-	runCI    bool
-	children []gate
+	run       []rune
+	runCI     bool
+	children  []gate
+	atStart   bool
+	lineStart bool
+	minLit    int
 }
 
 func (cs *concatState) flush() {
-	if len(cs.run) >= gateMinLiteral {
+	if len(cs.run) >= cs.minLit {
 		lit := string(cs.run)
 		if cs.runCI {
 			if !isASCII(lit) {
@@ -103,7 +119,7 @@ func (cs *concatState) flush() {
 			}
 			lit = foldText(lit)
 		}
-		cs.children = append(cs.children, litGate{text: lit, folded: cs.runCI})
+		cs.children = append(cs.children, litGate{text: lit, folded: cs.runCI, prefix: cs.atStart, lineStart: cs.atStart && cs.lineStart})
 	}
 	cs.run = cs.run[:0]
 }
@@ -138,7 +154,8 @@ func (p *gateParser) alternation() gate {
 }
 
 func (p *gateParser) concat() gate {
-	cs := &concatState{run: make([]rune, 0, 16)}
+	cs := &concatState{run: make([]rune, 0, 16), atStart: p.atStart, minLit: p.minLit}
+	p.atStart = false
 	for p.i < len(p.s) {
 		c := p.s[p.i]
 		if c == '|' || c == ')' {
@@ -155,6 +172,7 @@ func (p *gateParser) concat() gate {
 				continue
 			}
 			cs.flush()
+			cs.atStart = false
 			ci, x := p.ci, p.x
 			g := p.group()
 			p.ci, p.x = ci, x
@@ -163,10 +181,18 @@ func (p *gateParser) concat() gate {
 			}
 		case '[':
 			cs.flush()
+			cs.atStart = false
 			p.class()
 			p.quantifier()
-		case '.', '^', '$':
+		case '^':
 			cs.flush()
+			if cs.atStart {
+				cs.lineStart = true
+			}
+			p.i++
+		case '.', '$':
+			cs.flush()
+			cs.atStart = false
 			p.i++
 			p.quantifier()
 		case '\\':
@@ -174,21 +200,25 @@ func (p *gateParser) concat() gate {
 			if kind == atomLiteral {
 				if p.quantifier() >= 0 {
 					cs.flush()
+					cs.atStart = false
 				} else {
 					cs.run = append(cs.run, r)
 					cs.runCI = p.ci
 				}
 			} else {
 				cs.flush()
+				cs.atStart = false
 				p.quantifier()
 			}
 		case '*', '+', '?':
 			p.i++
 			p.quantifierSuffix()
 			cs.flush()
+			cs.atStart = false
 		case '{':
 			if p.quantifier() >= 0 {
 				cs.flush()
+				cs.atStart = false
 				continue
 			}
 			p.plain(cs)
@@ -220,6 +250,7 @@ func (p *gateParser) plain(cs *concatState) {
 	p.i += size
 	if p.quantifier() >= 0 {
 		cs.flush()
+		cs.atStart = false
 		return
 	}
 	cs.run = append(cs.run, r)

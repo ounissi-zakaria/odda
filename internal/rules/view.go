@@ -65,14 +65,11 @@ func (e *env) optInt(i int, present bool) goja.Value {
 }
 
 func (e *env) pairs(pairs []scanner.Pair) goja.Value {
-	out := e.rt.NewArray(len(pairs))
+	out := make([]any, len(pairs))
 	for i, p := range pairs {
-		pair := e.rt.NewArray(2)
-		pair.Set("0", p.Name)
-		pair.Set("1", p.Value)
-		out.Set(fmt.Sprint(i), pair)
+		out[i] = e.rt.NewArray(e.rt.ToValue(p.Name), e.rt.ToValue(p.Value))
 	}
-	return out
+	return e.rt.NewArray(out...)
 }
 
 func (e *env) buildView(v *scanner.FlowView) *goja.Object {
@@ -103,18 +100,9 @@ func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 	o.Set("record", record)
 	o.Set("dataset_facet", func(goja.FunctionCall) goja.Value {
 		f := v.DatasetFacet()
-		out := rt.NewArray(10)
-		out.Set("0", rt.ToValue(f.Method))
-		out.Set("1", rt.ToValue(f.Scheme))
-		out.Set("2", rt.ToValue(f.Host))
-		out.Set("3", rt.ToValue(f.Port))
-		out.Set("4", rt.ToValue(f.Path))
-		out.Set("5", e.optString(f.BrowserID, f.HasBrowser))
-		out.Set("6", e.optInt(f.StatusCode, f.HasStatus))
-		out.Set("7", e.optString(f.Error, f.HasError))
-		out.Set("8", rt.ToValue(f.Suffix))
-		out.Set("9", e.optString(f.Headers, f.HasHeaders))
-		return out
+		return rt.NewArray(rt.ToValue(f.Method), rt.ToValue(f.Scheme), rt.ToValue(f.Host), rt.ToValue(f.Port), rt.ToValue(f.Path),
+			e.optString(f.BrowserID, f.HasBrowser), e.optInt(f.StatusCode, f.HasStatus), e.optString(f.Error, f.HasError),
+			rt.ToValue(f.Suffix), e.optString(f.Headers, f.HasHeaders))
 	})
 	e.accessor(o, "request", func() goja.Value {
 		s, err := v.Request()
@@ -193,22 +181,19 @@ func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 }
 
 func (e *env) buildSpans(bodySpans [][]scanner.Span) goja.Value {
-	out := e.rt.NewArray(len(bodySpans))
+	out := make([]any, len(bodySpans))
 	for i, row := range bodySpans {
 		if row == nil {
-			out.Set(fmt.Sprint(i), goja.Null())
+			out[i] = goja.Null()
 			continue
 		}
-		inner := e.rt.NewArray(len(row))
+		inner := make([]any, len(row))
 		for j, span := range row {
-			pair := e.rt.NewArray(2)
-			pair.Set("0", span.Start)
-			pair.Set("1", span.End)
-			inner.Set(fmt.Sprint(j), pair)
+			inner[j] = e.rt.NewArray(e.rt.ToValue(span.Start), e.rt.ToValue(span.End))
 		}
-		out.Set(fmt.Sprint(i), inner)
+		out[i] = e.rt.NewArray(inner...)
 	}
-	return out
+	return e.rt.NewArray(out...)
 }
 
 func (e *env) findings(result goja.Value, rule *scanner.Rule, flowID string) ([]scanner.Finding, error) {

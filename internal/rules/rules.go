@@ -143,14 +143,18 @@ func installAssets(rulesDir, name, sourceFile string) ([]string, error) {
 	}
 	var copied []string
 	for _, e := range entries {
-		if e.IsDir() || e.Type()&os.ModeSymlink != 0 || strings.EqualFold(filepath.Ext(e.Name()), ".js") {
+		if ext := filepath.Ext(e.Name()); ext == ".js" || ext == ".py" {
+			continue
+		}
+		info, err := os.Stat(filepath.Join(src, e.Name()))
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(src, e.Name()))
 		if err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, info.Mode().Perm()); err != nil {
 			return nil, err
 		}
 		copied = append(copied, e.Name())
@@ -181,7 +185,7 @@ func listSlots(rulesDir string) []slotInfo {
 	}
 	var slots []slotInfo
 	for _, e := range entries {
-		if !e.IsDir() {
+		if info, err := os.Stat(filepath.Join(rulesDir, e.Name())); err != nil || !info.IsDir() {
 			continue
 		}
 		info, err := os.Stat(filepath.Join(rulesDir, e.Name(), RuleFilename))
@@ -209,11 +213,19 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !force && nameExists(m.dirs[scope], name) {
+		return nil, fmt.Errorf("Rule slot '%s' already installed. Use force to overwrite.", name)
+	}
 	path := rulePath(m.dirs[scope], name)
-	rules, slot, err := LoadSlot(name, source, path)
+	assetDir := ""
+	if file != "" {
+		assetDir = filepath.Dir(file)
+	}
+	rules, slot, err := LoadSlotFrom(name, source, path, assetDir)
 	if err != nil {
 		return nil, fmt.Errorf("%s\nA rule file must look like:\n%s", err.Error(), RuleFileSkeleton)
 	}
+	slot.dir = filepath.Dir(path)
 	if err := m.rejectIDCollisions(scope, name, rules); err != nil {
 		slot.Close()
 		return nil, err
@@ -250,7 +262,7 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 func (m *Manager) Remove(name, scope string) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !nameExists(m.dirs[scope], name) {
+	if checkSlotName(name) != nil || !nameExists(m.dirs[scope], name) {
 		return nil, errors.New(m.removeRefusal(name, scope))
 	}
 	state := m.slots[scope][name]
@@ -533,8 +545,12 @@ func (m *Manager) sync() error {
 		}
 	}
 	var added []*scanner.Rule
-	for id, rule := range desired {
-		if cur, ok := m.active[id]; !ok || cur != rule {
+	for _, item := range m.iterRules() {
+		rule, ok := desired[item.rule.ID]
+		if !ok {
+			continue
+		}
+		if cur, ok := m.active[item.rule.ID]; !ok || cur != rule {
 			added = append(added, rule)
 		}
 	}
@@ -618,7 +634,7 @@ func (m *Manager) rejectIDCollisions(scope, name string, rules []*scanner.Rule) 
 				continue
 			}
 			if other.rule.ID == rule.ID {
-				return errors.New(collisionMessage(rule.ID, scope, other.slot))
+				return errors.New(collisionMessage(rule.ID, other.scope, other.slot))
 			}
 		}
 	}
@@ -697,16 +713,19 @@ func loadDisabledEntries(disabledDir string, m *Manager) map[entry]struct{} {
 			logger.Printf("ERROR Skipping corrupt disable entry '%s'", item.Name())
 			continue
 		}
-		var doc struct {
-			Kind  any `json:"kind"`
-			Value any `json:"value"`
-		}
+		var doc map[string]any
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			logger.Printf("ERROR Skipping corrupt disable entry '%s'", item.Name())
 			continue
 		}
-		kind, kOK := doc.Kind.(string)
-		value, vOK := doc.Value.(string)
+		kind, kOK := doc["kind"].(string)
+		value, vOK := doc["value"].(string)
+		if _, hasKind := doc["kind"]; !hasKind {
+			kOK = false
+		}
+		if _, hasValue := doc["value"]; !hasValue {
+			vOK = false
+		}
 		if !kOK || !vOK {
 			logger.Printf("ERROR Skipping disable entry '%s': kind/value must be strings", item.Name())
 			continue

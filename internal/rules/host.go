@@ -145,11 +145,11 @@ func (e *env) wrapPattern(p *scanner.Pattern) *goja.Object {
 	e.pats[o] = p
 	o.Set("source", p.Source)
 	names := p.GroupNames()
-	arr := e.rt.NewArray(len(names))
+	groups := make([]any, len(names))
 	for i, n := range names {
-		arr.Set(fmt.Sprint(i), n)
+		groups[i] = e.rt.ToValue(n)
 	}
-	o.Set("group_names", arr)
+	o.Set("group_names", e.rt.NewArray(groups...))
 	o.Set("search", func(call goja.FunctionCall) goja.Value {
 		text, ok := asString(call.Argument(0))
 		if !ok {
@@ -187,17 +187,17 @@ func (e *env) wrapPattern(p *scanner.Pattern) *goja.Object {
 		if err != nil {
 			panic(e.rt.NewGoError(err))
 		}
-		out := e.rt.NewArray(len(spans))
-		for i, span := range spans {
+		out := make([]any, 0, len(spans))
+		for _, span := range spans {
 			m, err := p.Match(text, span.Start)
 			if err != nil {
 				panic(e.rt.NewGoError(err))
 			}
 			if m != nil {
-				out.Set(fmt.Sprint(i), e.wrapMatch(m))
+				out = append(out, e.wrapMatch(m))
 			}
 		}
-		return out
+		return e.rt.NewArray(out...)
 	})
 	return o
 }
