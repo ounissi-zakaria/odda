@@ -43,7 +43,8 @@ var navigateSchema = map[string]any{
 			"default": "load",
 		},
 	},
-	"required": []any{"browser_id", "tab_id", "url"},
+	"required":             []any{"browser_id", "tab_id", "url"},
+	"additionalProperties": false,
 }
 
 type browserIDIn struct {
