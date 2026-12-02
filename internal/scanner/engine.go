@@ -796,11 +796,12 @@ type evidenceItem struct {
 
 func patternEvidence(patterns []*Pattern, text, where string, off *offsets) ([]Evidence, error) {
 	var evidence []Evidence
+	var rt runeText
 	for _, p := range patterns {
 		if !p.PassesGates(text) {
 			continue
 		}
-		spans, err := p.findAllByte(text)
+		spans, err := p.findAllByte(text, &rt)
 		if err != nil {
 			return nil, err
 		}

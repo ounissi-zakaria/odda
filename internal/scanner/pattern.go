@@ -205,7 +205,7 @@ func (p *Pattern) PassesGates(text string) bool {
 
 type byteSpan struct{ start, end int }
 
-func (p *Pattern) findAllByte(text string) ([]byteSpan, error) {
+func (p *Pattern) findAllByte(text string, rt *runeText) ([]byteSpan, error) {
 	if p.re != nil {
 		idx := p.re.FindAllStringIndex(text, -1)
 		spans := make([]byteSpan, 0, len(idx))
@@ -214,7 +214,13 @@ func (p *Pattern) findAllByte(text string) ([]byteSpan, error) {
 		}
 		return spans, nil
 	}
-	idx, err := p.r2.FindAllStringIndex(text, -1)
+	var idx [][]int
+	var err error
+	if rt == nil {
+		idx, err = p.r2.FindAllStringIndex(text, -1)
+	} else {
+		idx, err = p.r2.FindAllRunesIndex(rt.decode(text), -1)
+	}
 	if err != nil {
 		return nil, matchErr(err)
 	}
@@ -223,16 +229,20 @@ func (p *Pattern) findAllByte(text string) ([]byteSpan, error) {
 	}
 	spans := make([]byteSpan, 0, len(idx))
 	for _, m := range idx {
-		spans = append(spans, byteSpan{m[0], m[1]})
+		s, e := m[0], m[1]
+		if rt != nil {
+			s, e = rt.off.toByte(s), rt.off.toByte(e)
+		}
+		spans = append(spans, byteSpan{s, e})
 	}
 	return spans, nil
 }
 
-func (p *Pattern) findAllFrom(text, folded string, lit gateLiteral) ([]byteSpan, error) {
+func (p *Pattern) findAllFrom(text, folded string, lit gateLiteral, rt *runeText) ([]byteSpan, error) {
 	hay := text
 	if lit.folded {
 		if folded == "" && text != "" {
-			return p.findAllByte(text)
+			return p.findAllByte(text, rt)
 		}
 		hay = folded
 	}
@@ -251,7 +261,7 @@ func (p *Pattern) findAllFrom(text, folded string, lit gateLiteral) ([]byteSpan,
 		if lit.lineStart && start > 0 && !(p.multiline && text[start-1] == '\n') {
 			continue
 		}
-		s, e, ok, err := p.matchAt(text, start)
+		s, e, ok, err := p.matchAtRunes(text, rt, start)
 		if err != nil {
 			return nil, err
 		}
@@ -262,6 +272,48 @@ func (p *Pattern) findAllFrom(text, folded string, lit gateLiteral) ([]byteSpan,
 		lastEnd = e
 	}
 	return spans, nil
+}
+
+type runeText struct {
+	runes []rune
+	off   *offsets
+}
+
+func (rt *runeText) decode(text string) []rune {
+	if rt.runes == nil {
+		rt.runes = make([]rune, utf8.RuneCountInString(text))
+		n := 0
+		for _, r := range text {
+			rt.runes[n] = r
+			n++
+		}
+		rt.off = newOffsets(text)
+	}
+	return rt.runes
+}
+
+func (p *Pattern) matchAtRunes(text string, rt *runeText, bpos int) (int, int, bool, error) {
+	if p.re != nil {
+		return p.matchAt(text, bpos)
+	}
+	runes := rt.decode(text)
+	ri := rt.off.toRune(bpos)
+	var m *regexp2.Match
+	var err error
+	if p.behind {
+		m, err = p.anch2.FindRunesMatchStartingAt(runes, ri)
+	} else {
+		anch, base := p.anch2, 0
+		if ri > 0 {
+			anch, base = p.anchPrev2, ri-1
+		}
+		m, err = anch.FindRunesMatch(runes[base:])
+		ri = base
+	}
+	if err != nil || m == nil {
+		return 0, 0, false, matchErr(err)
+	}
+	return bpos, rt.off.toByte(ri + m.RuneLength), true, nil
 }
 
 func prevRuneStart(text string, pos int) int {
@@ -316,7 +368,7 @@ func (p *Pattern) matchAtFull(text string, bpos int) (*PatternMatch, error) {
 }
 
 func (p *Pattern) FindAll(text string) ([]Span, error) {
-	bs, err := p.findAllByte(text)
+	bs, err := p.findAllByte(text, nil)
 	if err != nil {
 		return nil, err
 	}

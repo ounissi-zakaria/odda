@@ -158,6 +158,7 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 		folded = foldText(text)
 		f.fold.scan(folded, present)
 	}
+	var rt runeText
 	run := func(i int) error {
 		if scanHook != nil {
 			scanHook(f.pats[i])
@@ -167,9 +168,9 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 			err   error
 		)
 		if f.prefixes[i].text != "" {
-			spans, err = f.pats[i].findAllFrom(text, folded, f.prefixes[i])
+			spans, err = f.pats[i].findAllFrom(text, folded, f.prefixes[i], &rt)
 		} else {
-			spans, err = f.pats[i].findAllByte(text)
+			spans, err = f.pats[i].findAllByte(text, &rt)
 		}
 		if err != nil {
 			return matchErr(err)
