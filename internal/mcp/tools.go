@@ -528,13 +528,14 @@ func registerTools(s *mcp.Server, st *State) {
 		return p.RemoveScript(st.DataDir, in.Name)
 	})
 
-	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
+	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. With file=<path>, assets names the datasets to copy from next to the rule file into the slot (paths relative to that file; nothing else rides along); a dataset the rule reads at load but that assets omits fails the install. rule_disable suppresses an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
-		Name   string  `json:"name"`
-		File   *string `json:"file,omitempty"`
-		Source *string `json:"source,omitempty"`
-		Force  *bool   `json:"force,omitempty"`
-		Scope  *string `json:"scope,omitempty"`
+		Name   string   `json:"name"`
+		File   *string  `json:"file,omitempty"`
+		Source *string  `json:"source,omitempty"`
+		Assets []string `json:"assets,omitempty"`
+		Force  *bool    `json:"force,omitempty"`
+		Scope  *string  `json:"scope,omitempty"`
 	}) (any, error) {
 		src, err := installSource(in.File, in.Source, "js")
 		if err != nil {
@@ -553,7 +554,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if !flag(in.Force) && r.NameExists(in.Name, scope) {
 			return nil, errs.Param("Rule slot '%s' already installed. Use force to overwrite.", in.Name)
 		}
-		return r.Install(in.Name, src, str(in.File), scope, flag(in.Force))
+		return r.Install(in.Name, src, str(in.File), in.Assets, scope, flag(in.Force))
 	})
 	add(s, "rule_list", "List every installed rule: slot, scope, and state.", func(struct{}) (any, error) { return r.List(), nil })
 	add(s, "rule_remove", "Remove a rule slot.\n\nLive rules stop, past findings remain — the project rules dir by\ndefault, the global rules dir with scope='global'.\n", func(in struct {

@@ -51,10 +51,12 @@ directory per family, test-local material outside the shipped package
 (setuptools packages `src/` only). The corpus is source material for
 installs, not a distribution: nothing auto-installs it, and whether it
 returns as a separate distribution is a later maintainer decision. The
-retire.js dataset rides in its slot directory as a flat asset next to
-`rule.py`; installing from a file path copies the file's non-Python
-siblings into the installed slot, so dataset-backed rules arrive
-self-contained and stay offline and editable in place.
+The retire.js dataset rides in its slot directory as a flat asset next to
+`rule.js`; `rule_install` copies only the datasets named in `assets` into
+the installed slot (cross-checked against the `read_dataset` calls the rule
+makes at load), so dataset-backed rules arrive self-contained, stay offline
+and editable in place, and installing from a shared directory never drags
+unrelated or secret files into a slot.
 
 The decision is recorded because "a scanner with no rules" reads as a
 regression — the previous behavior found findings out of the box —

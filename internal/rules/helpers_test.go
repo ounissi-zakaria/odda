@@ -95,7 +95,7 @@ func bootSession(t *testing.T, dataDir, cfgHome string, before func(dataDir, cfg
 
 func (h *session) install(name, source string) map[string]any {
 	h.t.Helper()
-	res, err := h.m.Install(name, source, "", "project", false)
+	res, err := h.m.Install(name, source, "", nil, "project", false)
 	if err != nil {
 		h.t.Fatalf("install %s: %v", name, err)
 	}
@@ -104,7 +104,7 @@ func (h *session) install(name, source string) map[string]any {
 
 func (h *session) installErr(name, source string) string {
 	h.t.Helper()
-	_, err := h.m.Install(name, source, "", "project", false)
+	_, err := h.m.Install(name, source, "", nil, "project", false)
 	if err == nil {
 		h.t.Fatalf("install %s: expected an error", name)
 	}
@@ -309,6 +309,24 @@ func fixtureSource(t testing.TB, family string) (string, string) {
 		t.Fatal(err)
 	}
 	return string(src), path
+}
+
+func fixtureAssets(t testing.TB, ruleFile string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Dir(ruleFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".js" {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 func loadCorpus(t testing.TB) corpusDoc {

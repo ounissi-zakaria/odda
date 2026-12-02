@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -142,33 +143,77 @@ func installSource(rulesDir, name, source string) (string, error) {
 	return path, nil
 }
 
-func installAssets(rulesDir, name, sourceFile string) ([]string, error) {
-	src, err := filepath.EvalSymlinks(filepath.Dir(sourceFile))
-	if err != nil {
-		return nil, errs.Param("%s", err)
+func slotRelative(name string) (string, bool) {
+	if filepath.IsAbs(name) {
+		return "", false
 	}
-	dst := filepath.Join(rulesDir, name)
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return nil, err
+	clean := filepath.Clean(name)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", false
 	}
-	var copied []string
-	for _, e := range entries {
-		if filepath.Ext(e.Name()) == ".js" {
+	return clean, true
+}
+
+func resolveAssets(file string, assets []string) ([]string, error) {
+	if len(assets) == 0 {
+		return nil, nil
+	}
+	if file == "" {
+		return nil, errs.Param("assets needs file=<path>: datasets are copied from next to the rule file")
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, name := range assets {
+		clean, inside := slotRelative(name)
+		if !inside || clean == "." {
+			return nil, errs.Param("asset '%s' must be a relative path inside the rule file's directory", name)
+		}
+		if seen[clean] {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(src, e.Name()))
+		seen[clean] = true
+		info, err := os.Stat(filepath.Join(filepath.Dir(file), clean))
 		if err != nil || !info.Mode().IsRegular() {
-			continue
+			return nil, errs.Param("asset '%s' not found next to %s", name, file)
 		}
-		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		out = append(out, clean)
+	}
+	return out, nil
+}
+
+func missingAssets(read, listed []string) []string {
+	var missing []string
+	for _, name := range read {
+		if !slices.Contains(listed, name) && !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
+func joinQuoted(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = "'" + name + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+func installAssets(rulesDir, name, file string, assets []string) ([]string, error) {
+	copied := []string{}
+	for _, asset := range assets {
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(file), asset))
 		if err != nil {
 			return nil, errs.Param("%s", err)
 		}
-		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, info.Mode().Perm()); err != nil {
+		dst := filepath.Join(rulesDir, name, asset)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return nil, fsErr(err, rulesDir)
 		}
-		copied = append(copied, e.Name())
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return nil, fsErr(err, rulesDir)
+		}
+		copied = append(copied, asset)
 	}
 	return copied, nil
 }
@@ -221,7 +266,7 @@ func (m *Manager) NameExists(name, scope string) bool {
 	return nameExists(m.dirs[scope], name)
 }
 
-func (m *Manager) Install(name, source, file, scope string, force bool) (map[string]any, error) {
+func (m *Manager) Install(name, source, file string, assets []string, scope string, force bool) (map[string]any, error) {
 	if err := checkSlotName(name); err != nil {
 		return nil, err
 	}
@@ -229,6 +274,10 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	defer m.mu.Unlock()
 	if !force && nameExists(m.dirs[scope], name) {
 		return nil, errs.Param("Rule slot '%s' already installed. Use force to overwrite.", name)
+	}
+	assets, err := resolveAssets(file, assets)
+	if err != nil {
+		return nil, err
 	}
 	path := rulePath(m.dirs[scope], name)
 	assetDir := ""
@@ -240,6 +289,14 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 		return nil, errs.Param("%s\nA rule file must look like:\n%s", err.Error(), RuleFileSkeleton)
 	}
 	slot.dir = filepath.Dir(path)
+	if missing := missingAssets(slot.datasets, assets); len(missing) > 0 {
+		slot.Close()
+		noun, pronoun := "dataset", "it"
+		if len(missing) > 1 {
+			noun, pronoun = "datasets", "them"
+		}
+		return nil, errs.Param("Rule slot '%s' reads %s %s at load; list %s in assets to copy %s into the slot", name, noun, joinQuoted(missing), joinQuoted(missing), pronoun)
+	}
 	if err := m.rejectIDCollisions(scope, name, rules); err != nil {
 		slot.Close()
 		return nil, errs.Param("%s", err)
@@ -248,9 +305,9 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 		slot.Close()
 		return nil, err
 	}
-	assets := []string{}
+	copied := []string{}
 	if file != "" {
-		if assets, err = installAssets(m.dirs[scope], name, file); err != nil {
+		if copied, err = installAssets(m.dirs[scope], name, file, assets); err != nil {
 			slot.Close()
 			return nil, err
 		}
@@ -270,7 +327,7 @@ func (m *Manager) Install(name, source, file, scope string, force bool) (map[str
 	for i, r := range rules {
 		ids[i] = r.ID
 	}
-	return map[string]any{"name": name, "scope": scope, "size": info.Size(), "rules": ids, "assets": assets}, nil
+	return map[string]any{"name": name, "scope": scope, "size": info.Size(), "rules": ids, "assets": copied}, nil
 }
 
 func (m *Manager) Remove(name, scope string) (map[string]any, error) {

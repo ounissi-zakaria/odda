@@ -15,7 +15,7 @@ func TestFixtureParityWithPython(t *testing.T) {
 	doc := loadCorpus(t)
 	for _, name := range doc.Slots {
 		src, path := fixtureSource(t, name)
-		if _, err := h.m.Install(name, src, path, "project", false); err != nil {
+		if _, err := h.m.Install(name, src, path, fixtureAssets(t, path), "project", false); err != nil {
 			t.Fatalf("install %s: %v", name, err)
 		}
 	}

@@ -370,7 +370,24 @@ func (h *Harness) SeedSlot(family string) any {
 	if err != nil {
 		h.T.Fatal(err)
 	}
-	return h.Call("rule_install", map[string]any{"name": family, "file": file, "force": true})
+	return h.Call("rule_install", map[string]any{"name": family, "file": file, "assets": slotAssets(file), "force": true})
+}
+
+func slotAssets(ruleFile string) []string {
+	entries, err := os.ReadDir(filepath.Dir(ruleFile))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if filepath.Ext(e.Name()) == ".js" {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 func asMap(v any) map[string]any {

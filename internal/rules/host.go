@@ -303,12 +303,15 @@ func (e *env) readDataset(call goja.FunctionCall) goja.Value {
 	if !ok || name == "" {
 		e.typeError("read_dataset: expected a file name")
 	}
-	if filepath.IsAbs(name) {
-		e.throw("Error", fmt.Sprintf("read_dataset: '%s' must be a relative path inside the slot", name))
-	}
-	clean := filepath.Clean(name)
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	clean, inside := slotRelative(name)
+	if !inside {
+		if filepath.IsAbs(name) {
+			e.throw("Error", fmt.Sprintf("read_dataset: '%s' must be a relative path inside the slot", name))
+		}
 		e.throw("Error", fmt.Sprintf("read_dataset: '%s' escapes the slot directory", name))
+	}
+	if e.loading {
+		e.slot.datasets = append(e.slot.datasets, clean)
 	}
 	path := filepath.Join(e.slot.Dir(), clean)
 	data, err := os.ReadFile(path)

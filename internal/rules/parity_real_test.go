@@ -40,7 +40,7 @@ func TestUserCorpusParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		res, err := h.m.Install(name, string(src), path, "global", false)
+		res, err := h.m.Install(name, string(src), path, fixtureAssets(t, path), "global", false)
 		if err != nil {
 			t.Fatalf("install %s: %v", name, err)
 		}

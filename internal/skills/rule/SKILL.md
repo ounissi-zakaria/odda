@@ -14,7 +14,7 @@ captured material only), and flows that predate the session are never scanned.
 ## Installing rules
 
 ```
-rule_install    name=<slot>  source=<js> | file=<path>  [scope=project|global] [force=true]
+rule_install    name=<slot>  source=<js> | file=<path> [assets=[<dataset>, …]]  [scope=project|global] [force=true]
 rule_list       -> [{slot, id, severity, scope, state, error}, …] one row per rule
 rule_disable    name=<slot> | id=<rule id>
 rule_enable     name=<slot> | id=<rule id>     (strict: errors on a no-op)
@@ -24,8 +24,10 @@ rule_remove     name=<slot>  [scope=…]
 A slot is one directory holding one `rule.js` (and the datasets it reads).
 The default scope is the project's rules dir (`.odda/rules/`); `scope:
 "global"` installs under the odda config home and fires in every project on
-the machine. Installing from a file path copies the file's sibling non-`.js`
-assets into the slot. Install validates before persisting: a file that fails
+the machine. Installing from a file path copies the datasets you name in
+`assets` (paths relative to the rule file) into the slot — nothing else rides
+along; a dataset the rule reads at load but that `assets` omits fails the
+install. Install validates before persisting: a file that fails
 to load, or whose rule ids collide with another slot in either scope, is
 rejected naming the problem and nothing reaches disk.
 
@@ -242,7 +244,7 @@ never memoized, so a cached result can never answer for a flow it never saw.
 ## Worked example — dataset-backed scan()
 
 A complete slot: the dataset installs alongside when `rule_install` gets the
-file path.
+file path with `assets=["fingerprints.json"]`.
 
 ```js
 const REPO = JSON.parse(read_dataset("fingerprints.json"));

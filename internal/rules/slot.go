@@ -34,6 +34,7 @@ type env struct {
 	srcPats  map[string]*scanner.Pattern
 	ruleObjs []*goja.Object
 	scanners []jsRule
+	loading  bool
 }
 
 type Slot struct {
@@ -46,6 +47,7 @@ type Slot struct {
 	idle     []*env
 	live     int
 	closed   bool
+	datasets []string
 }
 
 func (s *Slot) Dir() string { return s.dir }
@@ -220,6 +222,7 @@ func (s *Slot) load() (*env, []*scanner.Rule, error) {
 	e := &env{slot: s, rt: rt, pats: map[*goja.Object]*scanner.Pattern{}, srcPats: map[string]*scanner.Pattern{}}
 	e.installHost()
 	var rules []*scanner.Rule
+	e.loading = true
 	err := e.guarded(loadTimeout, func() error {
 		if _, err := rt.RunProgram(s.prog); err != nil {
 			return unwrap(err)
@@ -252,6 +255,7 @@ func (s *Slot) load() (*env, []*scanner.Rule, error) {
 		rules, buildErr = buildRules(e)
 		return buildErr
 	})
+	e.loading = false
 	if err != nil {
 		return nil, nil, err
 	}

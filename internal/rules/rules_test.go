@@ -217,7 +217,7 @@ func TestForceReinstallKeepsTheNameDisable(t *testing.T) {
 	h.install("disclosure", fixture(t, "disclosure"))
 	h.install("swap", canaryRule)
 	h.disable("name", "swap")
-	res, err := h.m.Install("swap", altRule, "", "project", true)
+	res, err := h.m.Install("swap", altRule, "", nil, "project", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,10 +245,10 @@ func TestForceReinstallSameRuleIDReloadsTheLiveRule(t *testing.T) {
 	if f := h.finding(before, "user.ticket06-canary"); f == nil || f["title"] != "Ticket06 canary marker disclosed" || f["severity"] != "medium" {
 		t.Fatalf("v1 finding %v", f)
 	}
-	if _, err := h.m.Install("canary", canaryV2Rule, "", "project", true); err != nil {
+	if _, err := h.m.Install("canary", canaryV2Rule, "", nil, "project", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.m.Install("canary", canaryV2Rule, "", "project", false); err == nil || err.Error() != "Rule slot 'canary' already installed. Use force to overwrite." {
+	if _, err := h.m.Install("canary", canaryV2Rule, "", nil, "project", false); err == nil || err.Error() != "Rule slot 'canary' already installed. Use force to overwrite." {
 		t.Fatalf("install without force: %v", err)
 	}
 	after := driveT33(t, h, "t33-reload-after")
@@ -314,7 +314,7 @@ func TestStaleDisableEntryRendersTargetMissingAndClears(t *testing.T) {
 
 func TestCrossScopeIDCollisionRejectedAtInstall(t *testing.T) {
 	h := startSession(t, func(_, cfgHome string) { placeGlobal(t, cfgHome, "curated", altRule) })
-	_, err := h.m.Install("clash", altRule, "", "project", false)
+	_, err := h.m.Install("clash", altRule, "", nil, "project", false)
 	if err == nil {
 		t.Fatal("cross-scope collision accepted")
 	}
@@ -332,14 +332,14 @@ func TestCrossScopeIDCollisionRejectedAtInstall(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(h.dataDir, "rules", "clash")); !os.IsNotExist(err) {
 		t.Fatalf("clash slot written: %v", err)
 	}
-	if _, err := h.m.Install("twice", `const RULES = [{id: "user.dup", severity: Severity.LOW, title: "a"}, {id: "user.dup", severity: Severity.LOW, title: "b"}];`, "", "project", false); err == nil || err.Error() != "Rule id 'user.dup' is defined twice in rule slot 'twice'; rule ids must be unique" {
+	if _, err := h.m.Install("twice", `const RULES = [{id: "user.dup", severity: Severity.LOW, title: "a"}, {id: "user.dup", severity: Severity.LOW, title: "b"}];`, "", nil, "project", false); err == nil || err.Error() != "Rule id 'user.dup' is defined twice in rule slot 'twice'; rule ids must be unique" {
 		t.Fatalf("duplicate-in-slot error: %v", err)
 	}
-	if _, err := h.m.Install("twin", altRule, "", "global", true); err == nil || err.Error() != "Rule id 'user.ticket06-alt' is already registered by rule slot 'curated' in the global rules dir; rule ids are unique across both scopes — choose a different id" {
+	if _, err := h.m.Install("twin", altRule, "", nil, "global", true); err == nil || err.Error() != "Rule id 'user.ticket06-alt' is already registered by rule slot 'curated' in the global rules dir; rule ids are unique across both scopes — choose a different id" {
 		t.Fatalf("global collision error: %v", err)
 	}
 	h.install("first", canaryRule)
-	if _, err := h.m.Install("second", canaryRule, "", "project", true); err == nil || err.Error() != "Rule id 'user.ticket06-canary' is already registered by rule slot 'first'; remove that slot or choose a different id" {
+	if _, err := h.m.Install("second", canaryRule, "", nil, "project", true); err == nil || err.Error() != "Rule id 'user.ticket06-canary' is already registered by rule slot 'first'; remove that slot or choose a different id" {
 		t.Fatalf("project collision error: %v", err)
 	}
 }
@@ -371,7 +371,7 @@ func TestNameDisableCoversBothScopesTwinNames(t *testing.T) {
 func TestGlobalScopeInstallAndRemove(t *testing.T) {
 	h := startSession(t)
 	h.install("disclosure", fixture(t, "disclosure"))
-	res, err := h.m.Install("shared", altRule, "", "global", false)
+	res, err := h.m.Install("shared", altRule, "", nil, "global", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,14 +419,14 @@ func TestGlobalScopeInstallAndRemove(t *testing.T) {
 	}
 }
 
-func TestInstallFromCopiesSiblingAssets(t *testing.T) {
+func TestInstallCopiesListedAssetsOnly(t *testing.T) {
 	h := startSession(t)
 	src, path := fixtureSource(t, "retirejs")
-	res, err := h.m.Install("retirejs", src, path, "project", false)
+	res, err := h.m.Install("retirejs", src, path, []string{"jsrepository.json", "jsrepository.LICENSE"}, "project", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRules(t, res, "assets", "jsrepository.LICENSE", "jsrepository.json")
+	wantRules(t, res, "assets", "jsrepository.json", "jsrepository.LICENSE")
 	got := listFiles(t, filepath.Join(h.dataDir, "rules", "retirejs"))
 	if !reflect.DeepEqual(got, []string{"jsrepository.LICENSE", "jsrepository.json", RuleFilename}) {
 		t.Fatalf("slot dir %v", got)

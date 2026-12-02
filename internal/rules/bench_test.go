@@ -41,7 +41,7 @@ func newGateBench(tb testing.TB) *gateBench {
 	m := NewManager(tb.TempDir(), dataDir, s)
 	for _, name := range loadCorpus(tb).Slots {
 		src, path := fixtureSource(tb, name)
-		if _, err := m.Install(name, src, path, "project", false); err != nil {
+		if _, err := m.Install(name, src, path, fixtureAssets(tb, path), "project", false); err != nil {
 			tb.Fatalf("install %s: %v", name, err)
 		}
 	}

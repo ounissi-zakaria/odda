@@ -402,7 +402,7 @@ func TestReadDatasetResolvesInsideTheSlotOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := h.m.Install("ds", string(src), filepath.Join(srcDir, "rule.js"), "project", false)
+	res, err := h.m.Install("ds", string(src), filepath.Join(srcDir, "rule.js"), []string{"data.json", "notes.txt"}, "project", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func writeFile(t *testing.T, path, content string) {
 func TestRetirejsBodyCorpusCoversTheDataset(t *testing.T) {
 	h := startSession(t)
 	src, path := fixtureSource(t, "retirejs")
-	if _, err := h.m.Install("retirejs", src, path, "project", false); err != nil {
+	if _, err := h.m.Install("retirejs", src, path, fixtureAssets(t, path), "project", false); err != nil {
 		t.Fatal(err)
 	}
 	var rule *scanner.Rule

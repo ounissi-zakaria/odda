@@ -1504,7 +1504,7 @@ func TestForceOverwriteSwapsTheSlotLive(t *testing.T) {
 	}
 }
 
-func TestRuleInstallFromFileCopiesSiblingAssets(t *testing.T) {
+func TestRuleInstallFromFileCopiesListedAssetsOnly(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "t16-dataset-slot")
 	if err := os.Mkdir(src, 0o755); err != nil {
 		t.Fatal(err)
@@ -1519,13 +1519,18 @@ func TestRuleInstallFromFileCopiesSiblingAssets(t *testing.T) {
 	}
 
 	h := Start(t)
+	slotDir := filepath.Dir(slotPath(h, "assets"))
 	r := asMap(h.Call("rule_install", map[string]any{"name": "assets", "file": ruleFile}))
-	if !reflect.DeepEqual(asList(r["rules"]), []any{"user.ticket06-canary"}) || !reflect.DeepEqual(asList(r["assets"]), []any{"NOTICE.txt", "dataset.json"}) {
+	if !reflect.DeepEqual(asList(r["rules"]), []any{"user.ticket06-canary"}) || len(asList(r["assets"])) != 0 {
 		t.Fatalf("install %v", r)
 	}
-	slotDir := filepath.Dir(slotPath(h, "assets"))
-	if !fileExists(slotPath(h, "assets")) {
-		t.Fatal("slot file missing")
+	if got, _ := os.ReadDir(slotDir); len(got) != 1 || got[0].Name() != "rule.js" {
+		t.Fatalf("unlisted siblings rode along: %v", got)
+	}
+
+	r = asMap(h.Call("rule_install", map[string]any{"name": "assets", "file": ruleFile, "force": true, "assets": []string{"dataset.json", "./NOTICE.txt", "dataset.json"}}))
+	if !reflect.DeepEqual(asList(r["assets"]), []any{"dataset.json", "NOTICE.txt"}) {
+		t.Fatalf("assets %v", r["assets"])
 	}
 	if got := readFileT(t, filepath.Join(slotDir, "dataset.json")); got != `{"t16": true}` {
 		t.Fatalf("dataset.json %q", got)
@@ -1533,11 +1538,8 @@ func TestRuleInstallFromFileCopiesSiblingAssets(t *testing.T) {
 	if !fileExists(filepath.Join(slotDir, "NOTICE.txt")) {
 		t.Fatal("NOTICE.txt not copied")
 	}
-	if fileExists(filepath.Join(slotDir, "helper.js")) {
-		t.Fatal(".js siblings stay behind")
-	}
-	if isDir(filepath.Join(slotDir, "subdir")) {
-		t.Fatal("subdirectories stay behind")
+	if fileExists(filepath.Join(slotDir, "helper.js")) || isDir(filepath.Join(slotDir, "subdir")) {
+		t.Fatal("unlisted files copied")
 	}
 
 	plain := filepath.Join(t.TempDir(), "t16-plain.js")
@@ -1551,6 +1553,36 @@ func TestRuleInstallFromFileCopiesSiblingAssets(t *testing.T) {
 	}
 	if !strings.Contains(readFileT(t, slotPath(h, "assets")), "user.ticket06-alt") {
 		t.Fatal("slot not swapped")
+	}
+
+	for _, c := range []struct {
+		args map[string]any
+		want string
+	}{
+		{map[string]any{"name": "bad", "file": ruleFile, "assets": []string{"nope.json"}}, "asset 'nope.json' not found next to"},
+		{map[string]any{"name": "bad", "file": ruleFile, "assets": []string{"../secret"}}, "asset '../secret' must be a relative path inside the rule file's directory"},
+		{map[string]any{"name": "bad", "file": ruleFile, "assets": []string{"subdir"}}, "asset 'subdir' not found next to"},
+		{map[string]any{"name": "bad", "source": ruleCanary, "assets": []string{"dataset.json"}}, "assets needs file=<path>"},
+	} {
+		if got := h.CallErr("rule_install", c.args); !strings.Contains(got, c.want) {
+			t.Fatalf("rule_install %v: %q, want %q", c.args, got, c.want)
+		}
+	}
+	if fileExists(slotPath(h, "bad")) {
+		t.Fatal("a rejected install reached disk")
+	}
+
+	reader := filepath.Join(src, "reader.js")
+	writeFile(t, reader, "const DATA = read_dataset(\"dataset.json\");\n"+ruleCanary)
+	if got := h.CallErr("rule_install", map[string]any{"name": "bad", "file": reader}); !strings.Contains(got, "reads dataset 'dataset.json' at load; list 'dataset.json' in assets") {
+		t.Fatalf("unlisted load-time dataset: %q", got)
+	}
+	if fileExists(slotPath(h, "bad")) {
+		t.Fatal("a rejected install reached disk")
+	}
+	r3 := asMap(h.Call("rule_install", map[string]any{"name": "bad", "file": reader, "assets": []string{"dataset.json"}}))
+	if !reflect.DeepEqual(asList(r3["assets"]), []any{"dataset.json"}) || !fileExists(filepath.Join(filepath.Dir(slotPath(h, "bad")), "dataset.json")) {
+		t.Fatalf("listed load-time dataset %v", r3)
 	}
 }
 
@@ -2213,7 +2245,7 @@ func TestMidSessionRuleInstallKeepsLoopLive(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	windowStart := time.Now()
-	installed := asMap(h.Call("rule_install", map[string]any{"name": "retirejs", "file": fixtureSlotFile("retirejs")}))
+	installed := asMap(h.Call("rule_install", map[string]any{"name": "retirejs", "file": fixtureSlotFile("retirejs"), "assets": slotAssets(fixtureSlotFile("retirejs"))}))
 	windowEnd := time.Now()
 	time.Sleep(50 * time.Millisecond)
 
