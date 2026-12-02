@@ -23,6 +23,7 @@ type fakePage struct {
 	closed         bool
 	listeners      map[string][]func(map[string]any)
 	window         map[string]any
+	titleBlock     chan struct{}
 	evalHook       func(expr string) (any, error)
 	gotoHook       func(url string, timeout time.Duration, waitUntil string) error
 	waitHook       func(fn string, timeout time.Duration) (any, error)
@@ -86,7 +87,12 @@ func (f *fakePage) userCloseDialog() {
 
 func (f *fakePage) URL() (string, error) { return f.url, nil }
 
-func (f *fakePage) Title() (string, error) { return f.title, nil }
+func (f *fakePage) Title() (string, error) {
+	if f.titleBlock != nil {
+		<-f.titleBlock
+	}
+	return f.title, nil
+}
 
 func (f *fakePage) IsClosed() bool {
 	f.mu.Lock()

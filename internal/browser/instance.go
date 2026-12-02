@@ -495,8 +495,7 @@ func (in *instance) listTabs() []map[string]any {
 			continue
 		}
 		url, _ := page.URL()
-		title, _ := page.Title()
-		tabs = append(tabs, map[string]any{"tab_id": tabID, "url": url, "title": title})
+		tabs = append(tabs, map[string]any{"tab_id": tabID, "url": url, "title": pageTitleWithin(page, titleTimeout)})
 	}
 	return tabs
 }
@@ -849,6 +848,22 @@ func (in *instance) close() error {
 		in.display = nil
 	}
 	return nil
+}
+
+const titleTimeout = 2 * time.Second
+
+func pageTitleWithin(page Page, d time.Duration) string {
+	done := make(chan string, 1)
+	go func() {
+		title, _ := page.Title()
+		done <- title
+	}()
+	select {
+	case title := <-done:
+		return title
+	case <-time.After(d):
+		return ""
+	}
 }
 
 func withTimeout(d time.Duration, f func() error) error {

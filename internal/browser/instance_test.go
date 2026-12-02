@@ -34,6 +34,35 @@ func openPage(t *testing.T) (*testEnv, string, *fakePage) {
 	return env, bid, env.page(bid)
 }
 
+func TestTabsListReturnsWhenAPageTitleHangs(t *testing.T) {
+	env, bid, page := openPage(t)
+	page.mu.Lock()
+	page.title, page.titleBlock = "wedged", make(chan struct{})
+	page.mu.Unlock()
+	if _, err := env.m.OpenTab(bid, nil); err != nil {
+		t.Fatal(err)
+	}
+	inst := env.instance(bid)
+	inst.mu.Lock()
+	second := inst.tabs[2].(*fakePage)
+	inst.mu.Unlock()
+	second.mu.Lock()
+	second.title = "healthy"
+	second.mu.Unlock()
+	start := time.Now()
+	rows, err := env.m.ListTabs(&bid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("tabs_list took %s with a wedged page", elapsed)
+	}
+	tabs := rows[0]["tabs"].([]map[string]any)
+	if len(tabs) != 2 || tabs[0]["title"] != "" || tabs[1]["title"] != "healthy" {
+		t.Fatalf("tabs %v", tabs)
+	}
+}
+
 // See ADR-0022.
 func TestNavigateTimeoutAndClosedErrors(t *testing.T) {
 	env, bid, page := openPage(t)
