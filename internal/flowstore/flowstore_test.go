@@ -116,7 +116,7 @@ func TestWebSocketSidecarSealsOnClose(t *testing.T) {
 func TestObserverSeesEveryRecordAfterAppend(t *testing.T) {
 	w := newWriter(t)
 	var seen []string
-	w.SetObserver(func(r Record) {
+	w.SetObserver(func(r Record, _ *Captured) {
 		seen = append(seen, r.ID)
 		panic("observer bug")
 	})

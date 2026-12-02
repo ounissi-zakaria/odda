@@ -56,6 +56,7 @@ type FlowView struct {
 	flowDir   string
 	rec       flowstore.Record
 	index     *flowIndex
+	cap       flowstore.Captured
 	reads     map[string]struct{}
 	request   string
 	parsed    *parsedRequest
@@ -124,9 +125,12 @@ func (v *FlowView) IsBrowser() bool {
 func (v *FlowView) Request() (string, error) {
 	v.note("request")
 	if v.loaded&loadedRequest == 0 {
-		data, err := os.ReadFile(filepath.Join(v.flowDir, "request"))
-		if err != nil {
-			return "", notStored(filepath.Join(v.flowDir, "request"), err)
+		data := v.cap.Request
+		if data == nil {
+			var err error
+			if data, err = os.ReadFile(filepath.Join(v.flowDir, "request")); err != nil {
+				return "", notStored(filepath.Join(v.flowDir, "request"), err)
+			}
 		}
 		v.request, v.loaded = DecodeUTF8(data), v.loaded|loadedRequest
 	}
@@ -199,9 +203,12 @@ func (v *FlowView) parseRequest() (*parsedRequest, error) {
 func (v *FlowView) ResponseHeaders() (string, error) {
 	v.note("response_headers")
 	if v.loaded&loadedHeaders == 0 {
-		data, err := os.ReadFile(filepath.Join(v.flowDir, "response_headers"))
-		if err != nil {
-			return "", notStored(filepath.Join(v.flowDir, "response_headers"), err)
+		data := v.cap.Head
+		if data == nil {
+			var err error
+			if data, err = os.ReadFile(filepath.Join(v.flowDir, "response_headers")); err != nil {
+				return "", notStored(filepath.Join(v.flowDir, "response_headers"), err)
+			}
 		}
 		v.headers, v.loaded = DecodeUTF8(data), v.loaded|loadedHeaders
 	}
@@ -233,6 +240,9 @@ func (v *FlowView) BodyBytes() ([]byte, error) {
 }
 
 func (v *FlowView) readBody() ([]byte, error) {
+	if v.cap.Body != nil {
+		return v.cap.Body, nil
+	}
 	if v.rec.BodyFile == nil {
 		return nil, &NotStoredError{}
 	}
@@ -246,7 +256,12 @@ func (v *FlowView) readBody() ([]byte, error) {
 func (v *FlowView) ContentType() (string, error) {
 	v.note("content_type")
 	if v.loaded&loadedMime == 0 {
-		if _, err := os.Stat(filepath.Join(v.flowDir, "response_headers")); err == nil {
+		stored := v.cap.Head != nil
+		if !stored {
+			_, err := os.Stat(filepath.Join(v.flowDir, "response_headers"))
+			stored = err == nil
+		}
+		if stored {
 			headers, err := v.ResponseHeaders()
 			if err != nil {
 				return "", err

@@ -149,7 +149,8 @@ type Writer struct {
 	index    string
 	next     atomic.Int64
 	mu       sync.Mutex
-	observer func(Record)
+	observer func(Record, *Captured)
+	reqs     *requestBuffer
 }
 
 // NewWriter returns a writer over dataDir, numbering flows after the highest
@@ -160,6 +161,7 @@ func NewWriter(dataDir string) *Writer {
 		flowsDir: filepath.Join(dataDir, FlowsDirName),
 		index:    filepath.Join(dataDir, FlowsDirName, IndexName),
 		next:     atomic.Int64{},
+		reqs:     newRequestBuffer(),
 	}
 }
 
@@ -217,6 +219,7 @@ func writeReadOnly(path string, data []byte) error {
 
 // WriteRequest stores a request's bytes (origin-form, as captured).
 func (w *Writer) WriteRequest(flowID string, request []byte) error {
+	w.reqs.keep(flowID, request)
 	return writeReadOnly(filepath.Join(w.flowsDir, flowID, "request"), request)
 }
 
@@ -267,7 +270,11 @@ func (w *Writer) WriteResponse(in ResponseInput) (Record, error) {
 	if err := writeReadOnly(filepath.Join(flowDir, "response_headers"), in.Head); err != nil {
 		return rec, err
 	}
-	return rec, w.appendRecord(rec)
+	cap := &Captured{Head: in.Head}
+	if in.HasBody {
+		cap.Body = in.Body
+	}
+	return rec, w.appendRecord(rec, cap)
 }
 
 func (w *Writer) objectPath(digest string) string {
@@ -301,10 +308,10 @@ func (w *Writer) WriteError(flowID string, meta RequestMeta, browserID *string, 
 		return Record{}, err
 	}
 	rec := Record{ID: flowID, Method: meta.Method, Scheme: meta.Scheme, Host: meta.Host, Port: meta.Port, Path: meta.Path, BrowserID: browserID, Error: &msg}
-	return rec, w.appendRecord(rec)
+	return rec, w.appendRecord(rec, &Captured{})
 }
 
-func (w *Writer) appendRecord(rec Record) error {
+func (w *Writer) appendRecord(rec Record, cap *Captured) error {
 	line, err := rec.MarshalLine()
 	if err != nil {
 		return err
@@ -318,6 +325,7 @@ func (w *Writer) appendRecord(rec Record) error {
 	_, werr := f.Write(line)
 	cerr := f.Close()
 	obs := w.observer
+	cap.Request = w.reqs.take(rec.ID)
 	w.mu.Unlock()
 	if werr != nil {
 		return werr
@@ -326,19 +334,17 @@ func (w *Writer) appendRecord(rec Record) error {
 		return cerr
 	}
 	if obs != nil {
-		observe(obs, rec)
+		observe(obs, rec, cap)
 	}
 	return nil
 }
 
-// observe contains a panicking observer: the write path already succeeded.
-func observe(obs func(Record), rec Record) {
+func observe(obs func(Record, *Captured), rec Record, cap *Captured) {
 	defer func() { _ = recover() }()
-	obs(rec)
+	obs(rec, cap)
 }
 
-// SetObserver registers the Flow event hook fired after each index append.
-func (w *Writer) SetObserver(obs func(Record)) {
+func (w *Writer) SetObserver(obs func(Record, *Captured)) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.observer = obs

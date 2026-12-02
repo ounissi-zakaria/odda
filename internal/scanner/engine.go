@@ -36,12 +36,14 @@ type arrival struct {
 	rec   flowstore.Record
 	epoch *rulesetEpoch
 	seq   int
+	cap   flowstore.Captured
 }
 
 type Scanner struct {
 	dataDir      string
 	findingsPath string
 	index        *flowIndex
+	retain       flowstore.Retainer
 
 	buildMu sync.Mutex
 	rules   []*Rule
@@ -67,6 +69,7 @@ func New(dataDir string) *Scanner {
 		pending:      map[int][]Finding{},
 		nextSeq:      1,
 		index:        newFlowIndex(dataDir),
+		retain:       flowstore.Retainer{Max: 64 << 20},
 	}
 	s.drained.L = &s.orderMu
 	s.epoch.Store(newRulesetEpoch(nil, 0))
@@ -85,8 +88,15 @@ func (s *Scanner) Flush() {
 }
 
 func (s *Scanner) Observe(rec flowstore.Record) {
+	s.ObserveCaptured(rec, nil)
+}
+
+func (s *Scanner) ObserveCaptured(rec flowstore.Record, cap *flowstore.Captured) {
 	s.index.add(rec)
 	a := arrival{rec: rec, epoch: s.epoch.Load()}
+	if cap != nil {
+		a.cap = s.retain.Keep(*cap)
+	}
 	s.queueMu.Lock()
 	s.seq++
 	a.seq = s.seq
@@ -182,7 +192,9 @@ func (s *Scanner) worker(ctx context.Context) {
 			}
 			continue
 		}
-		s.commit(a.seq, s.scanRecord(a.rec, a.epoch))
+		findings := s.scanRecord(a, a.epoch)
+		s.retain.Release(a.cap)
+		s.commit(a.seq, findings)
 		if ctx.Err() != nil {
 			return
 		}
@@ -342,9 +354,11 @@ type bodyStage struct {
 	corpusSpans  [][][]Span
 }
 
-func (s *Scanner) scanRecord(rec flowstore.Record, epoch *rulesetEpoch) []Finding {
+func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
+	rec := a.rec
 	flowID := rec.ID
 	view := NewFlowView(s.dataDir, rec)
+	view.cap = a.cap
 	view.index = s.index
 	var digest []byte
 	if epoch.memoizable {

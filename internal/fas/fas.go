@@ -40,8 +40,9 @@ type FAS struct {
 	replays   func(request.ReplayOptions) *request.ReplayClient
 	st        *store
 	mu        sync.Mutex
-	queue     []flowstore.Record
+	queue     []fasArrival
 	head      int
+	retain    flowstore.Retainer
 	seenBody  map[string]bool
 	bodySkips int
 	wake      chan struct{}
@@ -60,14 +61,28 @@ func New(dataDir string, replays func(request.ReplayOptions) *request.ReplayClie
 		replays:  replays,
 		st:       st,
 		seenBody: map[string]bool{},
+		retain:   flowstore.Retainer{Max: 64 << 20},
 		wake:     make(chan struct{}, 1),
 		done:     make(chan struct{}),
 	}, nil
 }
 
+type fasArrival struct {
+	rec flowstore.Record
+	cap flowstore.Captured
+}
+
 func (f *FAS) Observe(rec flowstore.Record) {
+	f.ObserveCaptured(rec, nil)
+}
+
+func (f *FAS) ObserveCaptured(rec flowstore.Record, cap *flowstore.Captured) {
+	a := fasArrival{rec: rec}
+	if cap != nil {
+		a.cap = f.retain.Keep(*cap)
+	}
 	f.mu.Lock()
-	f.queue = append(f.queue, rec)
+	f.queue = append(f.queue, a)
 	f.mu.Unlock()
 	f.startOnce.Do(func() { go f.drain() })
 	select {
@@ -109,10 +124,11 @@ func (f *FAS) harvestNext() (ok bool) {
 		f.queue, f.head = nil, 0
 		return false
 	}
-	rec := f.queue[f.head]
-	f.queue[f.head] = flowstore.Record{}
+	a := f.queue[f.head]
+	f.queue[f.head] = fasArrival{}
 	f.head++
-	f.harvest(rec)
+	f.harvest(a)
+	f.retain.Release(a.cap)
 	return true
 }
 
@@ -120,22 +136,27 @@ func (f *FAS) drainPending() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for f.head < len(f.queue) {
-		rec := f.queue[f.head]
-		f.queue[f.head] = flowstore.Record{}
+		a := f.queue[f.head]
+		f.queue[f.head] = fasArrival{}
 		f.head++
-		f.harvest(rec)
+		f.harvest(a)
+		f.retain.Release(a.cap)
 	}
 	f.queue, f.head = nil, 0
 }
 
-func (f *FAS) harvest(rec flowstore.Record) {
+func (f *FAS) harvest(a fasArrival) {
+	rec := a.rec
 	if rec.HasError() || rec.WS {
 		return
 	}
 	dir := filepath.Join(f.dataDir, flowstore.FlowsDirName, rec.ID)
-	request, err := os.ReadFile(filepath.Join(dir, "request"))
-	if err != nil {
-		return
+	request := a.cap.Request
+	if request == nil {
+		var err error
+		if request, err = os.ReadFile(filepath.Join(dir, "request")); err != nil {
+			return
+		}
 	}
 	host, id := rec.Host, rec.ID
 	for _, w := range Words(request) {
@@ -144,7 +165,10 @@ func (f *FAS) harvest(rec flowstore.Record) {
 	for _, k := range requestKeys(request) {
 		_ = f.st.appendCandidate(k, host, id)
 	}
-	head, _ := os.ReadFile(filepath.Join(dir, "response_headers"))
+	head := a.cap.Head
+	if head == nil {
+		head, _ = os.ReadFile(filepath.Join(dir, "response_headers"))
+	}
 	for _, w := range Words(head) {
 		_ = f.st.appendWord(w, host, id)
 	}
@@ -161,9 +185,12 @@ func (f *FAS) harvest(rec flowstore.Record) {
 		f.bodySkips++
 		return
 	}
-	body, err := os.ReadFile(rec.BodyPath(f.dataDir))
-	if err != nil {
-		return
+	body := a.cap.Body
+	if body == nil {
+		var err error
+		if body, err = os.ReadFile(rec.BodyPath(f.dataDir)); err != nil {
+			return
+		}
 	}
 	for _, w := range Words(body) {
 		_ = f.st.appendWord(w, host, id)

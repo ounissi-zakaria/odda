@@ -71,9 +71,9 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 		return nil, err
 	}
 	fas.SetJSLinks(ast.JSLinks)
-	st.Writer.SetObserver(func(rec flowstore.Record) {
-		st.Scanner.Observe(rec)
-		st.FAS.Observe(rec)
+	st.Writer.SetObserver(func(rec flowstore.Record, cap *flowstore.Captured) {
+		st.Scanner.ObserveCaptured(rec, cap)
+		st.FAS.ObserveCaptured(rec, cap)
 	})
 	st.wg.Add(1)
 	go func() {
