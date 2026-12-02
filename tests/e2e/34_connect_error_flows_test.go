@@ -73,29 +73,26 @@ func TestHTTPSConnectRefusedErrorIsDistinguishable(t *testing.T) {
 	}
 }
 
-const ruleDangling = `var DNS = /Name or service not known/;
+const ruleDangling = `const DNS = compile_pattern("Name or service not known");
 
-function scanDanglingHost(rule, view) {
-  var record = view.record;
-  if (!view.isBrowser) return [];
-  var error = record.error || "";
-  if (!DNS.test(error)) return [];
-  var host = record.host || "?";
-  return [{
-    rule_id: rule.id,
-    flow_id: String(record.id),
-    severity: rule.severity,
-    title: rule.title,
-    evidence: [{where: "request", offset: 0, detail: "CONNECT https://" + host + " failed: " + error}],
-    refs: rule.refs,
-  }];
-}
-
-var RULES = [{
+RULES = [{
   id: "user.test34-dangling",
   severity: "medium",
   title: "test34 dangling host over https",
-  scan: scanDanglingHost,
+  scan(view) {
+    const record = view.record;
+    if (!view.is_browser) return [];
+    const error = record.error || "";
+    if (!DNS.search(error)) return [];
+    const host = record.host || "?";
+    return [{
+      rule_id: "user.test34-dangling",
+      flow_id: String(record.id),
+      severity: "medium",
+      title: "test34 dangling host over https",
+      evidence: [{where: "request", offset: 0, detail: "CONNECT https://" + host + " failed: " + error}],
+    }];
+  },
 }];
 `
 

@@ -23,8 +23,8 @@ func TestToolsListExposesTheFrozenSurface(t *testing.T) {
 			t.Errorf("tool %s missing", want)
 		}
 	}
-	if len(res.Tools) != 56 {
-		t.Errorf("got %d tools, want 56", len(res.Tools))
+	if len(res.Tools) != 55 {
+		t.Errorf("got %d tools, want 55", len(res.Tools))
 	}
 }
 

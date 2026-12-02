@@ -60,7 +60,11 @@ func FixtureSite(t *testing.T, filenames []string, indexBody string) *Server {
 		}
 	}
 	if indexBody != "" {
-		if err := os.WriteFile(filepath.Join(site, "index.html"), []byte(indexBody), 0o644); err != nil {
+		idx := filepath.Join(site, "index.html")
+		if err := os.Remove(idx); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("testfix: unlink index.html: %v", err)
+		}
+		if err := os.WriteFile(idx, []byte(indexBody), 0o644); err != nil {
 			t.Fatalf("testfix: index.html: %v", err)
 		}
 	}

@@ -43,7 +43,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	binPath = filepath.Join(dir, "odda")
-	root, _ := filepath.Abs("..")
+	root, _ := filepath.Abs("../..")
 	build := exec.Command("go", "build", "-o", binPath, "./cmd/odda")
 	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {
@@ -89,6 +89,8 @@ func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 		_ = server.Run(ctx, stt)
 	}()
 	client := mcp.NewClient(&mcp.Implementation{Name: "odda-e2e", Version: "0"}, nil)
+	_ = mcp.AddSendingCustomMethod[*mcp.ListResourcesParams, *listSkillsOut](client, "skills/list")
+	_ = mcp.AddSendingCustomMethod[*getSkillParams, *getSkillOut](client, "skills/get")
 	session, err := client.Connect(ctx, ct, nil)
 	if err != nil {
 		cancel()

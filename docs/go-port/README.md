@@ -7,7 +7,7 @@ implementation under `src/odda/` is the behavioural spec until it is deleted.
 ## Decisions already made (do not re-litigate)
 
 - One Go binary, module `github.com/ounissi-zakaria/odda`, Go 1.26. cgo only for tree-sitter.
-- Tool surface frozen: 55 tools keep names, params, result shapes, error messages. `fas_guess` becomes tool 56. Resources go; three Skills (userscript, proxy-script, rule) replace the rule-guide resource.
+- Tool surface frozen: 55 tools keep names, params, result shapes, error messages. `fas_guess` is one of them. Resources go; three Skills (userscript, proxy-script, rule) replace the rule-guide resource.
 - Data dir formats frozen: `flows.jsonl` record shape and field order, flow dir files, `objects/` pool with hardlinks, `ws.jsonl` sidecar, `findings.jsonl`, `.odda/fas/*.jsonl`. `internal/pyjson` renders JSON exactly like `json.dumps(ensure_ascii=False)`; use it for every JSONL line.
 - Proxy is hand-rolled (ADR-0012 leniency, ADR-0013 per-line duplicates, ADR-0024 upstream + drain, ADR-0018 capture-before-scripts). One `net.Listener` per browser attributes at accept (ADR-0031 superseded); one ambient listener serves `proxy_url` (browser_id null). WebSocket: `coder/websocket` on both legs, compression negotiated (ADR-0041).
 - Proxy-scripts and Rules are JavaScript on goja (`dop251/goja`). Proxy-script hooks: `request(flow)`, `response(flow)`, `websocket_message(flow, message)`; host API `log`, `fs.read`. Rules: `rule.js` exporting `RULES` with today's fields plus `ast`/`dom`/`json` matchers and optional `scan(view, bodySpans)`.
