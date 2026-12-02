@@ -461,7 +461,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.WrapDump(in.BrowserID, in.TabID, in.Name)
 	})
 	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
-	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col).", func(in struct {
+	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col). It stays planted across navigations; its records wipe on navigation, so dump before navigating again.", func(in struct {
 		BrowserID string `json:"browser_id"`
 		TabID     int    `json:"tab_id"`
 		URL       string `json:"url"`

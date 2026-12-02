@@ -325,6 +325,22 @@ func TestAddWarnsWhenNoScriptMatches(t *testing.T) {
 	if _, has := r["warning"]; has {
 		t.Fatalf("no warning expected: %v", r)
 	}
+	resolved := &fakeCDP{resp: map[string]any{"breakpointId": "1:2:3", "locations": []any{map[string]any{"scriptId": "9"}}}}
+	r, err = Add(resolved, "lp-3", "x.js", 2, 0, "greeting", map[string]string{"9": "http://h/x.js"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := r["warning"]; has {
+		t.Fatalf("a resolved location must silence the warning: %v", r)
+	}
+	unresolved := &fakeCDP{resp: map[string]any{"breakpointId": "1:2:3", "locations": []any{}}}
+	r, err = Add(unresolved, "lp-4", "x.js", 2, 0, "greeting", map[string]string{"9": "http://h/x.js"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "No breakable code at line 2 col 0 in the loaded script at 'x.js'; the logpoint cannot record there."; r["warning"] != want {
+		t.Fatalf("Add = %v", r)
+	}
 	removed, err := RemoveBreakpoint(cdp, "1:2:3")
 	if err != nil || removed["status"] != "removed" {
 		t.Fatalf("RemoveBreakpoint = %v, %v", removed, err)

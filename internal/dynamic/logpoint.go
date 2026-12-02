@@ -2,6 +2,7 @@
 package dynamic
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
@@ -62,6 +63,9 @@ func Add(cdp Sender, lpID, url string, line, col int, expr string, scriptMap map
 	if !URLMatchesScriptMap(url, scriptMap) {
 		result["warning"] = "No loaded script matches url " + pyjson.Repr(url) + "; the logpoint will " +
 			"not record until a script at that URL is loaded."
+	} else if locations, ok := resp["locations"].([]any); ok && len(locations) == 0 {
+		result["warning"] = fmt.Sprintf("No breakable code at line %d col %d in the loaded script at %s; "+
+			"the logpoint cannot record there.", line, col, pyjson.Repr(url))
 	}
 	return result, nil
 }
