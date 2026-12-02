@@ -146,7 +146,7 @@ func TestH2RoundTripBothLegs(t *testing.T) {
 	if req := rig.readFile(rec.ID, "request"); !strings.HasPrefix(req, "GET /a?body=h2-body HTTP/2.0\r\n") {
 		t.Fatalf("bad captured request %q", req)
 	}
-	if rh := rig.readFile(rec.ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 OK\r\n") {
+	if rh := rig.readFile(rec.ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 \r\n") {
 		t.Fatalf("bad captured response head %q", rh)
 	}
 	if rb := rig.readFile(rec.ID, "response_body.txt"); rb != "h2-body" {
@@ -162,7 +162,7 @@ func TestH1ClientLegH2Origin(t *testing.T) {
 	if resp.Proto != "HTTP/1.1" || body != "h1-to-h2" {
 		t.Fatalf("%s %q", resp.Proto, body)
 	}
-	if rh := rig.readFile(rig.lastRecord().ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 OK\r\n") {
+	if rh := rig.readFile(rig.lastRecord().ID, "response_headers"); !strings.HasPrefix(rh, "HTTP/2.0 200 \r\n") {
 		t.Fatalf("bad captured response head %q", rh)
 	}
 }
@@ -183,7 +183,7 @@ func TestH2NonConformantHeaderValuePasses(t *testing.T) {
 	if *rec.StatusCode != 200 || rec.HasError() {
 		t.Fatalf("bad record %+v", rec)
 	}
-	if rh := rig.readFile(rec.ID, "response_headers"); !strings.Contains(rh, "X-Bad-Header:  IE=Edge\r\n") {
+	if rh := rig.readFile(rec.ID, "response_headers"); !strings.Contains(rh, "x-bad-header:  IE=Edge\r\n") {
 		t.Fatalf("capture lost the padded value: %q", rh)
 	}
 	out := testfix.Curl(t, srv.TLSBase()+"/?marker=ws-header-curl", rig.p.URL(), "--http2", "-o", "/dev/null", "-w", "curl_status=%{http_code}")

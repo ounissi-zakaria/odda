@@ -33,8 +33,8 @@ ws.onclose = () => { window.__wsDone = true; };
 
 const (
 	serverHelloText  = "s2c-hello"
-	serverHelloBytes = "\x83\xa4kind\x00\x01\xfe\xffs2c-binary\xff"
-	clientBytes      = "\x00cla\xff\xfe"
+	serverHelloBytes = "\u0083\u00a4kind\u0000\u0001\u00fe\u00ffs2c-binary\u00ff"
+	clientBytes      = "\u0000cla\u00ff\u00fe"
 	wsCloseTimeout   = 10 * time.Second
 )
 

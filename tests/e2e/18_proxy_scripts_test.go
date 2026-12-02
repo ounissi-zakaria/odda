@@ -240,7 +240,7 @@ func TestProxyScriptBootWithBrokenScriptDoesNotKillSession(t *testing.T) {
 	}
 
 	hdrs := fetchHeaders(t, proxyOpener(t, h.ProxyURL()), fx.Base()+"/?marker=ps-broken-boot")
-	if hdrs["content-type"] != "text/html" {
+	if !strings.HasPrefix(hdrs["content-type"], "text/html") {
 		t.Fatalf("proxy not serving after a broken boot slot: %v", hdrs)
 	}
 }

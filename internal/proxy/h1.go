@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,7 +261,11 @@ func writeH1Response(conn net.Conn, req *httpx.Request, resp *httpx.Response, ke
 		headers.Set("Connection", "keep-alive")
 	}
 	var buf bytes.Buffer
-	buf.Write(wireHead(fmt.Sprintf("%s %d %s", version, resp.StatusCode, resp.Reason), headers))
+	reason := resp.Reason
+	if reason == "" {
+		reason = http.StatusText(resp.StatusCode)
+	}
+	buf.Write(wireHead(fmt.Sprintf("%s %d %s", version, resp.StatusCode, reason), headers))
 	if body == nil {
 		_, err := conn.Write(buf.Bytes())
 		return err

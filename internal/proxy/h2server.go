@@ -200,7 +200,7 @@ func (s *h2Server) status(id uint32, code int, body string) {
 }
 
 func (s *h2Server) onHeaders(mhf *http2.MetaHeadersFrame) {
-	var method, path, authority, protocol string
+	var method, path, protocol string
 	headers := httpx.Headers{}
 	for _, hf := range mhf.Fields {
 		switch hf.Name {
@@ -209,7 +209,6 @@ func (s *h2Server) onHeaders(mhf *http2.MetaHeadersFrame) {
 		case ":path":
 			path = hf.Value
 		case ":authority":
-			authority = hf.Value
 		case ":protocol":
 			protocol = hf.Value
 		case ":scheme":
@@ -229,11 +228,7 @@ func (s *h2Server) onHeaders(mhf *http2.MetaHeadersFrame) {
 		s.status(id, 501, "CONNECT over HTTP/2 is not supported")
 		return
 	}
-	def := 443
-	if s.cc.tunnelPort != 0 {
-		def = s.cc.tunnelPort
-	}
-	host, port := httpx.SplitHostPort(authority, def)
+	host, port := s.cc.tunnelHost, s.cc.tunnelPort
 	st := &h2Stream{id: id, req: &httpx.Request{Method: method, Version: "HTTP/2.0", Target: path, Scheme: "https", Host: host, Port: port, Headers: headers}}
 	s.mu.Lock()
 	if id <= s.lastStream {

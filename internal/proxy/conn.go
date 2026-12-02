@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/http2"
-
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
@@ -37,21 +35,23 @@ func (e *dialError) Error() string { return e.err.Error() }
 func (e *dialError) Unwrap() error { return e.err }
 
 type clientConn struct {
-	p          *Proxy
-	listener   *listener
-	browserID  *string
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.Mutex
-	conn       net.Conn
-	br         *bufio.Reader
-	pool       map[string]originConn
-	tunnelPort int
-	tunnel     bool
-	noProbe    bool
-	closed     bool
-	dialMu     sync.Mutex
-	pushback   []byte
+	p            *Proxy
+	listener     *listener
+	browserID    *string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	conn         net.Conn
+	br           *bufio.Reader
+	pool         map[string]originConn
+	tunnelHost   string
+	tunnelPort   int
+	tunnelScheme string
+	tunnel       bool
+	noProbe      bool
+	closed       bool
+	dialMu       sync.Mutex
+	pushback     []byte
 }
 
 func (p *Proxy) track(c net.Conn, l *listener) *clientConn {
@@ -165,9 +165,12 @@ func (cc *clientConn) readRequest() (*httpx.Request, bool) {
 		return nil, false
 	}
 	req.Body = body
+	if cc.tunnel && req.Method != "CONNECT" {
+		req.Host, req.Port = cc.tunnelHost, cc.tunnelPort
+	}
 	req.Headers.Remove("Proxy-Authorization")
 	if req.Method != "CONNECT" && !strings.HasPrefix(req.Target, "/") {
-		if u, err := url.Parse(req.Target); err == nil && u.Scheme == "https" {
+		if u, err := url.Parse(req.Target); err == nil && (u.Scheme == "https" || u.Scheme == "wss") {
 			if _, _, err := net.SplitHostPort(u.Host); err != nil {
 				req.Port = 443
 			}
@@ -246,9 +249,13 @@ func (cc *clientConn) runHook(name string, fn func(Chain) error) {
 func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 	scheme := req.Scheme
 	if cc.tunnel {
-		scheme = "https"
+		scheme = cc.tunnelScheme
 	} else if scheme == "" {
 		scheme = "http"
+	} else if scheme == "ws" {
+		scheme = "http"
+	} else if scheme == "wss" {
+		scheme = "https"
 	}
 	port := req.Port
 	if port == 0 {
@@ -413,26 +420,13 @@ func (cc *clientConn) dialOrigin(scheme, host string, port int) (originConn, err
 }
 
 func (cc *clientConn) originOverTLS(tconn *tls.Conn, host string, port int) originConn {
-	up := cc.p.upstream()
 	if tconn.ConnectionState().NegotiatedProtocol != "h2" {
-		o := newH1Origin(cc.p, up, nil, host, port, true)
+		o := newH1Origin(cc.p, cc.p.upstream(), nil, host, port, true)
 		o.conn.Store(connRef{tconn})
 		o.br = bufio.NewReader(tconn)
 		return o
 	}
-	o := &h2Origin{scheme: "https", addr_: net.JoinHostPort(host, strconv.Itoa(port)), conns: map[net.Conn]struct{}{}, first: tconn}
-	o.tr = &http2.Transport{
-		DisableCompression: true,
-		DialTLSContext: func(ctx context.Context, _, a string, _ *tls.Config) (net.Conn, error) {
-			if c := o.takeFirst(); c != nil {
-				return o.track(c, nil)
-			}
-			h, p := splitHostPort(a, 443)
-			c, err := tlsDial(ctx, up, h, p, false)
-			return o.track(c, err)
-		},
-	}
-	return o
+	return &h2Origin{p: cc.p, up: cc.p.upstream(), host: host, port: port, addr_: net.JoinHostPort(host, strconv.Itoa(port)), first: tconn}
 }
 
 func (cc *clientConn) handleConnect(req *httpx.Request) {
@@ -463,6 +457,24 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		cc.writeRaw(wireResponse("HTTP/1.1", badGateway(cannotConnect(host, port, msg))))
 		return
 	}
+	if err := cc.writeRaw([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		return
+	}
+	first, err := cc.br.Peek(3)
+	if err != nil || len(first) < 3 {
+		return
+	}
+	if !startsLikeTLSRecord(first) {
+		origin := newH1Origin(cc.p, up, nil, host, port, false)
+		origin.conn.Store(connRef{conn})
+		origin.br = bufio.NewReader(conn)
+		if !cc.setOrigin("http://"+target, origin) {
+			return
+		}
+		cc.tunnelHost, cc.tunnelPort, cc.tunnelScheme, cc.tunnel = host, port, "http", true
+		cc.serveH1()
+		return
+	}
 	var tconn *tls.Conn
 	err = cc.watch(func(ctx context.Context) error {
 		t, err := tlsHandshake(ctx, conn, host, true)
@@ -475,23 +487,17 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		}
 		msg := fmt.Sprintf("TLS handshake with %s failed: %v", target, err)
 		cc.p.recordConnectError(req, cc.browserID, msg)
-		resp := badGateway(cannotConnect(host, port, msg))
-		cc.writeRaw(wireResponse("HTTP/1.1", resp))
 		return
 	}
 	origin := cc.originOverTLS(tconn, host, port)
 	if !cc.setOrigin("https://"+target, origin) {
 		return
 	}
-	if err := cc.writeRaw([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
-		return
-	}
 	clientTLS, err := cc.mitmHandshake(host, tconn.ConnectionState().NegotiatedProtocol == "h2")
 	if err != nil {
 		return
 	}
-	cc.tunnelPort = port
-	cc.tunnel = true
+	cc.tunnelHost, cc.tunnelPort, cc.tunnelScheme, cc.tunnel = host, port, "https", true
 	if clientTLS.ConnectionState().NegotiatedProtocol == "h2" {
 		cc.noProbe = true
 		serveH2(cc, clientTLS)
@@ -500,13 +506,17 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	cc.serveH1()
 }
 
+func startsLikeTLSRecord(d []byte) bool {
+	return d[0] == 0x16 && d[1] == 0x03 && d[2] <= 0x03
+}
+
 func (cc *clientConn) mitmHandshake(host string, originH2 bool) (*tls.Conn, error) {
 	raw := cc.rawConn()
 	nextProtos := []string{"http/1.1"}
 	if originH2 {
 		nextProtos = []string{"h2", "http/1.1"}
 	}
-	clientTLS := tls.Server(raw, &tls.Config{
+	clientTLS := tls.Server(&bufferedConn{Conn: raw, r: cc.br}, &tls.Config{
 		MinVersion: tls.VersionTLS12,
 		NextProtos: nextProtos,
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {

@@ -2,27 +2,35 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
 type h2Origin struct {
-	tr     *http2.Transport
-	scheme string
+	p      *Proxy
+	up     *upstream
+	host   string
+	port   int
 	addr_  string
 	mu     sync.Mutex
-	conns  map[net.Conn]struct{}
-	first  net.Conn
+	first  *tls.Conn
+	cc     *h2ClientConn
+	h1     *h1Origin
+	closed bool
 }
 
 func (o *h2Origin) addr() string { return o.addr_ }
@@ -31,78 +39,476 @@ func (o *h2Origin) dead() bool { return false }
 
 func (o *h2Origin) close() {
 	o.mu.Lock()
-	conns := o.conns
-	o.conns = map[net.Conn]struct{}{}
+	o.closed = true
+	cc, h1 := o.cc, o.h1
+	o.cc, o.h1 = nil, nil
 	o.mu.Unlock()
-	for c := range conns {
-		c.Close()
+	if cc != nil {
+		cc.close()
 	}
-	o.tr.CloseIdleConnections()
-}
-
-func (o *h2Origin) track(c net.Conn, err error) (net.Conn, error) {
-	if err != nil {
-		return nil, err
+	if h1 != nil {
+		h1.close()
 	}
-	o.mu.Lock()
-	o.conns[c] = struct{}{}
-	o.mu.Unlock()
-	return c, nil
-}
-
-func (o *h2Origin) takeFirst() net.Conn {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	c := o.first
-	o.first = nil
-	return c
 }
 
 func (o *h2Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
-	hreq, err := toHTTPRequest(ctx, req, o.scheme)
-	if err != nil {
-		return nil, err
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return nil, errClientGone
 	}
-	resp, err := o.tr.RoundTrip(hreq)
-	if err != nil {
-		return nil, err
+	if o.h1 == nil && (o.cc == nil || !o.cc.reusable()) {
+		cc, h1, err := o.connect(ctx)
+		if err != nil {
+			o.mu.Unlock()
+			return nil, err
+		}
+		o.cc, o.h1 = cc, h1
 	}
-	return fromHTTPResponse(resp)
+	cc, h1 := o.cc, o.h1
+	o.mu.Unlock()
+	if h1 != nil {
+		return h1.roundTrip(ctx, req)
+	}
+	return cc.roundTrip(ctx, req)
 }
 
-func toHTTPRequest(ctx context.Context, req *httpx.Request, scheme string) (*http.Request, error) {
-	path := req.Path()
-	if !strings.HasPrefix(path, "/") && path != "*" {
-		path = "/" + path
+func (o *h2Origin) connect(ctx context.Context) (*h2ClientConn, *h1Origin, error) {
+	tconn := o.first
+	o.first = nil
+	if tconn == nil {
+		t, err := tlsDial(ctx, o.up, o.host, o.port, true)
+		if err != nil {
+			return nil, nil, &dialError{err: err}
+		}
+		tconn = t
 	}
-	authority := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
-	hdr := toHTTPHeader(stripConnectionSpecific(req.Headers))
-	hdr.Del("Host")
-	body := bytes.NewReader(req.Body)
-	r, err := http.NewRequestWithContext(ctx, req.Method, scheme+"://"+authority+path, body)
-	if err != nil {
-		return nil, err
+	if tconn.ConnectionState().NegotiatedProtocol != "h2" {
+		h1 := newH1Origin(o.p, o.up, nil, o.host, o.port, true)
+		h1.conn.Store(connRef{tconn})
+		h1.br = bufio.NewReader(tconn)
+		return nil, h1, nil
 	}
-	r.Host = authorityOf(req)
-	r.Header = hdr
-	r.ContentLength = int64(len(req.Body))
-	r.GetBody = func() (io.ReadCloser, error) {
-		return io.NopCloser(bytes.NewReader(req.Body)), nil
-	}
-	return r, nil
+	cc := newH2ClientConn(ctx, o, tconn)
+	go cc.readLoop()
+	return cc, nil, nil
 }
 
-func fromHTTPResponse(resp *http.Response) (*httpx.Response, error) {
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
+type h2ClientStream struct {
+	id         uint32
+	sendWindow int64
+	recvStream uint32
+	resp       *httpx.Response
+	body       []byte
+	err        error
+	ready      chan struct{}
+	done       bool
+}
+
+func (st *h2ClientStream) finish(err error) {
+	if st.done {
+		return
+	}
+	st.done, st.err = true, err
+	close(st.ready)
+}
+
+type h2ClientConn struct {
+	o            *h2Origin
+	conn         net.Conn
+	br           *bufio.Reader
+	bw           *bufio.Writer
+	fr           *http2.Framer
+	hdec         *hpack.Decoder
+	henc         *hpack.Encoder
+	hbuf         bytes.Buffer
+	writeMu      sync.Mutex
+	mu           sync.Mutex
+	cond         *sync.Cond
+	streams      map[uint32]*h2ClientStream
+	nextID       uint32
+	connSend     int64
+	peerInit     int64
+	peerMaxFrame uint32
+	recvConn     uint32
+	goAway       *http2.GoAwayFrame
+	broken       error
+	stop         func() bool
+	closeOnce    sync.Once
+}
+
+func newH2ClientConn(ctx context.Context, o *h2Origin, conn *tls.Conn) *h2ClientConn {
+	c := &h2ClientConn{
+		o:            o,
+		conn:         conn,
+		br:           bufio.NewReaderSize(conn, 64<<10),
+		bw:           bufio.NewWriterSize(conn, 64<<10),
+		streams:      map[uint32]*h2ClientStream{},
+		nextID:       1,
+		connSend:     h2DefaultWindow,
+		peerInit:     h2DefaultWindow,
+		peerMaxFrame: h2DefaultMaxFrame,
+	}
+	c.cond = sync.NewCond(&c.mu)
+	c.fr = http2.NewFramer(c.bw, c.br)
+	c.hdec = hpack.NewDecoder(4096, nil)
+	c.fr.ReadMetaHeaders = c.hdec
+	c.henc = hpack.NewEncoder(&c.hbuf)
+	c.bw.WriteString(http2.ClientPreface)
+	c.fr.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: h2StreamWindow})
+	c.fr.WriteWindowUpdate(0, h2StreamWindow-h2DefaultWindow)
+	c.bw.Flush()
+	c.stop = context.AfterFunc(ctx, func() { c.fail(ctx.Err()) })
+	return c
+}
+
+func (c *h2ClientConn) reusable() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.broken == nil && c.goAway == nil
+}
+
+func (c *h2ClientConn) close() {
+	c.closeOnce.Do(func() {
+		c.stop()
+		c.conn.Close()
+	})
+}
+
+func (c *h2ClientConn) write(fn func() error) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if err := fn(); err != nil {
+		return err
+	}
+	return c.bw.Flush()
+}
+
+func (c *h2ClientConn) fail(err error) {
+	c.mu.Lock()
+	if c.broken == nil {
+		c.broken = readFailure(err)
+	}
+	broken := c.broken
+	for _, st := range c.streams {
+		st.finish(broken)
+	}
+	c.mu.Unlock()
+	c.cond.Broadcast()
+	c.close()
+}
+
+func readFailure(err error) error {
+	switch {
+	case errors.Is(err, io.EOF):
+		return errors.New("server closed connection")
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("unexpected EOF")
+	}
+	return err
+}
+
+func (c *h2ClientConn) readLoop() {
+	c.fail(c.read())
+}
+
+func (c *h2ClientConn) read() error {
+	for {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			return err
+		}
+		switch ff := f.(type) {
+		case *http2.MetaHeadersFrame:
+			if err := c.onHeaders(ff); err != nil {
+				return err
+			}
+		case *http2.DataFrame:
+			c.onData(ff)
+		case *http2.SettingsFrame:
+			if err := c.onSettings(ff); err != nil {
+				return err
+			}
+		case *http2.PingFrame:
+			if !ff.IsAck() {
+				if err := c.write(func() error { return c.fr.WritePing(true, ff.Data) }); err != nil {
+					return err
+				}
+			}
+		case *http2.WindowUpdateFrame:
+			c.onWindowUpdate(ff)
+		case *http2.RSTStreamFrame:
+			c.mu.Lock()
+			if st := c.streams[ff.StreamID]; st != nil {
+				st.finish(fmt.Errorf("stream reset by server (%s)", ff.ErrCode))
+			}
+			c.mu.Unlock()
+		case *http2.GoAwayFrame:
+			c.onGoAway(ff)
+		}
+	}
+}
+
+func (c *h2ClientConn) onHeaders(mhf *http2.MetaHeadersFrame) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	st := c.streams[mhf.StreamID]
+	if st == nil {
+		return nil
+	}
+	if mhf.Truncated {
+		st.finish(errors.New("response headers too large"))
+		return nil
+	}
+	status := 0
+	headers := httpx.Headers{}
+	for _, hf := range mhf.Fields {
+		if hf.Name == ":status" {
+			status, _ = strconv.Atoi(hf.Value)
+			continue
+		}
+		if strings.HasPrefix(hf.Name, ":") {
+			continue
+		}
+		headers = append(headers, httpx.Header{Name: hf.Name, Value: hf.Value})
+	}
+	if st.resp == nil {
+		if status >= 100 && status < 200 {
+			return nil
+		}
+		if status == 0 {
+			st.finish(errors.New("response headers without :status"))
+			return nil
+		}
+		st.resp = &httpx.Response{Version: "HTTP/2.0", StatusCode: status, Headers: headers}
+	}
+	if mhf.StreamEnded() {
+		st.resp.Body = st.body
+		st.finish(nil)
+	}
+	return nil
+}
+
+func (c *h2ClientConn) onData(df *http2.DataFrame) {
+	data := df.Data()
+	c.mu.Lock()
+	st := c.streams[df.StreamID]
+	if st != nil {
+		st.body = append(st.body, data...)
+		st.recvStream += uint32(len(data))
+	}
+	c.recvConn += uint32(len(data))
+	var conn, stream uint32
+	if c.recvConn >= h2WindowBatch {
+		conn, c.recvConn = c.recvConn, 0
+	}
+	if st != nil && st.recvStream >= h2WindowBatch {
+		stream, st.recvStream = st.recvStream, 0
+	}
+	if df.StreamEnded() && st != nil {
+		st.resp.Body = st.body
+		st.finish(nil)
+	}
+	c.mu.Unlock()
+	if conn > 0 {
+		c.write(func() error { return c.fr.WriteWindowUpdate(0, conn) })
+	}
+	if stream > 0 {
+		c.write(func() error { return c.fr.WriteWindowUpdate(df.StreamID, stream) })
+	}
+}
+
+func (c *h2ClientConn) onSettings(sf *http2.SettingsFrame) error {
+	if sf.IsAck() {
+		return nil
+	}
+	c.mu.Lock()
+	sf.ForeachSetting(func(v http2.Setting) error {
+		switch v.ID {
+		case http2.SettingInitialWindowSize:
+			delta := int64(v.Val) - c.peerInit
+			for _, st := range c.streams {
+				st.sendWindow += delta
+			}
+			c.peerInit = int64(v.Val)
+		case http2.SettingMaxFrameSize:
+			c.peerMaxFrame = v.Val
+		case http2.SettingHeaderTableSize:
+			c.hdec.SetMaxDynamicTableSize(v.Val)
+		}
+		return nil
+	})
+	c.cond.Broadcast()
+	c.mu.Unlock()
+	return c.write(func() error { return c.fr.WriteSettingsAck() })
+}
+
+func (c *h2ClientConn) onWindowUpdate(ff *http2.WindowUpdateFrame) {
+	c.mu.Lock()
+	if ff.StreamID == 0 {
+		c.connSend += int64(ff.Increment)
+	} else if st := c.streams[ff.StreamID]; st != nil {
+		st.sendWindow += int64(ff.Increment)
+	}
+	c.cond.Broadcast()
+	c.mu.Unlock()
+}
+
+func (c *h2ClientConn) onGoAway(ff *http2.GoAwayFrame) {
+	c.mu.Lock()
+	c.goAway = ff
+	msg := fmt.Sprintf("HTTP/2 connection closed: <ConnectionTerminated event:<ConnectionTerminated code:%d, last_stream_id:%d, additional_data:%t>>", ff.ErrCode, ff.LastStreamID, len(ff.DebugData()) > 0)
+	for id, st := range c.streams {
+		if id > ff.LastStreamID {
+			st.finish(errors.New(msg))
+		}
+	}
+	c.cond.Broadcast()
+	c.mu.Unlock()
+}
+
+func (c *h2ClientConn) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
+	c.mu.Lock()
+	if c.broken != nil {
+		err := c.broken
+		c.mu.Unlock()
+		return nil, err
+	}
+	st := &h2ClientStream{id: c.nextID, sendWindow: c.peerInit, ready: make(chan struct{})}
+	c.nextID += 2
+	c.streams[st.id] = st
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		delete(c.streams, st.id)
+		c.mu.Unlock()
+	}()
+	if err := c.writeRequest(ctx, st, req); err != nil {
+		if ctx.Err() != nil {
+			c.write(func() error { return c.fr.WriteRSTStream(st.id, http2.ErrCodeCancel) })
+			return nil, ctx.Err()
+		}
+		c.fail(err)
+		return nil, readFailure(err)
+	}
+	select {
+	case <-st.ready:
+	case <-ctx.Done():
+		c.write(func() error { return c.fr.WriteRSTStream(st.id, http2.ErrCodeCancel) })
+		return nil, ctx.Err()
+	}
+	c.mu.Lock()
+	resp, err := st.resp, st.err
+	c.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	return &httpx.Response{
-		Version:    "HTTP/2.0",
-		StatusCode: resp.StatusCode,
-		Reason:     reasonOf(resp.Status),
-		Headers:    fromHTTPHeader(resp.Header),
-		Body:       body,
-	}, nil
+	return resp, nil
+}
+
+func h2RequestFields(req *httpx.Request) []hpack.HeaderField {
+	fields := []hpack.HeaderField{
+		{Name: ":method", Value: req.Method},
+		{Name: ":scheme", Value: req.Scheme},
+		{Name: ":authority", Value: h2Authority(req)},
+		{Name: ":path", Value: req.Path()},
+	}
+	for _, f := range stripConnectionSpecific(req.Headers) {
+		name := strings.ToLower(f.Name)
+		if name == "proxy-authorization" || name == "host" {
+			continue
+		}
+		if name == "te" && !strings.EqualFold(f.Value, "trailers") {
+			continue
+		}
+		fields = append(fields, hpack.HeaderField{Name: name, Value: f.Value})
+	}
+	return fields
+}
+
+func h2Authority(req *httpx.Request) string {
+	authority := authorityOf(req)
+	if host, port, err := net.SplitHostPort(authority); err == nil && port == strconv.Itoa(req.Port) && (req.Scheme == "https" && req.Port == 443 || req.Scheme == "http" && req.Port == 80) {
+		return host
+	}
+	return authority
+}
+
+func (c *h2ClientConn) writeRequest(ctx context.Context, st *h2ClientStream, req *httpx.Request) error {
+	fields := h2RequestFields(req)
+	c.writeMu.Lock()
+	c.hbuf.Reset()
+	for _, f := range fields {
+		if err := c.henc.WriteField(f); err != nil {
+			c.writeMu.Unlock()
+			return err
+		}
+	}
+	c.mu.Lock()
+	max := int(c.peerMaxFrame)
+	c.mu.Unlock()
+	frag := c.hbuf.Bytes()
+	first, rest := splitMax(frag, max)
+	endStream := len(req.Body) == 0
+	err := c.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: st.id, BlockFragment: first, EndHeaders: len(rest) == 0, EndStream: endStream})
+	for err == nil && len(rest) > 0 {
+		var chunk []byte
+		chunk, rest = splitMax(rest, max)
+		err = c.fr.WriteContinuation(st.id, len(rest) == 0, chunk)
+	}
+	if err == nil {
+		err = c.bw.Flush()
+	}
+	c.writeMu.Unlock()
+	if err != nil || endStream {
+		return err
+	}
+	return c.writeData(ctx, st, req.Body)
+}
+
+func (c *h2ClientConn) writeData(ctx context.Context, st *h2ClientStream, data []byte) error {
+	stop := context.AfterFunc(ctx, c.cond.Broadcast)
+	defer stop()
+	for len(data) > 0 {
+		n, err := c.reserve(ctx, st, len(data))
+		if err != nil {
+			return err
+		}
+		chunk, last := data[:n], n == len(data)
+		if err := c.write(func() error { return c.fr.WriteData(st.id, last, chunk) }); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func (c *h2ClientConn) reserve(ctx context.Context, st *h2ClientStream, want int) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for {
+		if st.err != nil {
+			return 0, st.err
+		}
+		if c.broken != nil {
+			return 0, c.broken
+		}
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		avail := min(int64(want), c.connSend, st.sendWindow, int64(c.peerMaxFrame))
+		if avail > 0 {
+			c.connSend -= avail
+			st.sendWindow -= avail
+			return int(avail), nil
+		}
+		c.cond.Wait()
+	}
+}
+
+func splitMax(b []byte, max int) ([]byte, []byte) {
+	if len(b) <= max {
+		return b, nil
+	}
+	return b[:max], b[max:]
 }
