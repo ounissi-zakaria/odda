@@ -202,6 +202,7 @@ func TestJSViewBinding(t *testing.T) {
             push("body", view.body);
             push("bytes", view.body_bytes.length + ":" + view.body_bytes[0] + ":" + view.body_bytes.constructor.name);
             push("sha1", sha1(view.body_bytes));
+            push("sha256", sha256(view.body_bytes));
             push("facet", JSON.stringify(view.dataset_facet()));
             push("spans", JSON.stringify(bodySpans));
             push("purity", typeof view.record);
@@ -228,7 +229,7 @@ func TestJSViewBinding(t *testing.T) {
 		"req_headers": `[["Host","fixture.local"],["Accept","*/*"],["Authorization","Bearer x"],["Cookie","sid=1"]]`,
 		"res_headers": `["HTTP/1.1 200 X","Content-Type: text/plain; charset=utf-8"]`,
 		"ct":          "text/plain; charset=utf-8", "is_browser": "true", "body": "hello\n", "bytes": "6:104:Uint8Array",
-		"sha1": "f572d396fae9206628714fb2ce00f72e94f2258f", "spans": "null", "purity": "object",
+		"sha1": "f572d396fae9206628714fb2ce00f72e94f2258f", "sha256": "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03", "spans": "null", "purity": "object",
 		"facet": `["GET","http","fixture.local",80,"/v1.txt?a=1&b=two","b7",200,null,".txt","HTTP/1.1 200 X\r\nContent-Type: text/plain; charset=utf-8\r\nX-Extra: yes\r\n\r\n"]`,
 	}
 	for key, value := range want {

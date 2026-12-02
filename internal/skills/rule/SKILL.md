@@ -50,7 +50,7 @@ Host globals, available at load time and inside `scan`:
   default flags (use `(?m)` / `(?i)` inline).
 - `passes_literal_gates(patternOrSource, text)` → boolean — the engine's
   cheap required-literal prefilter; use it before scanning in `scan`.
-- `sha1(bytes)` → lowercase hex; `b64decode(s)` → `Uint8Array` (strict
+- `sha1(bytes)` / `sha256(bytes)` → lowercase hex; `b64decode(s)` → `Uint8Array` (strict
   alphabet, throws otherwise); `inflate(bytes)` → `Uint8Array` (zlib, gzip
   or raw deflate, auto-detected; throws on bad data).
 - `unquote(s)` → percent-decoded string (invalid UTF-8 → U+FFFD, malformed

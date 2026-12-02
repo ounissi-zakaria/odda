@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -40,6 +41,7 @@ func (e *env) installHost() {
 	rt.Set("compile_pattern", e.compilePattern)
 	rt.Set("passes_literal_gates", e.passesLiteralGates)
 	rt.Set("sha1", e.sha1)
+	rt.Set("sha256", e.sha256)
 	rt.Set("read_dataset", e.readDataset)
 	rt.Set("b64decode", e.b64decode)
 	rt.Set("inflate", e.inflate)
@@ -284,6 +286,15 @@ func (e *env) sha1(call goja.FunctionCall) goja.Value {
 		e.typeError("sha1: expected bytes (Uint8Array)")
 	}
 	sum := sha1.Sum(b)
+	return e.rt.ToValue(hex.EncodeToString(sum[:]))
+}
+
+func (e *env) sha256(call goja.FunctionCall) goja.Value {
+	b, ok := e.bytesFrom(call.Argument(0))
+	if !ok {
+		e.typeError("sha256: expected bytes (Uint8Array)")
+	}
+	sum := sha256.Sum256(b)
 	return e.rt.ToValue(hex.EncodeToString(sum[:]))
 }
 
