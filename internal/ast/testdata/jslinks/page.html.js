@@ -1,0 +1,1 @@
+<!doctype html><html><head><script src="/ext.js"></script><script>fetch("/inline/one"); var u = "/inline/two.json";</script><script type="text/template">fetch("http://tpl.example/x")</script></head><body></body></html>
