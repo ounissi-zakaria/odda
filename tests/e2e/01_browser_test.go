@@ -43,17 +43,17 @@ func TestBrowserListRowsAndClosing(t *testing.T) {
 		t.Fatalf("second browser: %s tab %d", bid2, tid2)
 	}
 	want = []map[string]any{{"browser_id": bid, "state": "open", "tab_count": float64(1)}, {"browser_id": bid2, "state": "open", "tab_count": float64(1)}}
-	if got := brSortedByID(brSansDisplayURLs(brRows(t, h.Call("browser_list", map[string]any{})))); !brEqual(got, want) {
+	if got := brSortedByID(brSansDisplayURLs(brRows(t, h.Call("browser_list", map[string]any{})))); !brEqual(got, brSortedByID(want)) {
 		t.Fatalf("browser_list = %v", got)
 	}
 	h.Call("browser_close", map[string]any{"browser_id": bid2})
 	want = []map[string]any{{"browser_id": bid, "state": "open", "tab_count": float64(1)}, {"browser_id": bid2, "state": "closed"}}
-	if got := brSortedByID(brSansDisplayURLs(brRows(t, h.Call("browser_list", map[string]any{})))); !brEqual(got, want) {
+	if got := brSortedByID(brSansDisplayURLs(brRows(t, h.Call("browser_list", map[string]any{})))); !brEqual(got, brSortedByID(want)) {
 		t.Fatalf("browser_list = %v", got)
 	}
 	h.Call("browser_close", map[string]any{"browser_id": bid})
 	want = []map[string]any{{"browser_id": bid, "state": "closed"}, {"browser_id": bid2, "state": "closed"}}
-	if got := brRows(t, h.Call("browser_list", map[string]any{})); !brEqual(got, want) {
+	if got := brRows(t, h.Call("browser_list", map[string]any{})); !brEqual(got, brSortedByID(want)) {
 		t.Fatalf("browser_list = %v", got)
 	}
 }

@@ -35,7 +35,7 @@ var navigateSchema = map[string]any{
 			"default": 30.0,
 		},
 		"wait_until": map[string]any{
-			"anyOf":   []any{map[string]any{"type": "string", "enum": []any{"load", "domcontentloaded", "networkidle", "commit"}}, map[string]any{"type": "null"}},
+			"anyOf":   []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}},
 			"default": "load",
 		},
 	},
