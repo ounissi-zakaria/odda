@@ -1,4 +1,6 @@
 # The body stage scans one Vectorscan database per epoch; incompatible patterns prefilter and confirm
+Superseded by ADR-0052 — the body stage compiles with RE2 and falls to regexp2 for the shapes RE2 refuses; no Vectorscan database. The guarantees this record defends are unchanged.
+
 
 The scanner's response-body stage runs on the Vectorscan-backed
 `hyperscan` CPython extension. The dependency is deliberate and hard:

@@ -1,0 +1,23 @@
+# The body stage scans with RE2 first, regexp2 for the shapes RE2 refuses, and no Vectorscan
+
+Supersedes ADR-0037 (the Vectorscan body-stage database); its guarantees carry
+over unchanged — findings byte-identical whatever path a pattern takes, one
+pass per body, patterns that can match the empty string never reaching the
+engine. Go has no maintained Vectorscan binding, and the measured cost that
+shaped ADR-0037 was the engine's own: bounded repeats unrolled into one state
+per step, compiling for seconds or never. So the Go scanner builds no
+multi-pattern database. Every pattern compiles with the standard library's
+RE2 `regexp` when RE2 expresses it — literals, classes, alternation, bounded
+repeats, at linear time with no catastrophic backtracking — and only the
+shapes RE2 refuses (backreferences, lookarounds, `{n,m}` over 1000,
+possessive and atomic groups) fall to `dlclark/regexp2`, a pure-Go
+backtracking engine with a per-match timeout. Before any regex runs, one
+literal-prefilter pass over the body checks each pattern's required literals
+(`passes_literal_gates`), so a body that contains none of a pattern's
+literals never pays its regex; a bounded repeat costs nothing to compile
+because nothing is unrolled. Results are memoized per `body_sha256` and
+ruleset epoch, the drain runs on a pool of `min(NumCPU-1, 4)` goroutines, and
+the forward-only and arrival-time invariants of ADR-0034 are kept. The
+trade-off is per-pattern cost on large bodies where Vectorscan scanned the
+whole ruleset in one pass; in Go the goroutines are real ones, so a slow scan
+no longer stalls the proxy or the tools, which was the point of the port.

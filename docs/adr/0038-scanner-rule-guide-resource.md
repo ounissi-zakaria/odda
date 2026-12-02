@@ -1,4 +1,6 @@
 # The rule guide is the one docs resource
+Superseded by ADR-0054 — the rule guide is an MCP skill (`skill://rule/SKILL.md`), not a docs resource; the exception test it codified is retired with it.
+
 
 Removal history first. The six `odda://docs/*` resources were deleted
 whole (b3c3b9d): five taught what tool results already show, and the
