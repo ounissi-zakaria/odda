@@ -59,6 +59,20 @@ type Scanner struct {
 	drained sync.Cond
 	nextSeq int
 	pending map[int][]Finding
+
+	laneMu      sync.Mutex
+	laneCond    *sync.Cond
+	lanesClosed bool
+}
+
+type lane struct {
+	next int
+	done map[int]bool
+}
+
+type laneEntry struct {
+	lane  *lane
+	rules []int
 }
 
 func New(dataDir string) *Scanner {
@@ -72,6 +86,7 @@ func New(dataDir string) *Scanner {
 		retain:       flowstore.Retainer{Max: 64 << 20},
 	}
 	s.drained.L = &s.orderMu
+	s.laneCond = sync.NewCond(&s.laneMu)
 	s.epoch.Store(newRulesetEpoch(nil, 0))
 	return s
 }
@@ -178,6 +193,10 @@ func (s *Scanner) Run(ctx context.Context) {
 		}()
 	}
 	<-ctx.Done()
+	s.laneMu.Lock()
+	s.lanesClosed = true
+	s.laneCond.Broadcast()
+	s.laneMu.Unlock()
 	wg.Wait()
 }
 
@@ -242,6 +261,7 @@ type rulesetEpoch struct {
 	scansBody    bool
 	memoizable   bool
 	memo         *memo
+	lanes        []*laneEntry
 }
 
 func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
@@ -267,7 +287,46 @@ func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
 	e.fast = newFastScan(flat)
 	e.scansBody = len(flat) > 0 || e.structural
 	e.memoizable = e.scansBody || e.hasScan
+	byKey := map[any]*laneEntry{}
+	for index, r := range rules {
+		if r.Scan == nil || r.Serial == nil {
+			continue
+		}
+		entry, ok := byKey[r.Serial]
+		if !ok {
+			entry = &laneEntry{lane: &lane{done: map[int]bool{}}}
+			byKey[r.Serial] = entry
+			e.lanes = append(e.lanes, entry)
+		}
+		entry.rules = append(entry.rules, index)
+	}
 	return e
+}
+
+func (s *Scanner) laneEnter(l *lane, seq int) bool {
+	s.laneMu.Lock()
+	defer s.laneMu.Unlock()
+	if l.next == 0 || seq < l.next {
+		l.next = seq
+	}
+	for l.next != seq {
+		if s.lanesClosed {
+			return false
+		}
+		s.laneCond.Wait()
+	}
+	return !s.lanesClosed
+}
+
+func (s *Scanner) laneRelease(l *lane, seq int) {
+	s.laneMu.Lock()
+	defer s.laneMu.Unlock()
+	l.done[seq] = true
+	for l.done[l.next] {
+		delete(l.done, l.next)
+		l.next++
+	}
+	s.laneCond.Broadcast()
 }
 
 type memoEntry struct {
@@ -365,27 +424,51 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 		digest = s.bodyDigest(view)
 	}
 	stage := s.bodyStage(view, epoch, digest)
-	var findings []Finding
-	for index, rule := range epoch.rules {
-		var (
-			found   []Finding
-			handled bool
-		)
+	type scanResult struct {
+		ran     bool
+		failed  bool
+		handled bool
+		found   []Finding
+	}
+	js := make([]scanResult, len(epoch.rules))
+	run := func(index int) {
+		rule := epoch.rules[index]
+		js[index] = scanResult{ran: true}
 		err := guard(func() error {
 			var err error
-			found, handled, err = s.scanRule(rule, view, epoch, digest, index, stage)
+			js[index].found, js[index].handled, err = s.scanRule(rule, view, epoch, digest, index, stage)
 			return err
 		})
 		if err != nil {
 			slog.Error("scanner rule failed; skipped", "rule", rule.ID, "flow", flowID, "err", err)
-			continue
+			js[index] = scanResult{ran: true, failed: true}
 		}
-		if handled {
-			findings = append(findings, found...)
-			continue
+	}
+	for _, entry := range epoch.lanes {
+		if !s.laneEnter(entry.lane, a.seq) {
+			break
+		}
+		for _, index := range entry.rules {
+			run(index)
+		}
+		s.laneRelease(entry.lane, a.seq)
+	}
+	var findings []Finding
+	for index, rule := range epoch.rules {
+		if !js[index].ran && rule.Scan != nil {
+			run(index)
+		}
+		if js[index].ran {
+			if js[index].failed {
+				continue
+			}
+			if js[index].handled {
+				findings = append(findings, js[index].found...)
+				continue
+			}
 		}
 		var evidence []Evidence
-		err = guard(func() error {
+		err := guard(func() error {
 			var err error
 			evidence, err = s.match(rule, view, stage, index)
 			return err

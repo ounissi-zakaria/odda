@@ -90,6 +90,7 @@ type Rule struct {
 	DOM            []DOMMatcher
 	JSON           []JSONMatcher
 	Scan           func(view *FlowView, bodySpans [][]Span) ([]Finding, error)
+	Serial         any
 	BodyCorpus     []string
 	Compiled       CompiledPatterns
 	OnClose        func()

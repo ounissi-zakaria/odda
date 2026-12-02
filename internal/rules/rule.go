@@ -82,7 +82,7 @@ func jsTypeName(v goja.Value) string {
 }
 
 func (e *env) buildRule(obj *goja.Object) (*scanner.Rule, error) {
-	rule := &scanner.Rule{}
+	rule := &scanner.Rule{Serial: e.slot}
 	id, err := e.str(obj, "id", true)
 	if err != nil {
 		return nil, err
