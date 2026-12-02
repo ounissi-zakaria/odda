@@ -344,7 +344,7 @@ func (m *Manager) List() []map[string]any {
 					stateName = "disabled"
 				}
 				sev := string(rule.Severity)
-				rows = append(rows, row(&name, &rule.ID, &sev, &scope, stateName, ""))
+				rows = append(rows, row(&name, &rule.ID, &sev, &scope, stateName, nil))
 			}
 		}
 	}
@@ -406,7 +406,7 @@ func (m *Manager) Close() {
 	}
 }
 
-func row(slot, id, severity, scope *string, state, errText string) map[string]any {
+func row(slot, id, severity, scope *string, state string, errText any) map[string]any {
 	return map[string]any{"slot": slot, "id": id, "severity": severity, "scope": scope, "state": state, "error": errText}
 }
 
