@@ -19,3 +19,16 @@ build time, which the prebuilt release binaries spare users. jsluice is not
 vendored: its URL and secret extraction, which odda-fas used to harvest
 links, is ported to tree-sitter queries in `internal/ast`, with a parity test
 against the extraction odda-fas produced on the same corpus.
+
+## Consequences
+
+The URL extraction in `internal/ast` is a deliberate superset of jsluice on
+modern bundles, and byte parity with it is not a goal. jsluice's 2023
+tree-sitter-javascript grammar mis-lexes top-level `import{}` bundles
+(template-literal roles swap, so real strings become `string_fragment`s),
+`)]}'`-prefixed JSON documents and nested templates, and it drops the links
+those files carry; matching its output would mean reproducing those parse
+failures, which takes its old tree-sitter core, and neither that grammar nor
+that core is vendored. The corpus gate (`TestJSLinksCorpusParity`) therefore
+asserts that every jsluice link is kept and that the output is byte-identical
+outside an allowlist of the files where jsluice under-extracts.

@@ -1,10 +1,12 @@
 package ast
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -96,12 +98,87 @@ func TestJSLinksParity(t *testing.T) {
 	runParity(t, dir, loadSnapshot(t, filepath.Join(dir, "jsluice.json")))
 }
 
+// See ADR-0053.
+type jslinksAllowance struct {
+	reason    string
+	orderOnly bool
+}
+
+const jsluiceJSONP = ")]}' anti-hijack prefix followed by JSON: the 2023 grammar recovers without string nodes"
+
+var jslinksSuperset = map[string]jslinksAllowance{
+	"00312.js": {reason: "jsluice's 2023 grammar turns the top-level import{} bundle into one ERROR with template roles swapped; real strings become string_fragment"},
+	"00960.js": {reason: "same bundle as 00312.js"},
+	"01392.js": {reason: "same bundle as 00312.js"},
+	"00545.js": {reason: "core 0.20.8 error recovery turns the first \"/search-ui/assets/\" into identifier soup inside an ERROR, so its first occurrence moves after .js/.css", orderOnly: true},
+	"00583.js": {reason: "nested template literal: the 2023 grammar yields no string node for the inner poster=\"${c||...}\" URL"},
+	"04908.js": {reason: jsluiceJSONP},
+	"04912.js": {reason: jsluiceJSONP},
+	"04913.js": {reason: jsluiceJSONP},
+	"04914.js": {reason: jsluiceJSONP},
+	"04916.js": {reason: jsluiceJSONP},
+	"04918.js": {reason: jsluiceJSONP},
+	"04919.js": {reason: jsluiceJSONP},
+	"04920.js": {reason: jsluiceJSONP},
+	"04921.js": {reason: jsluiceJSONP},
+	"04922.js": {reason: jsluiceJSONP},
+}
+
 func TestJSLinksCorpusParity(t *testing.T) {
 	snapshot, root := os.Getenv("ODDA_JSLUICE_SNAPSHOT"), os.Getenv("ODDA_JSLUICE_ROOT")
 	if snapshot == "" || root == "" {
 		t.Skip("set ODDA_JSLUICE_SNAPSHOT and ODDA_JSLUICE_ROOT to run the corpus parity check")
 	}
-	runParity(t, root, loadSnapshot(t, snapshot))
+	expected := loadSnapshot(t, snapshot)
+	names := make([]string, 0, len(expected))
+	for name := range expected {
+		names = append(names, name)
+	}
+	sortStrings(names)
+	for _, name := range names {
+		src, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkCorpusLinks(t, name, src, JSLinks(src), expected[name])
+	}
+	for name := range jslinksSuperset {
+		if _, ok := expected[name]; !ok {
+			t.Errorf("allowlist entry %s is not in the corpus; drop it", name)
+		}
+	}
+}
+
+func checkCorpusLinks(t *testing.T, name string, src []byte, got, want []string) {
+	t.Helper()
+	if got == nil {
+		got = []string{}
+	}
+	if want == nil {
+		want = []string{}
+	}
+	missing, extra := onlyIn(want, got), onlyIn(got, want)
+	if len(missing) > 0 {
+		t.Errorf("%s: jsluice links missing from ours: %v\n  got:  %v\n  want: %v", name, missing, got, want)
+		return
+	}
+	allowance, listed := jslinksSuperset[name]
+	switch {
+	case !listed:
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: differs from jsluice and is not on the allowlist\n  only got: %v\n  only want: %v", name, extra, missing)
+		}
+	case allowance.orderOnly:
+		if len(extra) > 0 || !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
+			t.Errorf("%s: only the order may differ (%s)\n  only got: %v\n  only want: %v", name, allowance.reason, extra, missing)
+		}
+	default:
+		for _, link := range extra {
+			if !bytes.Contains(src, []byte(link)) {
+				t.Errorf("%s: invented link %q (%s)", name, link, allowance.reason)
+			}
+		}
+	}
 }
 
 func TestJSLinksRejectsGarbageAndHTML(t *testing.T) {
