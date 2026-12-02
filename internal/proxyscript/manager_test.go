@@ -437,7 +437,7 @@ function response(flow) { flow.response.headers.set("x-second", "works"); }
 	ex := newExchange()
 	ex.Response = nil
 	start := time.Now()
-	_, logs := run(t, script, ex, nil)
+	m, logs := run(t, script, ex, nil)
 	elapsed := time.Since(start)
 	if elapsed < 4*time.Second || elapsed > 8*time.Second {
 		t.Fatalf("hook took %s", elapsed)
@@ -449,7 +449,9 @@ function response(flow) { flow.response.headers.set("x-second", "works"); }
 		t.Fatalf("timeout not logged: %s", logs)
 	}
 	ex2 := newExchange()
-	_, _ = run(t, script, ex2, nil)
+	if err := m.Response(ex2); err != nil {
+		t.Fatal(err)
+	}
 	if !ex2.Response.Headers.Has("X-Second") {
 		t.Fatal("runtime unusable after an interrupted hook")
 	}

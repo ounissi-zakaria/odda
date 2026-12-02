@@ -933,6 +933,61 @@ func TestCARootHoldsGeneratedCA(t *testing.T) {
 	}
 }
 
+func TestProxyScriptHotReloadWhileTrafficFlows(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	rig := newRig(t, proxyscript.NewManager())
+	c := proxyClient(t, rig.p.URL(), false)
+	if _, err := rig.p.InstallScript(rig.dataDir, "s", "function request(flow) { flow.request.headers.add(\"X-Dump\", \"v0\"); }"); err != nil {
+		t.Fatal(err)
+	}
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	var bad atomic.Int64
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				r, err := c.Get(srv.URL + "/hot?marker=hotreload")
+				if err != nil {
+					bad.Add(1)
+					continue
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				r.Body.Close()
+				if r.StatusCode != http.StatusOK {
+					bad.Add(1)
+				}
+			}
+		}()
+	}
+	halt := func(err error) {
+		stop.Store(true)
+		wg.Wait()
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for i := 0; time.Now().Before(deadline); i++ {
+		var err error
+		if i%3 == 2 {
+			_, err = rig.p.RemoveScript(rig.dataDir, "s")
+		} else {
+			_, err = rig.p.InstallScript(rig.dataDir, "s", fmt.Sprintf("function request(flow) { flow.request.headers.add(\"X-Dump\", \"v%d\"); }", i))
+		}
+		if err != nil {
+			halt(err)
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+	if n := bad.Load(); n != 0 {
+		t.Fatalf("%d of the requests during the reloads failed", n)
+	}
+	if r, body := get(t, c, srv.URL+"/after?marker=hotreload-after"); r.StatusCode != http.StatusOK || r.Header.Get("X-Echo-Request") == "" {
+		t.Fatalf("after the reloads: %d %q", r.StatusCode, body)
+	}
+}
+
 func TestProxyScriptDelegation(t *testing.T) {
 	bare := newRig(t, nil)
 	if _, err := bare.p.InstallScript(t.TempDir(), "x", "function request(flow) {}"); !errs.IsAnticipated(err) {

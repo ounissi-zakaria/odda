@@ -228,12 +228,12 @@ func (s *script) close() {
 }
 
 func (s *script) call(hook string, ex *exchange.Exchange, msg *exchange.WSMessage, m *Manager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fn := s.hooks[hook]
 	if fn == nil {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	snap := takeSnapshot(ex, msg)
 	flow := s.buildFlow(ex)
 	args := []goja.Value{flow}
