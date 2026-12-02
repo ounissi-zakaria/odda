@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/ast"
 	"github.com/ounissi-zakaria/odda/internal/browser"
 	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/driver"
@@ -69,6 +70,7 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 		st.Close()
 		return nil, err
 	}
+	fas.SetJSLinks(ast.JSLinks)
 	st.Writer.SetObserver(func(rec flowstore.Record) {
 		st.Scanner.Observe(rec)
 		st.FAS.Observe(rec)
