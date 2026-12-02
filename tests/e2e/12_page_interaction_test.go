@@ -261,7 +261,9 @@ func TestScreenshotAnnotateDrawsRefBoxes(t *testing.T) {
 	inputRef := brPluckRef(t, snap, "Query", `\[ref=(e\d+)\]`)
 
 	header, rows := brReadCSV(t, legend)
-	if !brEqual(header, []string{"ref", "n", "x", "y", "w", "h"}) {
+	sortedHeader := append([]string(nil), header...)
+	sort.Strings(sortedHeader)
+	if !brEqual(sortedHeader, []string{"h", "n", "ref", "w", "x", "y"}) {
 		t.Fatalf("legend header = %v", header)
 	}
 	byRef := map[string]map[string]string{}

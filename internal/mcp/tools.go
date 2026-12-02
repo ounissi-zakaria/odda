@@ -24,17 +24,39 @@ const (
 
 var NavigateWaitUntil = []string{"load", "domcontentloaded", "networkidle", "commit"}
 
+var navigateSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"browser_id": map[string]any{"type": "string"},
+		"tab_id":     map[string]any{"type": "integer"},
+		"url":        map[string]any{"type": "string"},
+		"timeout": map[string]any{
+			"anyOf":   []any{map[string]any{"type": "number"}, map[string]any{"type": "null"}},
+			"default": 30.0,
+		},
+		"wait_until": map[string]any{
+			"anyOf":   []any{map[string]any{"type": "string", "enum": []any{"load", "domcontentloaded", "networkidle", "commit"}}, map[string]any{"type": "null"}},
+			"default": "load",
+		},
+	},
+	"required": []any{"browser_id", "tab_id", "url"},
+}
+
 type browserIDIn struct {
-	BrowserID string `json:"browser_id" jsonschema:"required"`
+	BrowserID string `json:"browser_id"`
 }
 
 type tabIn struct {
-	BrowserID string `json:"browser_id" jsonschema:"required"`
-	TabID     int    `json:"tab_id" jsonschema:"required"`
+	BrowserID string `json:"browser_id"`
+	TabID     int    `json:"tab_id"`
 }
 
 func add[In any](s *mcp.Server, name, desc string, h func(in In) (any, error)) {
-	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc}, func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+	addWith(s, &mcp.Tool{Name: name, Description: desc}, h)
+}
+
+func addWith[In any](s *mcp.Server, tool *mcp.Tool, h func(in In) (any, error)) {
+	mcp.AddTool(s, tool, func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		v, err := h(in)
 		if err != nil {
 			return nil, nil, err
@@ -61,24 +83,24 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.ListTabs(in.BrowserID)
 	})
 	add(s, "tabs_open", "Open a new tab in a browser, optionally navigating to a URL.", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
 		URL       *string `json:"url,omitempty"`
 	}) (any, error) {
 		return b.OpenTab(in.BrowserID, in.URL)
 	})
 	add(s, "tabs_close", "Close a tab in a browser.", func(in tabIn) (any, error) { return b.CloseTab(in.BrowserID, in.TabID) })
 	add(s, "dialog_handle", "Accept or dismiss the tab's open alert/confirm/prompt dialog.", func(in struct {
-		BrowserID  string  `json:"browser_id" jsonschema:"required"`
-		TabID      int     `json:"tab_id" jsonschema:"required"`
-		Action     string  `json:"action" jsonschema:"required"`
+		BrowserID  string  `json:"browser_id"`
+		TabID      int     `json:"tab_id"`
+		Action     string  `json:"action"`
 		PromptText *string `json:"prompt_text,omitempty"`
 	}) (any, error) {
 		return b.HandleDialog(in.BrowserID, in.TabID, in.Action, in.PromptText)
 	})
-	add(s, "navigate", "Navigate an existing tab to a URL.", func(in struct {
-		BrowserID string   `json:"browser_id" jsonschema:"required"`
-		TabID     int      `json:"tab_id" jsonschema:"required"`
-		URL       string   `json:"url" jsonschema:"required"`
+	addWith(s, &mcp.Tool{Name: "navigate", Description: "Navigate an existing tab to a URL.", InputSchema: navigateSchema}, func(in struct {
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
+		URL       string   `json:"url"`
 		Timeout   *float64 `json:"timeout,omitempty"`
 		WaitUntil *string  `json:"wait_until,omitempty"`
 	}) (any, error) {
@@ -96,8 +118,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.Navigate(in.BrowserID, in.TabID, in.URL, time.Duration(timeout*float64(time.Second)), waitUntil)
 	})
 	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression, not statements; returned Promises are\nawaited; the return value must be JSON-serializable.\n", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		TabID     int     `json:"tab_id" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
+		TabID     int     `json:"tab_id"`
 		JS        *string `json:"js,omitempty"`
 		File      *string `json:"file,omitempty"`
 	}) (any, error) {
@@ -118,9 +140,9 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.Eval(in.BrowserID, in.TabID, *js)
 	})
 	add(s, "wait_for", "Poll a JS expression until it's truthy or timeout in the target tab.", func(in struct {
-		BrowserID  string   `json:"browser_id" jsonschema:"required"`
-		TabID      int      `json:"tab_id" jsonschema:"required"`
-		Expression string   `json:"expression" jsonschema:"required"`
+		BrowserID  string   `json:"browser_id"`
+		TabID      int      `json:"tab_id"`
+		Expression string   `json:"expression"`
 		Timeout    *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 30.0
@@ -130,8 +152,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, time.Duration(timeout*float64(time.Second)))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
-		BrowserID   string  `json:"browser_id" jsonschema:"required"`
-		TabID       int     `json:"tab_id" jsonschema:"required"`
+		BrowserID   string  `json:"browser_id"`
+		TabID       int     `json:"tab_id"`
 		Output      *string `json:"output,omitempty"`
 		Annotate    *bool   `json:"annotate,omitempty"`
 		ReturnImage *bool   `json:"return_image,omitempty"`
@@ -159,8 +181,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return &mcp.CallToolResult{Content: blocks}, nil, nil
 	})
 	add(s, "page_snapshot", "Take an agent-readable snapshot of the page's accessibility tree.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		TabID     int    `json:"tab_id" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		TabID     int    `json:"tab_id"`
 		Depth     *int   `json:"depth,omitempty"`
 		Boxes     *bool  `json:"boxes,omitempty"`
 		Diff      *bool  `json:"diff,omitempty"`
@@ -170,17 +192,17 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.PageSnapshot(in.BrowserID, in.TabID, in.Depth, boxes, diff)
 	})
 	add(s, "page_find", "Search the page's accessibility snapshot for a regex.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		TabID     int    `json:"tab_id" jsonschema:"required"`
-		Regex     string `json:"regex" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		TabID     int    `json:"tab_id"`
+		Regex     string `json:"regex"`
 		Boxes     *bool  `json:"boxes,omitempty"`
 	}) (any, error) {
 		boxes := in.Boxes != nil && *in.Boxes
 		return b.PageFind(in.BrowserID, in.TabID, in.Regex, boxes)
 	})
 	add(s, "page_click", "Click the element identified by ref, or at viewport coordinates.", func(in struct {
-		BrowserID string   `json:"browser_id" jsonschema:"required"`
-		TabID     int      `json:"tab_id" jsonschema:"required"`
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
 		Ref       *string  `json:"ref,omitempty"`
 		X         *float64 `json:"x,omitempty"`
 		Y         *float64 `json:"y,omitempty"`
@@ -195,9 +217,9 @@ func registerTools(s *mcp.Server, st *State) {
 		})
 	})
 	add(s, "page_fill", "Fill the element identified by ref with value.", func(in struct {
-		BrowserID string   `json:"browser_id" jsonschema:"required"`
-		TabID     int      `json:"tab_id" jsonschema:"required"`
-		Ref       string   `json:"ref" jsonschema:"required"`
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
+		Ref       string   `json:"ref"`
 		Value     *string  `json:"value,omitempty"`
 		File      *string  `json:"file,omitempty"`
 		Timeout   *float64 `json:"timeout,omitempty"`
@@ -223,8 +245,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.PageFill(in.BrowserID, in.TabID, in.Ref, *value, time.Duration(timeout*float64(time.Second)))
 	})
 	add(s, "page_hover", "Hover the element identified by ref, or at viewport coordinates.", func(in struct {
-		BrowserID string   `json:"browser_id" jsonschema:"required"`
-		TabID     int      `json:"tab_id" jsonschema:"required"`
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
 		Ref       *string  `json:"ref,omitempty"`
 		X         *float64 `json:"x,omitempty"`
 		Y         *float64 `json:"y,omitempty"`
@@ -239,10 +261,10 @@ func registerTools(s *mcp.Server, st *State) {
 		})
 	})
 	add(s, "page_upload", "Upload local files to the file input identified by ref.", func(in struct {
-		BrowserID string   `json:"browser_id" jsonschema:"required"`
-		TabID     int      `json:"tab_id" jsonschema:"required"`
-		Ref       string   `json:"ref" jsonschema:"required"`
-		Files     []string `json:"files" jsonschema:"required"`
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
+		Ref       string   `json:"ref"`
+		Files     []string `json:"files"`
 		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		timeout := 5.0
@@ -253,7 +275,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "event_listeners", "List JavaScript event listeners on window and document in the target tab.", func(in tabIn) (any, error) { return b.EventListeners(in.BrowserID, in.TabID) })
 	add(s, "cookies_list", "Return a browser's cookie jar as one JSON array.", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
 		URL       *string `json:"url,omitempty"`
 	}) (any, error) {
 		url := ""
@@ -263,7 +285,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.CookiesList(in.BrowserID, url)
 	})
 	add(s, "cookies_clear", "Delete cookies from a browser's jar.", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
 		Name      *string `json:"name,omitempty"`
 		Domain    *string `json:"domain,omitempty"`
 		Path      *string `json:"path,omitempty"`
@@ -271,8 +293,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.CookiesClear(in.BrowserID, in.Name, in.Domain, in.Path)
 	})
 	add(s, "cookies_set", "Plant cookies into a browser's jar.", func(in struct {
-		BrowserID string           `json:"browser_id" jsonschema:"required"`
-		Cookies   []map[string]any `json:"cookies" jsonschema:"required"`
+		BrowserID string           `json:"browser_id"`
+		Cookies   []map[string]any `json:"cookies"`
 	}) (any, error) {
 		for i, cookie := range in.Cookies {
 			name, _ := cookie["name"].(string)
@@ -293,15 +315,15 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "version", "Return the odda version.", func(struct{}) (any, error) { return map[string]any{"version": version.Version}, nil })
 	add(s, "request_clone", "Clone a captured flow's request into an editable request.", func(in struct {
-		FlowID string `json:"flow_id" jsonschema:"required"`
-		Name   string `json:"name" jsonschema:"required"`
+		FlowID string `json:"flow_id"`
+		Name   string `json:"name"`
 		Force  *bool  `json:"force,omitempty"`
 	}) (any, error) {
 		return request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force))
 	})
 	add(s, "request_new", "Create a new empty editable request.\n\nWrites .odda/requests/<name>/request plus a meta.json sidecar.\nHTTP/1.1 request files are wire-faithful: their bytes go on the\nsocket verbatim. HTTP/2 request files are frame-sources: parsed\ninto header values and translated to H2 frames, so the line\nterminator (line_terminator, default CRLF) decides how the file\nsplits into header values; a Host header translates to\n:authority.\n", func(in struct {
-		Name           string  `json:"name" jsonschema:"required"`
-		Host           string  `json:"host" jsonschema:"required"`
+		Name           string  `json:"name"`
+		Host           string  `json:"host"`
 		Protocol       *string `json:"protocol,omitempty"`
 		Port           *int    `json:"port,omitempty"`
 		LineTerminator *[]int  `json:"line_terminator,omitempty"`
@@ -357,7 +379,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
-		URL  string  `json:"url" jsonschema:"required"`
+		URL  string  `json:"url"`
 		Auth *string `json:"auth,omitempty"`
 	}) (any, error) {
 		return p.SetUpstreamResult(in.URL, str(in.Auth))
@@ -369,57 +391,57 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "coverage_snapshot", "Read per-block hit counts on the target tab without stopping.", func(in tabIn) (any, error) { return b.CoverageSnapshot(in.BrowserID, in.TabID) })
 	add(s, "coverage_stop", "Take a final coverage snapshot and stop recording.", func(in tabIn) (any, error) { return b.CoverageStop(in.BrowserID, in.TabID) })
 	add(s, "wrap_calls_add", "Install a call wrap on a named function, even one defined later.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		Name      string `json:"name" jsonschema:"required"`
-		Expr      string `json:"expr" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		Name      string `json:"name"`
+		Expr      string `json:"expr"`
 	}) (any, error) {
 		return b.WrapCallsAdd(in.BrowserID, in.Name, in.Expr)
 	})
 	add(s, "wrap_access_add", "Install an access wrap on a property (effective next navigation).\n\nAccessors, data slots, and properties the page defines later all\nrecord; frozen or pinned targets can't be wrapped.\n", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		Name      string `json:"name" jsonschema:"required"`
-		Expr      string `json:"expr" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		Name      string `json:"name"`
+		Expr      string `json:"expr"`
 	}) (any, error) {
 		return b.WrapAccessAdd(in.BrowserID, in.Name, in.Expr)
 	})
 	add(s, "wrap_list", "List installed wraps (name, type, expr) for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID) })
 	add(s, "wrap_remove", "Remove a wrap; it stops recording on future navigations.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		Name      string `json:"name" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		Name      string `json:"name"`
 	}) (any, error) {
 		return b.WrapRemove(in.BrowserID, in.Name)
 	})
 	add(s, "wrap_dump", "Read the per-tab wrap record array.", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		TabID     int     `json:"tab_id" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
+		TabID     int     `json:"tab_id"`
 		Name      *string `json:"name,omitempty"`
 	}) (any, error) {
 		return b.WrapDump(in.BrowserID, in.TabID, in.Name)
 	})
 	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
 	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col).", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		TabID     int    `json:"tab_id" jsonschema:"required"`
-		URL       string `json:"url" jsonschema:"required"`
-		Line      int    `json:"line" jsonschema:"required"`
-		Col       int    `json:"col" jsonschema:"required"`
-		Expr      string `json:"expr" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		TabID     int    `json:"tab_id"`
+		URL       string `json:"url"`
+		Line      int    `json:"line"`
+		Col       int    `json:"col"`
+		Expr      string `json:"expr"`
 	}) (any, error) {
 		return b.LogpointAdd(in.BrowserID, in.TabID, in.URL, in.Line, in.Col, in.Expr)
 	})
 	add(s, "logpoint_list", "List planted logpoints on the target tab.", func(in tabIn) (any, error) { return b.LogpointList(in.BrowserID, in.TabID) })
 	add(s, "logpoint_remove", "Remove a planted logpoint by its id.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		TabID     int    `json:"tab_id" jsonschema:"required"`
-		LPID      string `json:"lp_id" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		TabID     int    `json:"tab_id"`
+		LPID      string `json:"lp_id"`
 	}) (any, error) {
 		return b.LogpointRemove(in.BrowserID, in.TabID, in.LPID)
 	})
 	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID) })
 	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
 	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world).", func(in struct {
-		BrowserID string  `json:"browser_id" jsonschema:"required"`
-		Name      string  `json:"name" jsonschema:"required"`
+		BrowserID string  `json:"browser_id"`
+		Name      string  `json:"name"`
 		File      *string `json:"file,omitempty"`
 		Source    *string `json:"source,omitempty"`
 	}) (any, error) {
@@ -434,13 +456,13 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "userscript_list", "List installed userscripts for one browser (name, size).", func(in browserIDIn) (any, error) { return b.UserscriptList(in.BrowserID), nil })
 	add(s, "userscript_remove", "Remove a userscript; it stops running on new navigations.", func(in struct {
-		BrowserID string `json:"browser_id" jsonschema:"required"`
-		Name      string `json:"name" jsonschema:"required"`
+		BrowserID string `json:"browser_id"`
+		Name      string `json:"name"`
 	}) (any, error) {
 		return b.UserscriptRemove(in.BrowserID, in.Name)
 	})
 	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source.", func(in struct {
-		Name   string  `json:"name" jsonschema:"required"`
+		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`
 		Source *string `json:"source,omitempty"`
 		Force  *bool   `json:"force,omitempty"`
@@ -459,14 +481,14 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "proxy_script_list", "List installed proxy-scripts (from disk, annotated with live state).", func(struct{}) (any, error) { return p.ListScripts(st.DataDir), nil })
 	add(s, "proxy_script_remove", "Remove a proxy-script: live instance + on-disk source.", func(in struct {
-		Name string `json:"name" jsonschema:"required"`
+		Name string `json:"name"`
 	}) (any, error) {
 		return p.RemoveScript(st.DataDir, in.Name)
 	})
 
 	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the rule skill."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
-		Name   string  `json:"name" jsonschema:"required"`
+		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`
 		Source *string `json:"source,omitempty"`
 		Force  *bool   `json:"force,omitempty"`
@@ -493,7 +515,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "rule_list", "List every installed rule: slot, scope, and state.", func(struct{}) (any, error) { return r.List(), nil })
 	add(s, "rule_remove", "Remove a rule slot.\n\nLive rules stop, past findings remain — the project rules dir by\ndefault, the global rules dir with scope='global'.\n", func(in struct {
-		Name  string  `json:"name" jsonschema:"required"`
+		Name  string  `json:"name"`
 		Scope *string `json:"scope,omitempty"`
 	}) (any, error) {
 		scope := "project"
@@ -528,8 +550,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return r.Enable(kind, value)
 	})
 	add(s, "fas_guess", "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Sends traffic direct, never through the proxy.", func(in struct {
-		FlowID        string   `json:"flow_id" jsonschema:"required,ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
-		Where         string   `json:"where" jsonschema:"required,which surface to guess: url, body, cookies, or headers"`
+		FlowID        string   `json:"flow_id" jsonschema:"ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
+		Where         string   `json:"where" jsonschema:"which surface to guess: url, body, cookies, or headers"`
 		Wordlists     []string `json:"wordlists,omitempty" jsonschema:"paths to wordlist files, one parameter name per line, added to the candidate pool"`
 		MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"cap on the candidate pool; 0 means uncapped"`
 		Insecure      bool     `json:"insecure,omitempty" jsonschema:"skip TLS verification when replaying"`

@@ -120,7 +120,8 @@ func TestHardKilledSessionCannotLeakItsDisplay(t *testing.T) {
 			cmd.Env = append(os.Environ(), "ODDA_E2E_DISPLAY_CHILD="+strconv.Itoa(int(sig)))
 			out, err := cmd.CombinedOutput()
 			exitErr, ok := err.(*exec.ExitError)
-			if !ok || exitErr.ExitCode() != -int(sig) {
+			ws, _ := exitErr.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != sig {
 				t.Fatalf("child exit = %v, want signal %d:\n%s", err, sig, out)
 			}
 			var info struct {
@@ -209,7 +210,7 @@ func TestEvalFileModeAndValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := h.Call("eval", map[string]any{"browser_id": bid, "tab_id": tid, "file": script})
-	if got := strings.TrimSpace(asStr(r)); got != "42" {
+	if got := strings.TrimSpace(fmt.Sprint(r)); got != "42" {
 		t.Fatalf("file eval = %q", got)
 	}
 	if got := h.CallErr("eval", map[string]any{"browser_id": bid, "tab_id": tid, "js": "1", "file": script}); got != "Provide either js or file, not both" {
@@ -456,7 +457,8 @@ func TestBaseProfileSeedsCreationOnly(t *testing.T) {
 
 // See ADR-0032.
 func TestOpenInAnotherSession(t *testing.T) {
-	h1, h2 := Start(t), Start(t)
+	h1 := Start(t)
+	h2 := StartOn(t, h1.DataDir, h1.CfgHome)
 	bid, _ := h1.OpenBrowser()
 	if want := []map[string]any{{"browser_id": bid, "state": "open in another session"}}; !brEqual(brRows(t, h2.Call("browser_list", map[string]any{})), want) {
 		t.Fatalf("h2 browser_list = %v", h2.Call("browser_list", map[string]any{}))

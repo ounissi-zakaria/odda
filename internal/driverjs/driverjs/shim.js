@@ -187,7 +187,7 @@ function createBackend() {
       const options = {
         headless: false,
         // See ADR-0039.
-        noViewport: true,
+        viewport: null,
         ignoreHTTPSErrors: true,
         ignoreDefaultArgs: true,
         args: Array.isArray(params.args) ? params.args : [],
