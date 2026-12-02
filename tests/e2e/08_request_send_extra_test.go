@@ -56,6 +56,32 @@ func TestFixContentLengthPreservesCRLFAfterCL(t *testing.T) {
 	assertContains(t, "editable request", editable, "Content-Length: 999")
 }
 
+func TestFixContentLengthRewritesLFTerminatedRequest(t *testing.T) {
+	h := Start(t)
+	dyn := e2efix.DynServer(t)
+	h.Call("request_new", map[string]any{"name": "cl-lf", "host": "127.0.0.1", "port": dyn.Port})
+	h.WriteRequest("cl-lf", []byte(fmt.Sprintf(
+		"POST /a?body=cl-lf-ok&status=200&header=Content-Type:application/json HTTP/1.1\nHost: 127.0.0.1:%d\nContent-Length: 999\nX-Order: trailing\n\npostbody", dyn.Port)))
+
+	sc := asMap(h.Call("request_send", map[string]any{"name": "cl-lf", "fix_content_length": true, "insecure": true, "timeout": 10}))
+	if asFloat(sc["status_code"]) != 200 {
+		t.Fatalf("request_send %v", sc)
+	}
+	fid := asStr(sc["id"])
+	assertContains(t, "wire", flowFile(t, h, fid, "request"), "Content-Length: 8\nX-Order: trailing\n")
+	assertContains(t, "body", flowFile(t, h, fid, "response_body.json"), "cl-lf-ok")
+
+	h.WriteRequest("cl-lf", []byte(fmt.Sprintf(
+		"POST /a?body=cl-lf-added-ok&status=200&header=Content-Type:application/json HTTP/1.1\nHost: 127.0.0.1:%d\nContent-Type: text/plain\n\npostbody", dyn.Port)))
+	sc = asMap(h.Call("request_send", map[string]any{"name": "cl-lf", "fix_content_length": true, "insecure": true, "timeout": 10}))
+	if asFloat(sc["status_code"]) != 200 {
+		t.Fatalf("request_send %v", sc)
+	}
+	fid = asStr(sc["id"])
+	assertContains(t, "wire", flowFile(t, h, fid, "request"), "Content-Type: text/plain\nContent-Length: 8\n\npostbody")
+	assertContains(t, "body", flowFile(t, h, fid, "response_body.json"), "cl-lf-added-ok")
+}
+
 func TestFixContentLengthPreservesCRLFOnH2Path(t *testing.T) {
 	h := Start(t)
 	dyn := e2efix.DynServer(t)
