@@ -225,16 +225,18 @@ never stored throws an `Error` named `FileNotFoundError`.
   decoded text); `null` when absent.
 - `content_type` — the response Content-Type value or `null`.
 - `is_browser` — whether the flow rode a browser's proxy credentials.
-- `read_data_file(rel)` — text of `<data_dir>/<rel>` (sibling bodies via a
-  `body_file` from the flows index, `flows/flows.jsonl`, …); `null` when absent;
-  `rel` must stay inside the data dir. Any read of it (or of `data_dir`) makes
-  the scan cross-flow, so its result is never memoized.
-- `data_dir` — the project's data dir (`.odda`) path, for building `rel`.
+- `find_flows({host, path?, status_code?})` — index records of the captured
+  flows on `host` (every flow in this data dir, earlier sessions included),
+  narrowed to an exact `path` and/or `status_code` when given. Each record has
+  the same fields as `record`, and `body_sha256` is present whenever a body is
+  stored: pair flows by digest — equal `body_sha256` means byte-identical
+  bodies. This is cross-flow context, so a scan that calls it is never
+  memoized; rules cannot read files under the data dir.
 - `dataset_facet()` — array `[method, scheme, host, port, path, browser_id,
   status_code, error, body_file suffix, stored response headers or null]`.
 
 Repeated bodies are memoized on (ruleset, body bytes, facet); a scan that
-reads beyond the facet — request-side material or `data_dir` above all — is
+reads beyond the facet — request-side material or `find_flows` above all — is
 never memoized, so a cached result can never answer for a flow it never saw.
 
 ## Worked example — dataset-backed scan()

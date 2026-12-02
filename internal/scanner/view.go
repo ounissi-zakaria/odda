@@ -55,6 +55,7 @@ type FlowView struct {
 	dataDir   string
 	flowDir   string
 	rec       flowstore.Record
+	index     *flowIndex
 	reads     map[string]struct{}
 	request   string
 	parsed    *parsedRequest
@@ -107,9 +108,12 @@ func (v *FlowView) Record() flowstore.Record {
 
 func (v *FlowView) RawRecord() flowstore.Record { return v.rec }
 
-func (v *FlowView) DataDir() string {
-	v.note("data_dir")
-	return v.dataDir
+func (v *FlowView) FindFlows(host, path string, status *int) []flowstore.Record {
+	v.note("find_flows")
+	if v.index == nil {
+		return nil
+	}
+	return v.index.find(host, path, status)
 }
 
 func (v *FlowView) IsBrowser() bool {

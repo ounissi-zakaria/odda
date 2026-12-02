@@ -6,10 +6,8 @@ import (
 	"fmt"
 
 	"github.com/dop251/goja"
-	"os"
-	"path/filepath"
-	"strings"
 
+	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -78,29 +76,7 @@ func (e *env) pairs(pairs []scanner.Pair) goja.Value {
 func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 	rt := e.rt
 	o := rt.NewObject()
-	rec := v.RawRecord()
-	record := rt.NewObject()
-	for _, field := range []struct {
-		name string
-		get  func() goja.Value
-	}{
-		{"id", func() goja.Value { v.NoteRecord("id"); return rt.ToValue(rec.ID) }},
-		{"method", func() goja.Value { v.NoteRecord("method"); return rt.ToValue(rec.Method) }},
-		{"scheme", func() goja.Value { v.NoteRecord("scheme"); return rt.ToValue(rec.Scheme) }},
-		{"host", func() goja.Value { v.NoteRecord("host"); return rt.ToValue(rec.Host) }},
-		{"port", func() goja.Value { v.NoteRecord("port"); return rt.ToValue(rec.Port) }},
-		{"path", func() goja.Value { v.NoteRecord("path"); return rt.ToValue(rec.Path) }},
-		{"browser_id", func() goja.Value { v.NoteRecord("browser_id"); return e.ptr(rec.BrowserID) }},
-		{"status_code", func() goja.Value { v.NoteRecord("status_code"); return e.intPtr(rec.StatusCode) }},
-		{"total_duration_ms", func() goja.Value { v.NoteRecord("total_duration_ms"); return e.floatPtr(rec.TotalDuration) }},
-		{"body_file", func() goja.Value { v.NoteRecord("body_file"); return e.ptr(rec.BodyFile) }},
-		{"body_sha256", func() goja.Value { v.NoteRecord("body_sha256"); return e.ptr(rec.BodySHA256) }},
-		{"error", func() goja.Value { v.NoteRecord("error"); return e.ptr(rec.Error) }},
-		{"ws", func() goja.Value { v.NoteRecord("ws"); return rt.ToValue(rec.WS) }},
-	} {
-		e.accessor(record, field.name, field.get)
-	}
-	o.Set("record", record)
+	o.Set("record", e.recordObject(v.RawRecord(), v.NoteRecord))
 	o.Set("dataset_facet", func(goja.FunctionCall) goja.Value {
 		f := v.DatasetFacet()
 		return rt.NewArray(rt.ToValue(f.Method), rt.ToValue(f.Scheme), rt.ToValue(f.Host), rt.ToValue(f.Port), rt.ToValue(f.Path),
@@ -179,29 +155,54 @@ func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 		return e.nullOr(s)
 	})
 	e.accessor(o, "is_browser", func() goja.Value { return rt.ToValue(v.IsBrowser()) })
-	e.accessor(o, "data_dir", func() goja.Value { return rt.ToValue(v.DataDir()) })
-	o.Set("read_data_file", func(call goja.FunctionCall) goja.Value {
-		rel, ok := asString(call.Argument(0))
-		if !ok || rel == "" {
-			e.typeError("read_data_file: expected a path relative to data_dir")
-		}
-		if filepath.IsAbs(rel) {
-			e.throw("Error", fmt.Sprintf("read_data_file: '%s' must be relative to data_dir", rel))
-		}
-		clean := filepath.Clean(rel)
-		if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			e.throw("Error", fmt.Sprintf("read_data_file: '%s' escapes the data dir", rel))
-		}
-		data, err := os.ReadFile(filepath.Join(v.DataDir(), clean))
-		if err != nil {
-			if os.IsNotExist(err) {
-				return goja.Null()
+	o.Set("find_flows", func(call goja.FunctionCall) goja.Value {
+		host, path, status := "", "", (*int)(nil)
+		if filter := call.Argument(0); !goja.IsUndefined(filter) && !goja.IsNull(filter) {
+			obj, ok := filter.(*goja.Object)
+			if !ok {
+				e.typeError("find_flows: expected a filter object")
 			}
-			e.throw("OSError", err.Error())
+			host, _ = asString(obj.Get("host"))
+			path, _ = asString(obj.Get("path"))
+			if code := obj.Get("status_code"); code != nil && !goja.IsUndefined(code) && !goja.IsNull(code) {
+				v := int(code.ToInteger())
+				status = &v
+			}
 		}
-		return rt.ToValue(string(data))
+		recs := v.FindFlows(host, path, status)
+		out := make([]any, len(recs))
+		for i := range recs {
+			out[i] = e.recordObject(recs[i], func(string) {})
+		}
+		return rt.NewArray(out...)
 	})
 	return o
+}
+
+func (e *env) recordObject(rec flowstore.Record, note func(string)) *goja.Object {
+	rt := e.rt
+	record := rt.NewObject()
+	for _, field := range []struct {
+		name string
+		get  func() goja.Value
+	}{
+		{"id", func() goja.Value { note("id"); return rt.ToValue(rec.ID) }},
+		{"method", func() goja.Value { note("method"); return rt.ToValue(rec.Method) }},
+		{"scheme", func() goja.Value { note("scheme"); return rt.ToValue(rec.Scheme) }},
+		{"host", func() goja.Value { note("host"); return rt.ToValue(rec.Host) }},
+		{"port", func() goja.Value { note("port"); return rt.ToValue(rec.Port) }},
+		{"path", func() goja.Value { note("path"); return rt.ToValue(rec.Path) }},
+		{"browser_id", func() goja.Value { note("browser_id"); return e.ptr(rec.BrowserID) }},
+		{"status_code", func() goja.Value { note("status_code"); return e.intPtr(rec.StatusCode) }},
+		{"total_duration_ms", func() goja.Value { note("total_duration_ms"); return e.floatPtr(rec.TotalDuration) }},
+		{"body_file", func() goja.Value { note("body_file"); return e.ptr(rec.BodyFile) }},
+		{"body_sha256", func() goja.Value { note("body_sha256"); return e.ptr(rec.BodySHA256) }},
+		{"error", func() goja.Value { note("error"); return e.ptr(rec.Error) }},
+		{"ws", func() goja.Value { note("ws"); return rt.ToValue(rec.WS) }},
+	} {
+		e.accessor(record, field.name, field.get)
+	}
+	return record
 }
 
 func (e *env) buildSpans(bodySpans [][]scanner.Span) goja.Value {

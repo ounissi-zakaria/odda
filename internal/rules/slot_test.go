@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -198,7 +199,6 @@ func TestJSViewBinding(t *testing.T) {
             push("res_headers", JSON.stringify(view.response_headers.split("\r\n").slice(0, 2)));
             push("ct", view.content_type);
             push("is_browser", view.is_browser);
-            push("dir", view.data_dir);
             push("body", view.body);
             push("bytes", view.body_bytes.length + ":" + view.body_bytes[0] + ":" + view.body_bytes.constructor.name);
             push("sha1", sha1(view.body_bytes));
@@ -227,7 +227,7 @@ func TestJSViewBinding(t *testing.T) {
 		"query":       `[["a","1"],["b","two"]]`,
 		"req_headers": `[["Host","fixture.local"],["Accept","*/*"],["Authorization","Bearer x"],["Cookie","sid=1"]]`,
 		"res_headers": `["HTTP/1.1 200 X","Content-Type: text/plain; charset=utf-8"]`,
-		"ct":          "text/plain; charset=utf-8", "is_browser": "true", "dir": h.dataDir, "body": "hello\n", "bytes": "6:104:Uint8Array",
+		"ct":          "text/plain; charset=utf-8", "is_browser": "true", "body": "hello\n", "bytes": "6:104:Uint8Array",
 		"sha1": "f572d396fae9206628714fb2ce00f72e94f2258f", "spans": "null", "purity": "object",
 		"facet": `["GET","http","fixture.local",80,"/v1.txt?a=1&b=two","b7",200,null,".txt","HTTP/1.1 200 X\r\nContent-Type: text/plain; charset=utf-8\r\nX-Extra: yes\r\n\r\n"]`,
 	}
@@ -238,29 +238,64 @@ func TestJSViewBinding(t *testing.T) {
 	}
 }
 
-func TestReadDataFileStaysInsideDataDirAndIsNeverMemoized(t *testing.T) {
-	h := startSession(t)
+func appendIndexLine(t *testing.T, dataDir string, rec flowstore.Record) {
+	t.Helper()
+	line, err := rec.MarshalLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dataDir, "flows", "flows.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFindFlowsPairsSiblingFlowsAndIsNeverMemoized(t *testing.T) {
+	h := startSession(t, func(dataDir, _ string) {
+		page := storedFlowOpts(t, dataDir, "page", []byte("settings page\n"), storedOpts{})
+		page.Path, page.BodySHA256 = "/account/settings", nil
+		appendIndexLine(t, dataDir, page)
+		decoy := storedFlowOpts(t, dataDir, "decoy", []byte("settings page\n"), storedOpts{})
+		decoy.Host, decoy.Path = "other.local", "/account/settings"
+		appendIndexLine(t, dataDir, decoy)
+		miss := storedFlowOpts(t, dataDir, "miss", []byte("another page\n"), storedOpts{})
+		miss.Path = "/account/settings"
+		appendIndexLine(t, dataDir, miss)
+	})
 	h.install("cross", `const RULES = [{
         id: "user.cross", severity: Severity.LOW, title: "cross",
         scan(view) {
+            const rec = view.record;
             const ev = [];
             const push = (where, detail) => ev.push({where: where, offset: 0, detail: String(detail)});
-            push("note", view.read_data_file("flows/" + view.record.id + "/note.txt"));
-            push("missing", view.read_data_file("flows/nope.txt"));
-            for (const [k, p] of [["escape", "../secret"], ["abs", "/etc/passwd"]]) {
-                try { view.read_data_file(p); push(k, "no error"); } catch (e) { push(k, e.name + ": " + e.message); }
-            }
+            const twins = view.find_flows({host: rec.host, path: "/account/settings"})
+                .filter(f => f.id !== rec.id && f.body_sha256 === rec.body_sha256).map(f => f.id);
+            push("twins", twins.join(","));
+            push("same_path", view.find_flows({host: rec.host, path: rec.path}).map(f => f.id).join(","));
+            push("host_flows", view.find_flows({host: rec.host}).length);
+            push("errors", view.find_flows({host: rec.host, status_code: 500}).length);
+            push("dir", typeof view.data_dir + ":" + typeof view.read_data_file);
             return [{evidence: ev}];
         },
     }];`)
-	for _, id := range []string{"x1", "x2"} {
-		rec := storedFlowOpts(t, h.dataDir, id, []byte("same\n"), storedOpts{})
-		if err := os.WriteFile(filepath.Join(h.dataDir, "flows", id, "note.txt"), []byte("note-"+id), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	for _, c := range []struct{ id, path, body, twins, samePath, hostFlows string }{
+		{"x1", "/same.txt", "same\n", "", "x1", "3"},
+		{"x2", "/same.txt", "same\n", "", "x1,x2", "4"},
+		{"lead", "/account/settings/app.js", "settings page\n", "page", "lead", "5"},
+	} {
+		rec := storedFlowOpts(t, h.dataDir, c.id, []byte(c.body), storedOpts{})
+		rec.Path = c.path
 		got := h.observe(rec)
 		if len(got) != 1 {
-			t.Fatalf("%s: findings %s", id, rowsJSON(t, got))
+			t.Fatalf("%s: findings %s", c.id, rowsJSON(t, got))
 		}
 		fields := map[string]string{}
 		for _, item := range got[0]["evidence"].([]any) {
@@ -268,13 +303,11 @@ func TestReadDataFileStaysInsideDataDirAndIsNeverMemoized(t *testing.T) {
 			fields[ev["where"].(string)] = ev["detail"].(string)
 		}
 		want := map[string]string{
-			"note": "note-" + id, "missing": "null",
-			"escape": "Error: read_data_file: '../secret' escapes the data dir",
-			"abs":    "Error: read_data_file: '/etc/passwd' must be relative to data_dir",
+			"twins": c.twins, "same_path": c.samePath, "host_flows": c.hostFlows, "errors": "0", "dir": "undefined:undefined",
 		}
 		for key, value := range want {
 			if fields[key] != value {
-				t.Errorf("%s %s: got %q, want %q", id, key, fields[key], value)
+				t.Errorf("%s %s: got %q, want %q", c.id, key, fields[key], value)
 			}
 		}
 	}

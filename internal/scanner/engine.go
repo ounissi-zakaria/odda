@@ -41,6 +41,7 @@ type arrival struct {
 type Scanner struct {
 	dataDir      string
 	findingsPath string
+	index        *flowIndex
 
 	buildMu sync.Mutex
 	rules   []*Rule
@@ -65,6 +66,7 @@ func New(dataDir string) *Scanner {
 		notify:       make(chan struct{}, 1),
 		pending:      map[int][]Finding{},
 		nextSeq:      1,
+		index:        newFlowIndex(dataDir),
 	}
 	s.drained.L = &s.orderMu
 	s.epoch.Store(newRulesetEpoch(nil, 0))
@@ -83,6 +85,7 @@ func (s *Scanner) Flush() {
 }
 
 func (s *Scanner) Observe(rec flowstore.Record) {
+	s.index.add(rec)
 	a := arrival{rec: rec, epoch: s.epoch.Load()}
 	s.queueMu.Lock()
 	s.seq++
@@ -342,6 +345,7 @@ type bodyStage struct {
 func (s *Scanner) scanRecord(rec flowstore.Record, epoch *rulesetEpoch) []Finding {
 	flowID := rec.ID
 	view := NewFlowView(s.dataDir, rec)
+	view.index = s.index
 	var digest []byte
 	if epoch.memoizable {
 		digest = s.bodyDigest(view)

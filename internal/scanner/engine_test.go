@@ -782,9 +782,6 @@ func TestFlowViewReads(t *testing.T) {
 	if view.IsBrowser() {
 		t.Fatal("not a browser flow")
 	}
-	if view.DataDir() != dataDir {
-		t.Fatal("data dir")
-	}
 	method, _ := view.RequestMethod()
 	path, _ := view.RequestPath()
 	if method != "GET" || path != "/00001.txt?a=1&b+c%3Dd&e&=f&%C3%A9=x&y=" {
