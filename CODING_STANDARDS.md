@@ -11,11 +11,15 @@ repo access.
 - Tool descriptions are one line: the name-level contract. Only contracts an
   agent cannot infer and would silently get wrong get more (request-file
   wire-faithful vs frame-source, wrap/logpoint effect timing).
+- `addCtx` prefixes every description with the parameter signature derived
+  from the input struct (``Takes `browser_id`*, `tab_id`*, … (`*` = required).``),
+  so the first line alone names the arguments; it is generated, never written.
 - Constraints live in the error that fires, with the fix — not in the
   description. Describe what exists, never what to do: no "prefer X", no
   workflows, no usage recipes.
 - Server instructions carry the session mental model only (capture invariant,
-  `flows.jsonl` index, body decode semantics), phrased as what exists.
+  `flows.jsonl` index, body decode semantics, browser/tab addressing), phrased
+  as what exists.
 - Results teach their own shape: legends, sentinels, and cap notes ride on
   the result and are documented nowhere else.
 
@@ -27,6 +31,10 @@ pass are Userscript, Proxy-script and Rule authoring (API references and
 worked examples, pages that no line-shaped surface holds). Everything that
 fails this test goes to the four surfaces, where it belongs. Skills are
 authored with the `create-skill` skill and embedded under `internal/skills/`.
+
+A pointer to an authoring guide names the exact resource URI
+(`skill://proxy-script/SKILL.md`), never a bare skill name: `skill://proxy-script`
+resolves against the harness's own skill registry and fails.
 
 ## Code is the only source of truth
 

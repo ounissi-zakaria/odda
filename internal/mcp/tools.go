@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -54,11 +55,20 @@ type tabIn struct {
 	TabID     int    `json:"tab_id"`
 }
 
+type screenshotIn struct {
+	BrowserID   string  `json:"browser_id"`
+	TabID       int     `json:"tab_id"`
+	Output      *string `json:"output,omitempty"`
+	Annotate    *bool   `json:"annotate,omitempty"`
+	ReturnImage *bool   `json:"return_image,omitempty"`
+}
+
 func add[In any](s *mcp.Server, name, desc string, h func(in In) (any, error)) {
 	addCtx(s, &mcp.Tool{Name: name, Description: desc}, func(_ context.Context, in In) (any, error) { return h(in) })
 }
 
 func addCtx[In any](s *mcp.Server, tool *mcp.Tool, h func(ctx context.Context, in In) (any, error)) {
+	described[In](tool)
 	mcp.AddTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		v, err := h(ctx, in)
 		if err != nil {
@@ -70,6 +80,32 @@ func addCtx[In any](s *mcp.Server, tool *mcp.Tool, h func(ctx context.Context, i
 		}
 		return shapeResult(v), nil, nil
 	})
+}
+
+func signature[In any]() string {
+	t := reflect.TypeFor[In]()
+	var parts []string
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" {
+			name = f.Name
+		}
+		if strings.Contains(opts, "omitempty") {
+			parts = append(parts, "`"+name+"`")
+		} else {
+			parts = append(parts, "`"+name+"`*")
+		}
+	}
+	if len(parts) == 0 {
+		return "Takes nothing."
+	}
+	return "Takes " + strings.Join(parts, ", ") + " (`*` = required)."
+}
+
+func described[In any](tool *mcp.Tool) *mcp.Tool {
+	tool.Description = signature[In]() + " " + tool.Description
+	return tool
 }
 
 func anticipated(v any, err error) (any, error) {
@@ -165,13 +201,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, time.Duration(timeout*float64(time.Second)))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
-		BrowserID   string  `json:"browser_id"`
-		TabID       int     `json:"tab_id"`
-		Output      *string `json:"output,omitempty"`
-		Annotate    *bool   `json:"annotate,omitempty"`
-		ReturnImage *bool   `json:"return_image,omitempty"`
-	}) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, described[screenshotIn](&mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}), func(_ context.Context, _ *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, any, error) {
 		annotate := in.Annotate != nil && *in.Annotate
 		returnImage := true
 		if in.ReturnImage != nil {
@@ -450,7 +480,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID) })
 	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
-	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the userscript skill.", func(in struct {
+	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the resource `skill://userscript/SKILL.md`.", func(in struct {
 		BrowserID string  `json:"browser_id"`
 		Name      string  `json:"name"`
 		File      *string `json:"file,omitempty"`
@@ -472,7 +502,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.UserscriptRemove(in.BrowserID, in.Name)
 	})
-	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source. The full authoring guide is the proxy-script skill.", func(in struct {
+	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source. The full authoring guide is the resource `skill://proxy-script/SKILL.md`.", func(in struct {
 		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`
 		Source *string `json:"source,omitempty"`
@@ -497,7 +527,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return p.RemoveScript(st.DataDir, in.Name)
 	})
 
-	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the rule skill."
+	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. Installing from a file path copies the file's sibling non-JS assets (datasets) into the slot; rule_disable suppresses an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
 		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`

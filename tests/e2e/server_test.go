@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -25,6 +27,45 @@ func TestToolsListExposesTheFrozenSurface(t *testing.T) {
 	}
 	if len(res.Tools) != 55 {
 		t.Errorf("got %d tools, want 55", len(res.Tools))
+	}
+}
+
+func TestToolDescriptionsOpenWithTheirSchema(t *testing.T) {
+	h := Start(t)
+	res, err := h.session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range res.Tools {
+		var schema struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
+		}
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]bool{}
+		for name := range schema.Properties {
+			want[name] = false
+		}
+		for _, name := range schema.Required {
+			want[name] = true
+		}
+		got := map[string]bool{}
+		head, _, _ := strings.Cut(tool.Description, ". ")
+		if list, ok := strings.CutPrefix(head, "Takes "); ok && list != "nothing" {
+			list = strings.TrimSuffix(list, " (`*` = required)")
+			for _, part := range strings.Split(list, ", ") {
+				got[strings.Trim(part, "`*")] = strings.HasSuffix(part, "*")
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s: description %q disagrees with schema %v", tool.Name, head, want)
+		}
 	}
 }
 

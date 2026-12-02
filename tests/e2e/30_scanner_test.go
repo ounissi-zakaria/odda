@@ -2659,7 +2659,7 @@ func TestRuleInstallDescriptionIsContractPlusGuidePointer(t *testing.T) {
 	if doc == "" {
 		t.Fatal("rule_install not listed")
 	}
-	for _, want := range []string{"rule skill", "never retroactively", "assets"} {
+	for _, want := range []string{"skill://rule/SKILL.md", "never retroactively", "assets"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("rule_install description lacks %q: %q", want, doc)
 		}
