@@ -1005,15 +1005,20 @@ func TestH2LargeBodiesFlowBothDirections(t *testing.T) {
 	if req := rig.readFile(rec.ID, "request"); !strings.HasSuffix(req, payload) {
 		t.Fatalf("captured request body truncated (%d bytes)", len(req))
 	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
 	for range 4 {
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			r, err := c.Post(srv.URL+"/parallel", "text/plain", strings.NewReader(payload))
 			if err != nil {
-				t.Error(err)
+				errs <- err
 				return
 			}
-			io.Copy(io.Discard, r.Body)
+			_, err = io.Copy(io.Discard, r.Body)
 			r.Body.Close()
+			errs <- err
 		}()
 	}
 	r, err := c.Post(srv.URL+"/again", "text/plain", strings.NewReader(payload))
@@ -1022,12 +1027,19 @@ func TestH2LargeBodiesFlowBothDirections(t *testing.T) {
 	}
 	io.Copy(io.Discard, r.Body)
 	r.Body.Close()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	recs := waitRecords(t, rig, 6)
 	if n := len(recs); n != 6 {
 		t.Fatalf("%d records", n)
 	}
 	for _, rec := range recs {
-		if *rec.StatusCode != 200 {
+		if rec.StatusCode == nil || *rec.StatusCode != 200 || rec.HasError() {
 			t.Fatalf("record %+v", rec)
 		}
 	}

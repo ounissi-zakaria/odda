@@ -20,6 +20,8 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
+var errH2StreamFinished = errors.New("http/2 stream finished by the peer before its request was sent")
+
 type h2Origin struct {
 	p      *Proxy
 	up     *upstream
@@ -105,14 +107,6 @@ type h2ClientStream struct {
 	done       bool
 }
 
-func (st *h2ClientStream) finish(err error) {
-	if st.done {
-		return
-	}
-	st.done, st.err = true, err
-	close(st.ready)
-}
-
 type h2ClientConn struct {
 	o            *h2Origin
 	conn         net.Conn
@@ -184,18 +178,27 @@ func (c *h2ClientConn) write(fn func() error) error {
 	return c.bw.Flush()
 }
 
-func (c *h2ClientConn) fail(err error) {
+func (c *h2ClientConn) finish(st *h2ClientStream, err error) {
+	if st.done {
+		return
+	}
+	st.done, st.err = true, err
+	close(st.ready)
+	c.cond.Broadcast()
+}
+
+func (c *h2ClientConn) fail(err error) error {
 	c.mu.Lock()
 	if c.broken == nil {
 		c.broken = readFailure(err)
 	}
 	broken := c.broken
 	for _, st := range c.streams {
-		st.finish(broken)
+		c.finish(st, broken)
 	}
 	c.mu.Unlock()
-	c.cond.Broadcast()
 	c.close()
+	return broken
 }
 
 func readFailure(err error) error {
@@ -240,7 +243,7 @@ func (c *h2ClientConn) read() error {
 		case *http2.RSTStreamFrame:
 			c.mu.Lock()
 			if st := c.streams[ff.StreamID]; st != nil {
-				st.finish(fmt.Errorf("stream reset by server (%s)", ff.ErrCode))
+				c.finish(st, fmt.Errorf("stream reset by server (%s)", ff.ErrCode))
 			}
 			c.mu.Unlock()
 		case *http2.GoAwayFrame:
@@ -257,7 +260,7 @@ func (c *h2ClientConn) onHeaders(mhf *http2.MetaHeadersFrame) error {
 		return nil
 	}
 	if mhf.Truncated {
-		st.finish(errors.New("response headers too large"))
+		c.finish(st, errors.New("response headers too large"))
 		return nil
 	}
 	status := 0
@@ -277,14 +280,14 @@ func (c *h2ClientConn) onHeaders(mhf *http2.MetaHeadersFrame) error {
 			return nil
 		}
 		if status == 0 {
-			st.finish(errors.New("response headers without :status"))
+			c.finish(st, errors.New("response headers without :status"))
 			return nil
 		}
 		st.resp = &httpx.Response{Version: "HTTP/2.0", StatusCode: status, Headers: headers}
 	}
 	if mhf.StreamEnded() {
 		st.resp.Body = st.body
-		st.finish(nil)
+		c.finish(st, nil)
 	}
 	return nil
 }
@@ -307,7 +310,7 @@ func (c *h2ClientConn) onData(df *http2.DataFrame) {
 	}
 	if df.StreamEnded() && st != nil {
 		st.resp.Body = st.body
-		st.finish(nil)
+		c.finish(st, nil)
 	}
 	c.mu.Unlock()
 	if conn > 0 {
@@ -360,36 +363,38 @@ func (c *h2ClientConn) onGoAway(ff *http2.GoAwayFrame) {
 	msg := fmt.Sprintf("HTTP/2 connection closed: <ConnectionTerminated event:<ConnectionTerminated code:%d, last_stream_id:%d, additional_data:%t>>", ff.ErrCode, ff.LastStreamID, len(ff.DebugData()) > 0)
 	for id, st := range c.streams {
 		if id > ff.LastStreamID {
-			st.finish(errors.New(msg))
+			c.finish(st, errors.New(msg))
 		}
 	}
-	c.cond.Broadcast()
 	c.mu.Unlock()
 }
 
 func (c *h2ClientConn) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
-	c.mu.Lock()
-	if c.broken != nil {
-		err := c.broken
-		c.mu.Unlock()
-		return nil, err
-	}
-	st := &h2ClientStream{id: c.nextID, sendWindow: c.peerInit, ready: make(chan struct{})}
-	c.nextID += 2
-	c.streams[st.id] = st
-	c.mu.Unlock()
+	st := &h2ClientStream{ready: make(chan struct{})}
 	defer func() {
 		c.mu.Lock()
 		delete(c.streams, st.id)
 		c.mu.Unlock()
 	}()
-	if err := c.writeRequest(ctx, st, req); err != nil {
-		if ctx.Err() != nil {
-			c.write(func() error { return c.fr.WriteRSTStream(st.id, http2.ErrCodeCancel) })
-			return nil, ctx.Err()
+	err := c.writeRequest(ctx, st, req)
+	if errors.Is(err, errH2StreamFinished) {
+		c.mu.Lock()
+		resp, reason := st.resp, st.err
+		c.mu.Unlock()
+		if reason != nil {
+			return nil, reason
 		}
-		c.fail(err)
-		return nil, readFailure(err)
+		c.write(func() error { return c.fr.WriteRSTStream(st.id, http2.ErrCodeNo) })
+		return resp, nil
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			return nil, err
+		}
+		if st.id != 0 {
+			c.write(func() error { return c.fr.WriteRSTStream(st.id, http2.ErrCodeCancel) })
+		}
+		return nil, ctx.Err()
 	}
 	select {
 	case <-st.ready:
@@ -435,35 +440,49 @@ func h2Authority(req *httpx.Request) string {
 }
 
 func (c *h2ClientConn) writeRequest(ctx context.Context, st *h2ClientStream, req *httpx.Request) error {
-	fields := h2RequestFields(req)
 	c.writeMu.Lock()
+	c.mu.Lock()
+	broken := c.broken
+	if broken == nil {
+		st.id, c.nextID = c.nextID, c.nextID+2
+		st.sendWindow = c.peerInit
+		c.streams[st.id] = st
+	}
+	maxFrame := int(c.peerMaxFrame)
+	c.mu.Unlock()
+	if broken != nil {
+		c.writeMu.Unlock()
+		return broken
+	}
+	err := c.writeHeaderBlock(h2RequestFields(req), st.id, maxFrame, len(req.Body) == 0)
+	c.writeMu.Unlock()
+	if err != nil {
+		return c.fail(err)
+	}
+	if len(req.Body) == 0 {
+		return nil
+	}
+	return c.writeData(ctx, st, req.Body)
+}
+
+func (c *h2ClientConn) writeHeaderBlock(fields []hpack.HeaderField, id uint32, maxFrame int, endStream bool) error {
 	c.hbuf.Reset()
 	for _, f := range fields {
 		if err := c.henc.WriteField(f); err != nil {
-			c.writeMu.Unlock()
 			return err
 		}
 	}
-	c.mu.Lock()
-	max := int(c.peerMaxFrame)
-	c.mu.Unlock()
-	frag := c.hbuf.Bytes()
-	first, rest := splitMax(frag, max)
-	endStream := len(req.Body) == 0
-	err := c.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: st.id, BlockFragment: first, EndHeaders: len(rest) == 0, EndStream: endStream})
+	first, rest := splitMax(c.hbuf.Bytes(), maxFrame)
+	err := c.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: first, EndHeaders: len(rest) == 0, EndStream: endStream})
 	for err == nil && len(rest) > 0 {
 		var chunk []byte
-		chunk, rest = splitMax(rest, max)
-		err = c.fr.WriteContinuation(st.id, len(rest) == 0, chunk)
+		chunk, rest = splitMax(rest, maxFrame)
+		err = c.fr.WriteContinuation(id, len(rest) == 0, chunk)
 	}
-	if err == nil {
-		err = c.bw.Flush()
-	}
-	c.writeMu.Unlock()
-	if err != nil || endStream {
+	if err != nil {
 		return err
 	}
-	return c.writeData(ctx, st, req.Body)
+	return c.bw.Flush()
 }
 
 func (c *h2ClientConn) writeData(ctx context.Context, st *h2ClientStream, data []byte) error {
@@ -476,7 +495,7 @@ func (c *h2ClientConn) writeData(ctx context.Context, st *h2ClientStream, data [
 		}
 		chunk, last := data[:n], n == len(data)
 		if err := c.write(func() error { return c.fr.WriteData(st.id, last, chunk) }); err != nil {
-			return err
+			return c.fail(err)
 		}
 		data = data[n:]
 	}
@@ -487,11 +506,8 @@ func (c *h2ClientConn) reserve(ctx context.Context, st *h2ClientStream, want int
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for {
-		if st.err != nil {
-			return 0, st.err
-		}
-		if c.broken != nil {
-			return 0, c.broken
+		if st.done {
+			return 0, errH2StreamFinished
 		}
 		if err := ctx.Err(); err != nil {
 			return 0, err

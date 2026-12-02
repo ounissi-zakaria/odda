@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -309,6 +310,219 @@ func TestH2ConcurrentStreamsShareOneConnection(t *testing.T) {
 		if *rec.StatusCode != 200 || rec.HasError() {
 			t.Fatalf("record %+v", rec)
 		}
+	}
+}
+
+func TestH2BurstOfStreamsKeepsTheOriginConnection(t *testing.T) {
+	srv, originConns := startTLSH2ServerCounting(t, echoHandler{})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	if resp, _ := get(t, c, srv.URL+"/warm?marker=burst-warm"); resp.StatusCode != 200 {
+		t.Fatalf("warm-up %d", resp.StatusCode)
+	}
+	before := originConns.Load()
+	const streams = 64
+	errs := make(chan error, streams)
+	for range streams {
+		go func() {
+			r, err := c.Get(srv.URL + "/burst?marker=burst")
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, err = io.Copy(io.Discard, r.Body)
+			r.Body.Close()
+			if err == nil && r.StatusCode != 200 {
+				err = fmt.Errorf("status %d", r.StatusCode)
+			}
+			errs <- err
+		}()
+	}
+	for range streams {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if opened := originConns.Load() - before; opened != 0 {
+		t.Fatalf("origin saw %d new connections during the burst", opened)
+	}
+	for _, rec := range waitRecords(t, rig, streams+1) {
+		if rec.StatusCode == nil || *rec.StatusCode != 200 || rec.HasError() {
+			t.Fatalf("record %+v", rec)
+		}
+	}
+}
+
+func TestH2ResetUploadSparesTheOtherStreams(t *testing.T) {
+	gotGet := make(chan struct{}, 1)
+	srv := startH2Script(t, func(c net.Conn, fr *http2.Framer, enc *hpack.Encoder, block *bytes.Buffer) {
+		for {
+			f, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			switch ff := f.(type) {
+			case *http2.SettingsFrame:
+				if !ff.IsAck() {
+					fr.WriteSettingsAck()
+				}
+			case *http2.PingFrame:
+				if !ff.IsAck() {
+					fr.WritePing(true, ff.Data)
+				}
+			case *http2.MetaHeadersFrame:
+				if ff.StreamEnded() {
+					select {
+					case gotGet <- struct{}{}:
+					default:
+					}
+					continue
+				}
+				fr.WriteRSTStream(ff.StreamID, http2.ErrCodeCancel)
+				time.Sleep(200 * time.Millisecond)
+				writeScriptHead(fr, enc, block, 1, []hpack.HeaderField{
+					{Name: ":status", Value: "200"},
+					{Name: "content-length", Value: "2"},
+				})
+				fr.WriteData(1, true, []byte("ok"))
+			}
+		}
+	})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	type result struct {
+		status int
+		body   string
+		err    error
+	}
+	slow := make(chan result, 1)
+	go func() {
+		r, err := c.Get(srv.base() + "/slow?marker=reset-spared")
+		if err != nil {
+			slow <- result{err: err}
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body.Close()
+		slow <- result{status: r.StatusCode, body: string(body)}
+	}()
+	select {
+	case <-gotGet:
+	case <-time.After(5 * time.Second):
+		t.Fatal("origin never saw the GET")
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.base()+"/reject?marker=reset-upload", bytes.NewReader(bytes.Repeat([]byte("x"), 1<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 502 || !strings.Contains(string(body), "stream reset by server (CANCEL)") {
+		t.Fatalf("upload saw %d %q", resp.StatusCode, body)
+	}
+	r := <-slow
+	if r.err != nil || r.status != 200 || r.body != "ok" {
+		t.Fatalf("GET alongside the reset upload: %+v", r)
+	}
+	if n := srv.conns.Load(); n != 1 {
+		t.Fatalf("origin saw %d connections", n)
+	}
+	for _, rec := range waitRecords(t, rig, 2) {
+		switch rec.Path {
+		case "/reject?marker=reset-upload":
+			if rec.StatusCode != nil || rec.Error == nil || *rec.Error != "stream reset by server (CANCEL)" {
+				t.Fatalf("upload record %+v", rec)
+			}
+		case "/slow?marker=reset-spared":
+			if rec.StatusCode == nil || *rec.StatusCode != 200 || rec.HasError() {
+				t.Fatalf("GET record %+v", rec)
+			}
+		default:
+			t.Fatalf("unexpected record %+v", rec)
+		}
+	}
+}
+
+func TestH2UploadAnsweredEarlyIsCutOffAndRelayed(t *testing.T) {
+	var sentAfterAnswer, resets atomic.Int64
+	srv := startH2Script(t, func(c net.Conn, fr *http2.Framer, enc *hpack.Encoder, block *bytes.Buffer) {
+		answered := false
+		for {
+			f, err := fr.ReadFrame()
+			if err != nil {
+				return
+			}
+			switch ff := f.(type) {
+			case *http2.SettingsFrame:
+				if !ff.IsAck() {
+					fr.WriteSettingsAck()
+				}
+			case *http2.PingFrame:
+				if !ff.IsAck() {
+					fr.WritePing(true, ff.Data)
+				}
+			case *http2.MetaHeadersFrame:
+				if ff.StreamEnded() {
+					writeScriptHead(fr, enc, block, ff.StreamID, []hpack.HeaderField{
+						{Name: ":status", Value: "200"},
+						{Name: "content-length", Value: "2"},
+					})
+					fr.WriteData(ff.StreamID, true, []byte("ok"))
+					continue
+				}
+				writeScriptHead(fr, enc, block, ff.StreamID, []hpack.HeaderField{
+					{Name: ":status", Value: "413"},
+					{Name: "content-length", Value: "9"},
+				})
+				fr.WriteData(ff.StreamID, true, []byte("too large"))
+				answered = true
+			case *http2.DataFrame:
+				fr.WriteWindowUpdate(0, uint32(len(ff.Data())))
+				fr.WriteWindowUpdate(ff.StreamID, uint32(len(ff.Data())))
+				if answered {
+					sentAfterAnswer.Add(int64(len(ff.Data())))
+				}
+			case *http2.RSTStreamFrame:
+				resets.Add(1)
+			}
+		}
+	})
+	rig := newRig(t, nil)
+	c := proxyClient(t, rig.p.URL(), true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.base()+"/reject?marker=early-413", bytes.NewReader(bytes.Repeat([]byte("x"), 1<<20)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || string(body) != "too large" {
+		t.Fatalf("upload saw %d %q", resp.StatusCode, body)
+	}
+	if rec := rig.lastRecord(); rec.StatusCode == nil || *rec.StatusCode != http.StatusRequestEntityTooLarge || rec.HasError() {
+		t.Fatalf("upload record %+v", rec)
+	}
+	if r2, after := get(t, c, srv.base()+"/after?marker=early-413-after"); r2.StatusCode != 200 || after != "ok" {
+		t.Fatalf("follow-up %d %q", r2.StatusCode, after)
+	}
+	if n := srv.conns.Load(); n != 1 {
+		t.Fatalf("origin saw %d connections", n)
+	}
+	if n := sentAfterAnswer.Load(); n > 128<<10 {
+		t.Fatalf("proxy kept uploading after the answer: %d more bytes reached the origin", n)
+	}
+	if resets.Load() != 1 {
+		t.Fatalf("origin saw %d RST_STREAM frames, want the one for the abandoned upload", resets.Load())
 	}
 }
 
