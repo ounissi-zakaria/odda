@@ -38,11 +38,12 @@ Scripts run in name order; each script sees the changes of the earlier ones.
 - `flow.response` — `null` inside `request`; otherwise `method`, `url`,
   `statusCode` (read/write), `reason` (read/write), `httpVersion`, `headers`,
   `body`, `text`.
-- `flow.url` = `{scheme, host, port, path, query}` on both messages. `scheme`,
-  `host`, `port` and `path` are read/write on the request (the `path` setter
-  keeps the query; a leading `/` is added if missing); `query` reads as an
-  object of arrays (`{k: ["v1", "v2"]}`) and accepts such an object, an object
-  of strings, or a plain string without `?`.
+- `url` = `{scheme, host, port, path, query}` on both messages (`flow.request.url`,
+  `flow.response.url`). `scheme`, `host`, `port` (number) and `path` are
+  read/write on the request (the `path` setter keeps the query; a leading `/` is
+  added if missing); `query` reads as an object of strings (the first value per
+  name) and accepts an object of strings, an object of arrays, or a plain string
+  without `?`.
 - `headers` — ordered, duplicates kept, names matched case-insensitively:
   `get(name)` → first value or `undefined`, `getAll(name)` → array, `has`,
   `set` (replaces every occurrence), `add` (appends), `remove` (every
@@ -80,8 +81,8 @@ always hold the exchange as captured, before any hook ran.
   builtins (`JSON`, `RegExp`, `Map`, `Set`, `Promise`, typed arrays). There is
   no `fetch`, no `XMLHttpRequest`, no timers, no `console`, no `require`, no
   `TextEncoder`/`atob`. Hooks are synchronous.
-- A hook that throws is logged and the exchange continues unmodified: every
-  change the hook made so far is rolled back.
+- A hook that throws is logged (level `error`, with the script's name) and the
+  exchange continues unmodified: every change the hook made so far is rolled back.
 - Each hook call and the top-level load must finish within 5 seconds; a slower
   hook is interrupted and treated as a throw.
 - Hooks run on the proxy's hot path: no heavy work, no blocking.
