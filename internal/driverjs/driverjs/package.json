@@ -1,0 +1,13 @@
+{
+  "name": "odda-driverjs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "odda browser driver shim over patchright",
+  "main": "shim.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "patchright": "1.62.1"
+  }
+}
