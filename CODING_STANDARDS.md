@@ -72,10 +72,14 @@ text block per list element. The harness dedupes the structured channel
 against the text blocks, so no server-side workaround exists. `screenshot`
 is the one exception: it returns only content blocks — the path text, an
 optional CSV legend, and the inline JPEG image block (ADR 0027, ADR 0029).
-Anticipated errors (`errs.BrowserOperationError`, `errs.ToolParamError`,
-the `ValueError`-shaped validation errors) return from the handler as plain
-errors and reach the agent as tool errors with the message verbatim;
-everything else is a crash.
+Every handler error reaches the agent as a tool error with the message
+verbatim; the server never exits on one. A misuse the agent can fix by
+changing its call (bad params, unknown name or id, already in that state,
+closed tab) is an anticipated error — `errs.BrowserOperationError` or
+`errs.ToolParamError`, raised by the handler that sees it — and is not
+logged. Any other error is returned too and logged as `unexpected tool
+error`, so the bug stays visible. Timeout errors report seconds, matching
+the `timeout` arguments the agent passed.
 
 ## Release consistency
 

@@ -22,11 +22,10 @@ updates:
         update-types: [minor, patch]
 
   # The embedded browser driver: patchright stays pinned exact by hand (a bump
-  # needs the chromeargs drift audit), so only its own transitive deps group here.
+  # needs the chromeargs drift audit); only its transitive deps update here.
   - package-ecosystem: npm
-    directory: "/internal/driverjs"
+    directory: "/internal/driverjs/driverjs"
     schedule:
       interval: weekly
-    allow:
+    ignore:
       - dependency-name: "patchright*"
-        update-type: "version-update:semver-patch"

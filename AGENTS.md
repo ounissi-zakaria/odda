@@ -8,7 +8,7 @@
 
 ## Build / run
 
-Go 1.26 or later, a C toolchain (tree-sitter is cgo), Node.js 22+ on `PATH`, Chrome and TigerVNC's `Xvnc` on `PATH`.
+Go 1.26 or later, a C toolchain (tree-sitter is cgo), Node.js 20+ on `PATH` (a pinned Node.js is fetched when it is missing or older, ADR-0056), Chrome and TigerVNC's `Xvnc` on `PATH`.
 
 ```bash
 go build ./...

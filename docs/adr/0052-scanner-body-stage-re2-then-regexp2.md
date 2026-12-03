@@ -1,9 +1,11 @@
 # The body stage scans with RE2 first, regexp2 for the shapes RE2 refuses, and no Vectorscan
 
-Supersedes ADR-0037 (the Vectorscan body-stage database); its guarantees carry
-over unchanged — findings byte-identical whatever path a pattern takes, one
-pass per body, patterns that can match the empty string never reaching the
-engine. Go has no maintained Vectorscan binding, and the measured cost that
+Supersedes ADR-0037 (the Vectorscan body-stage database); its guarantees
+carry over — findings byte-identical whatever path a pattern takes, one pass
+per body. The database's own exclusions went with it: patterns that can
+match the empty string and over-budget bounded repeats scan like any other,
+behind the literal gates, as they did on Python's stdlib path. Go has no
+maintained Vectorscan binding, and the measured cost that
 shaped ADR-0037 was the engine's own: bounded repeats unrolled into one state
 per step, compiling for seconds or never. So the Go scanner builds no
 multi-pattern database. Every pattern compiles with the standard library's

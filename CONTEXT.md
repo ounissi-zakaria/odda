@@ -105,7 +105,7 @@ A JS helper that auto-runs at `document_start` on every navigation, before the p
 _Avoid_: content script, extension script, injected helper, hook
 
 **Logpoint**:
-A placed observation at a source location the agent identifies by script URL, line, and column. odda plants a non-pausing `Debugger.setBreakpointByUrl` whose condition evaluates an expression the agent supplies, in the paused-then-immediately-resumed frame's scope. The page never stops. The expression can have side effects if the agent writes them, but the intent is to read, not write. odda warns at install time if no loaded script matches the URL. Logpoints persist until explicitly removed; records are wiped on navigation. Logpoints do not survive tab close — they are per-tab-session, not durable. Scope: same frame as the Debugger domain already enabled on (main frame and same-origin iframes). Cross-origin iframes and worker contexts are out of scope.
+A placed observation at a source location the agent identifies by script URL, line, and column. odda plants a non-pausing `Debugger.setBreakpointByUrl` whose condition evaluates an expression the agent supplies, in the paused-then-immediately-resumed frame's scope. The page never stops. The expression can have side effects if the agent writes them, but the intent is to read, not write. odda warns at install time if no loaded script matches the URL, or if the loaded script has nothing breakable at that location. Logpoints persist until explicitly removed; records are wiped on navigation. Logpoints do not survive tab close — they are per-tab-session, not durable. Scope: same frame as the Debugger domain already enabled on (main frame and same-origin iframes). Cross-origin iframes and worker contexts are out of scope.
 _Avoid_: breakpoint, tracepoint, watchpoint, probe
 
 **Coverage**:
@@ -185,7 +185,7 @@ The directory global Rule slots persist in: `rules/` under the odda config home 
 _Avoid_: rules folder, user rules dir, rule store
 
 **Disable**:
-Project-scoped suppression of an installed Rule — a whole Rule slot by name, or a single Rule by id (`rule_disable`, undone by `rule_enable` with the same target). The Rule stays installed and listed, stops matching Flows arriving after the Disable, and the entry persists in the Data dir; the Global rules dir is never touched. `rule_list` names the entry holding each disabled Rule down, and `rule_enable` with the other key is refused with that name.
+Project-scoped disabling of an installed Rule — a whole Rule slot by name, or a single Rule by id (`rule_disable`, undone by `rule_enable` with the same target). The Rule stays installed and listed, stops matching Flows arriving after the Disable, and the entry persists in the Data dir; the Global rules dir is never touched. `rule_list` names the entry holding each disabled Rule down, and `rule_enable` with the other key is refused with that name.
 _Avoid_: mute, suppress, shadow, override
 
 **Ruleset epoch**:

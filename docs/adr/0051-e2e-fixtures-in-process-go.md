@@ -14,5 +14,6 @@ verbatim shapes odda's leniency tests need — those use a raw `http2.Framer`).
 The wire format is Go's, not hypercorn's: a reason phrase on the status line,
 canonical header case on HTTP/1.1, Go's `Date` and header order. The e2e
 specs assert semantics, never those bytes. Browsers are still driven for
-real on odda-owned virtual displays (ADR-0040) and the suite still runs on
-the host with Chrome on `PATH` — only the fixture side moved in-process.
+real on odda-owned virtual displays (ADR-0040) and the suite runs in the
+Docker runner `AGENTS.md` documents, with host runs for debugging — only
+the fixture side moved in-process.
