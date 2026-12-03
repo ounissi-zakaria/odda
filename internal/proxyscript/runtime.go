@@ -2,6 +2,7 @@
 package proxyscript
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/dop251/goja"
 
 	"github.com/ounissi-zakaria/odda/internal/exchange"
+	"github.com/ounissi-zakaria/odda/internal/gojabind"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
@@ -21,7 +23,7 @@ func (s *script) installHostAPI(m *Manager) {
 	logObj := vm.NewObject()
 	for _, level := range []string{"debug", "info", "warn", "error"} {
 		logObj.Set(level, func(call goja.FunctionCall) goja.Value {
-			m.logf("%s proxy-script '%s': %s", strings.ToUpper(level), s.name, s.joinArgs(call.Arguments))
+			m.logf("%s proxy-script '%s': %s", strings.ToUpper(level), s.name, gojabind.JoinArgs(vm, call.Arguments))
 			return goja.Undefined()
 		})
 	}
@@ -35,27 +37,6 @@ func (s *script) installHostAPI(m *Manager) {
 		return vm.ToValue(string(data))
 	})
 	vm.Set("fs", fs)
-}
-
-func (s *script) joinArgs(args []goja.Value) string {
-	parts := make([]string, 0, len(args))
-	for _, a := range args {
-		if o, ok := a.(*goja.Object); ok {
-			parts = append(parts, s.stringify(o))
-		} else {
-			parts = append(parts, a.String())
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func (s *script) stringify(o *goja.Object) string {
-	if fn, ok := goja.AssertFunction(s.vm.Get("JSON").(*goja.Object).Get("stringify")); ok {
-		if r, err := fn(goja.Undefined(), o); err == nil && r != nil {
-			return r.String()
-		}
-	}
-	return o.String()
 }
 
 func (s *script) accessor(o *goja.Object, name string, get func() goja.Value, set func(goja.Value)) {
@@ -75,15 +56,6 @@ func (s *script) stringOrNull(v string) goja.Value {
 		return goja.Null()
 	}
 	return s.vm.ToValue(v)
-}
-
-func (s *script) uint8Array(b []byte) goja.Value {
-	ab := s.vm.NewArrayBuffer(append([]byte(nil), b...))
-	arr, err := s.vm.New(s.vm.Get("Uint8Array"), s.vm.ToValue(ab))
-	if err != nil {
-		panic(s.vm.NewGoError(err))
-	}
-	return arr
 }
 
 func (s *script) bytesFromValue(v goja.Value) ([]byte, error) {
@@ -191,7 +163,7 @@ func (s *script) headersFromValue(v goja.Value, out *httpx.Headers) error {
 func (s *script) addMessageProps(o *goja.Object, headers *httpx.Headers, body *[]byte, version string, decode func() string, setText func(string)) {
 	s.accessor(o, "httpVersion", func() goja.Value { return s.vm.ToValue(version) }, nil)
 	s.accessor(o, "headers", func() goja.Value { return s.buildHeaders(headers) }, nil)
-	s.accessor(o, "body", func() goja.Value { return s.uint8Array(*body) }, func(v goja.Value) {
+	s.accessor(o, "body", func() goja.Value { return gojabind.Uint8Array(s.vm, bytes.Clone(*body)) }, func(v goja.Value) {
 		b, err := s.bytesFromValue(v)
 		if err != nil {
 			panic(s.vm.NewTypeError("body: %v", err))
@@ -395,7 +367,7 @@ func (s *script) buildWSMessage(msg *exchange.WSMessage) *goja.Object {
 	o := s.vm.NewObject()
 	o.Set("from", msg.From)
 	o.Set("type", msg.Opcode)
-	s.accessor(o, "content", func() goja.Value { return s.uint8Array(contentBytes(msg)) }, func(goja.Value) {
+	s.accessor(o, "content", func() goja.Value { return gojabind.Uint8Array(s.vm, contentBytes(msg)) }, func(goja.Value) {
 		panic(s.vm.NewTypeError("message.content is read-only: the websocket_message hook observes messages"))
 	})
 	s.accessor(o, "text", func() goja.Value {

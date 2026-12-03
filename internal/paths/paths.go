@@ -3,6 +3,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const (
@@ -47,4 +48,8 @@ func GlobalRulesDir() string { return filepath.Join(ConfigHome(), RulesDirName) 
 func ProjectDataDir() string {
 	abs, _ := filepath.Abs(DataDirName)
 	return abs
+}
+
+func IsSingleSegment(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
 }

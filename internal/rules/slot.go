@@ -13,6 +13,7 @@ import (
 
 	"github.com/dop251/goja"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -162,11 +163,11 @@ func loadFailure(name string, err error) error {
 	var js *jsError
 	switch {
 	case errors.As(err, &js):
-		return fmt.Errorf("Failed to load rule slot '%s': %s: %s", name, js.name, js.msg)
+		return errs.Param("Failed to load rule slot '%s': %s: %s", name, js.name, js.msg)
 	case errors.Is(err, errTimeout):
-		return fmt.Errorf("Failed to load rule slot '%s': Error: timed out", name)
+		return errs.Param("Failed to load rule slot '%s': Error: timed out", name)
 	}
-	return err
+	return errs.Param("%s", err)
 }
 
 func excName(exc *goja.Exception) string {

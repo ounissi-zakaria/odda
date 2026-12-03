@@ -440,7 +440,7 @@ func TestRuleScopeParameterShape(t *testing.T) {
 	}
 
 	h.Call("rule_install", map[string]any{"name": "canary", "source": ruleCanary})
-	if err := h.CallErr("rule_remove", map[string]any{"name": "canary", "scope": "global"}); err != "Rule slot 'canary' not found in the global rules dir" {
+	if err := h.CallErr("rule_remove", map[string]any{"name": "canary", "scope": "global"}); err != "Rule slot 'canary' not found in the global rules dir — see rule_list" {
 		t.Fatalf("error %q", err)
 	}
 }

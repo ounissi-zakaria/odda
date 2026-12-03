@@ -20,6 +20,7 @@ import (
 
 	"github.com/dop251/goja"
 
+	"github.com/ounissi-zakaria/odda/internal/gojabind"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -50,27 +51,11 @@ func (e *env) installHost() {
 	logObj := rt.NewObject()
 	for _, level := range []string{"debug", "info", "warn", "error"} {
 		logObj.Set(level, func(call goja.FunctionCall) goja.Value {
-			logger.Printf("%s rule slot '%s': %s", strings.ToUpper(level), e.slot.name, e.joinArgs(call.Arguments))
+			logger.Printf("%s rule slot '%s': %s", strings.ToUpper(level), e.slot.name, gojabind.JoinArgs(rt, call.Arguments))
 			return goja.Undefined()
 		})
 	}
 	rt.Set("log", logObj)
-}
-
-func (e *env) joinArgs(args []goja.Value) string {
-	parts := make([]string, 0, len(args))
-	for _, a := range args {
-		if o, ok := a.(*goja.Object); ok {
-			if fn, ok := goja.AssertFunction(e.rt.Get("JSON").(*goja.Object).Get("stringify")); ok {
-				if r, err := fn(goja.Undefined(), o); err == nil && r != nil {
-					parts = append(parts, r.String())
-					continue
-				}
-			}
-		}
-		parts = append(parts, a.String())
-	}
-	return strings.Join(parts, " ")
 }
 
 func (e *env) throw(name, msg string) {
@@ -112,14 +97,6 @@ func (e *env) bytesFrom(v goja.Value) ([]byte, bool) {
 		return []byte(s), true
 	}
 	return nil, false
-}
-
-func (e *env) uint8Array(b []byte) goja.Value {
-	arr, err := e.rt.New(e.rt.Get("Uint8Array"), e.rt.ToValue(e.rt.NewArrayBuffer(b)))
-	if err != nil {
-		panic(e.rt.NewGoError(err))
-	}
-	return arr
 }
 
 func (e *env) compilePattern(call goja.FunctionCall) goja.Value {
@@ -356,7 +333,7 @@ func (e *env) b64decode(call goja.FunctionCall) goja.Value {
 	if err != nil {
 		e.throw("binascii.Error", "Incorrect padding")
 	}
-	return e.uint8Array(out)
+	return gojabind.Uint8Array(e.rt, out)
 }
 
 func (e *env) inflate(call goja.FunctionCall) goja.Value {
@@ -382,7 +359,7 @@ func (e *env) inflate(call goja.FunctionCall) goja.Value {
 	if err != nil {
 		e.throw("zlib.error", err.Error())
 	}
-	return e.uint8Array(out)
+	return gojabind.Uint8Array(e.rt, out)
 }
 
 func (e *env) unquote(call goja.FunctionCall) goja.Value {

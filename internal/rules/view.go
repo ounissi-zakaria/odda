@@ -8,6 +8,7 @@ import (
 	"github.com/dop251/goja"
 
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/gojabind"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -145,7 +146,7 @@ func (e *env) buildView(v *scanner.FlowView) *goja.Object {
 			}
 			e.notStored(err)
 		}
-		return e.uint8Array(b)
+		return gojabind.Uint8Array(rt, b)
 	})
 	e.accessor(o, "content_type", func() goja.Value {
 		s, err := v.ContentType()

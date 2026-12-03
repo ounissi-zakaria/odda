@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/paths"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
@@ -62,8 +63,67 @@ type slotState struct {
 }
 
 type entry struct {
-	kind  string
+	kind  disableKind
 	value string
+}
+
+type disableKind string
+
+const (
+	byName disableKind = "name"
+	byID   disableKind = "id"
+)
+
+func (k disableKind) entry(value string) entry { return entry{kind: k, value: value} }
+
+func (k disableKind) label() string {
+	if k == byName {
+		return "Rule slot"
+	}
+	return "Rule id"
+}
+
+func (k disableKind) covers(value string, item ruleRef) bool {
+	if k == byName {
+		return value == item.slot
+	}
+	return value == item.rule.ID
+}
+
+func (k disableKind) installed(m *Manager, value string) bool {
+	if k == byName {
+		for _, scope := range Scopes {
+			if _, ok := m.slots[scope][value]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	return len(m.coveredRules(k, value)) > 0
+}
+
+func (k disableKind) missing(value string) error {
+	if k == byName {
+		return errs.Param("No rule slot named '%s' is installed in either scope — see rule_list", value)
+	}
+	return errs.Param("No rule with id '%s' is installed in either scope — see rule_list", value)
+}
+
+func (k disableKind) heldRefusal(value string, item ruleRef) error {
+	if k == byName {
+		return errs.Param("Rule slot '%s' is not disabled by name (rule '%s' is disabled by id) — enable that rule with id='%s' to restore it", value, item.rule.ID, item.rule.ID)
+	}
+	return errs.Param("Rule id '%s' is not disabled by id (slot '%s' is disabled by name) — enable the slot with name='%s' to restore the rule", value, item.slot, item.slot)
+}
+
+func (k disableKind) orphanRow(value string) map[string]any {
+	var slot, id *string
+	if k == byName {
+		slot = &value
+	} else {
+		id = &value
+	}
+	return row(slot, id, nil, nil, "disabled", "disable entry matches no installed rule")
 }
 
 var logger = log.New(os.Stderr, "odda rule slot: ", log.LstdFlags)
@@ -113,8 +173,8 @@ func rulePath(rulesDir, name string) string {
 }
 
 func checkSlotName(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || strings.ContainsRune(name, 0) {
-		return errs.Param("Invalid rule slot name %q", name)
+	if !paths.IsSingleSegment(name) {
+		return errs.Param("Invalid rule slot name %q: a slot name is a single directory name — no '/' or '\\', and not empty, '.', or '..'", name)
 	}
 	return nil
 }
@@ -334,7 +394,7 @@ func (m *Manager) Remove(name, scope string) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if checkSlotName(name) != nil || !nameExists(m.dirs[scope], name) {
-		return nil, errors.New(m.removeRefusal(name, scope))
+		return nil, m.removeRefusal(name, scope)
 	}
 	state := m.slots[scope][name]
 	removed := []string{}
@@ -360,32 +420,36 @@ func (m *Manager) Remove(name, scope string) (map[string]any, error) {
 func (m *Manager) Disable(kind, value string) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := m.rejectDisable(kind, value); err != nil {
+	k := disableKind(kind)
+	if err := m.rejectDisable(k, value); err != nil {
 		return nil, err
 	}
-	if err := addDisabledEntry(m.disabledDir, kind, value); err != nil {
+	e := k.entry(value)
+	if err := addDisabledEntry(m.disabledDir, e); err != nil {
 		return nil, err
 	}
-	m.disabled[entry{kind, value}] = struct{}{}
-	suppressed := []string{}
+	m.disabled[e] = struct{}{}
+	disabled := []string{}
 	for _, item := range m.iterRules() {
-		if _, active := m.active[item.rule.ID]; active && m.coveredByEntry(kind, value, item.slot, item.rule) {
-			suppressed = append(suppressed, item.rule.ID)
+		if _, active := m.active[item.rule.ID]; active && k.covers(value, item) {
+			disabled = append(disabled, item.rule.ID)
 		}
 	}
 	if err := m.sync(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"disabled": true, "kind": kind, "value": value, "rules": suppressed}, nil
+	return map[string]any{"disabled": true, "kind": kind, "value": value, "rules": disabled}, nil
 }
 
 func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.disabled[entry{kind, value}]; !ok {
-		return nil, m.enableRefusal(kind, value)
+	k := disableKind(kind)
+	e := k.entry(value)
+	if !m.held(e) {
+		return nil, m.enableRefusal(k, value)
 	}
-	m.takeEntry(kind, value)
+	m.takeEntry(e)
 	restored := []string{}
 	still := []string{}
 	for _, item := range m.iterRules() {
@@ -393,7 +457,7 @@ func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 			continue
 		}
 		if m.isCovered(item.slot, item.rule) {
-			if m.coveredByEntry(kind, value, item.slot, item.rule) {
+			if k.covers(value, item) {
 				still = append(still, item.rule.ID)
 			}
 			continue
@@ -406,20 +470,13 @@ func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 	return map[string]any{"enabled": true, "kind": kind, "value": value, "rules": restored, "still_disabled": still}, nil
 }
 
-func (m *Manager) enableRefusal(kind, value string) error {
-	for _, item := range m.iterRules() {
-		holder, covered := m.coveringEntry(item.slot, item.rule)
-		if !covered {
-			continue
-		}
-		if kind == "id" && item.rule.ID == value {
-			return fmt.Errorf("Rule id '%s' is not disabled by id (slot '%s' is disabled by name) — enable the slot with name='%s' to restore the rule", value, item.slot, item.slot)
-		}
-		if kind == "name" && item.slot == value && holder.kind == "id" {
-			return fmt.Errorf("Rule slot '%s' is not disabled by name (rule '%s' is disabled by id) — enable that rule with id='%s' to restore it", value, item.rule.ID, item.rule.ID)
+func (m *Manager) enableRefusal(kind disableKind, value string) error {
+	for _, item := range m.coveredRules(kind, value) {
+		if m.isCovered(item.slot, item.rule) {
+			return kind.heldRefusal(value, item)
 		}
 	}
-	return fmt.Errorf("%s '%s' is not disabled", label(kind), value)
+	return errs.Param("%s '%s' is not disabled", kind.label(), value)
 }
 
 func (m *Manager) List() []map[string]any {
@@ -442,7 +499,7 @@ func (m *Manager) List() []map[string]any {
 				}
 				r := row(&name, &rule.ID, &sev, &scope, stateName, nil)
 				if covered {
-					r["disabled_by"] = map[string]any{"kind": holder.kind, "value": holder.value}
+					r["disabled_by"] = map[string]any{"kind": string(holder.kind), "value": holder.value}
 				}
 				rows = append(rows, r)
 			}
@@ -510,18 +567,18 @@ func row(slot, id, severity, scope *string, state string, errText any) map[strin
 	return map[string]any{"slot": slot, "id": id, "severity": severity, "scope": scope, "state": state, "error": errText}
 }
 
-func (m *Manager) removeRefusal(name, scope string) string {
+func (m *Manager) removeRefusal(name, scope string) error {
 	if scope == "project" && nameExists(m.dirs["global"], name) {
-		return fmt.Sprintf("Rule slot '%s' is global (the config home's rules dir); pass scope='global' to remove it, or suppress it in this project with rule_disable(name='%s')", name, name)
+		return errs.Param("Rule slot '%s' is global (the config home's rules dir); pass scope='global' to remove it, or disable it in this project with rule_disable(name='%s')", name, name)
 	}
 	if scope == "global" {
-		return fmt.Sprintf("Rule slot '%s' not found in the global rules dir", name)
+		return errs.Param("Rule slot '%s' not found in the global rules dir — see rule_list", name)
 	}
-	return fmt.Sprintf("Rule slot '%s' not found", name)
+	return errs.Param("Rule slot '%s' not found in the project rules dir — see rule_list", name)
 }
 
 func (m *Manager) dropDanglingEntries(name string, ruleIDs []string) {
-	if _, ok := m.disabled[entry{"name", name}]; ok {
+	if e := byName.entry(name); m.held(e) {
 		present := false
 		for _, scope := range Scopes {
 			if _, in := m.slots[scope][name]; in {
@@ -529,56 +586,50 @@ func (m *Manager) dropDanglingEntries(name string, ruleIDs []string) {
 			}
 		}
 		if !present {
-			m.takeEntry("name", name)
+			m.takeEntry(e)
 		}
 	}
 	for _, id := range ruleIDs {
-		if _, ok := m.disabled[entry{"id", id}]; ok {
-			m.takeEntry("id", id)
+		if e := byID.entry(id); m.held(e) {
+			m.takeEntry(e)
 		}
 	}
 }
 
-func (m *Manager) takeEntry(kind, value string) {
-	dropDisabledEntry(m.disabledDir, kind, value)
-	delete(m.disabled, entry{kind, value})
+func (m *Manager) held(e entry) bool {
+	_, ok := m.disabled[e]
+	return ok
 }
 
-func (m *Manager) rejectDisable(kind, value string) error {
-	if _, ok := m.disabled[entry{kind, value}]; ok {
-		return fmt.Errorf("%s '%s' is already disabled", label(kind), value)
+func (m *Manager) takeEntry(e entry) {
+	dropDisabledEntry(m.disabledDir, e)
+	delete(m.disabled, e)
+}
+
+func (m *Manager) rejectDisable(kind disableKind, value string) error {
+	if m.held(kind.entry(value)) {
+		return errs.Param("%s '%s' is already disabled", kind.label(), value)
 	}
 	covered := m.coveredRules(kind, value)
-	if !m.targetExists(kind, value) {
-		noun := "with id"
-		if kind == "name" {
-			noun = "slot named"
-		}
-		return fmt.Errorf("No rule %s '%s' is installed in either scope — see rule_list", noun, value)
+	if !kind.installed(m, value) {
+		return kind.missing(value)
 	}
-	if len(covered) > 0 {
-		allInactive := true
-		for _, item := range covered {
-			if _, active := m.active[item.rule.ID]; active {
-				allInactive = false
-			}
-		}
-		if allInactive {
-			via := ""
-			for e := range m.disabled {
-				if e.kind == "name" && e.value == covered[0].slot {
-					via = e.value
-					break
-				}
-			}
-			msg := fmt.Sprintf("%s '%s' is already disabled", label(kind), value)
-			if via != "" {
-				msg += fmt.Sprintf(" (slot '%s' is disabled by name)", via)
-			}
-			return errors.New(msg)
+	if len(covered) == 0 || m.anyActive(covered) {
+		return nil
+	}
+	if slot := covered[0].slot; m.held(byName.entry(slot)) {
+		return errs.Param("%s '%s' is already disabled (slot '%s' is disabled by name)", kind.label(), value, slot)
+	}
+	return errs.Param("%s '%s' is already disabled", kind.label(), value)
+}
+
+func (m *Manager) anyActive(items []ruleRef) bool {
+	for _, item := range items {
+		if _, active := m.active[item.rule.ID]; active {
+			return true
 		}
 	}
-	return nil
+	return false
 }
 
 type ruleRef struct {
@@ -587,26 +638,14 @@ type ruleRef struct {
 	rule  *scanner.Rule
 }
 
-func (m *Manager) coveredRules(kind, value string) []ruleRef {
+func (m *Manager) coveredRules(kind disableKind, value string) []ruleRef {
 	var out []ruleRef
 	for _, item := range m.iterRules() {
-		if m.coveredByEntry(kind, value, item.slot, item.rule) {
+		if kind.covers(value, item) {
 			out = append(out, item)
 		}
 	}
 	return out
-}
-
-func (m *Manager) targetExists(kind, value string) bool {
-	if kind == "name" {
-		for _, scope := range Scopes {
-			if _, ok := m.slots[scope][value]; ok {
-				return true
-			}
-		}
-		return false
-	}
-	return len(m.coveredRules("id", value)) > 0
 }
 
 func (m *Manager) orphanRows() []map[string]any {
@@ -622,16 +661,10 @@ func (m *Manager) orphanRows() []map[string]any {
 		return entries[i].value < entries[j].value
 	})
 	for _, e := range entries {
-		if len(m.coveredRules(e.kind, e.value)) > 0 || m.targetExists(e.kind, e.value) {
+		if len(m.coveredRules(e.kind, e.value)) > 0 || e.kind.installed(m, e.value) {
 			continue
 		}
-		var id, slot *string
-		if e.kind == "name" {
-			slot = &e.value
-		} else {
-			id = &e.value
-		}
-		rows = append(rows, row(slot, id, nil, nil, "disabled", "disable entry matches no installed rule"))
+		rows = append(rows, e.kind.orphanRow(e.value))
 	}
 	return rows
 }
@@ -703,11 +736,11 @@ func (m *Manager) iterRules() []ruleRef {
 }
 
 func (m *Manager) coveringEntry(slot string, rule *scanner.Rule) (entry, bool) {
-	if _, ok := m.disabled[entry{"name", slot}]; ok {
-		return entry{"name", slot}, true
+	if e := byName.entry(slot); m.held(e) {
+		return e, true
 	}
-	if _, ok := m.disabled[entry{"id", rule.ID}]; ok {
-		return entry{"id", rule.ID}, true
+	if e := byID.entry(rule.ID); m.held(e) {
+		return e, true
 	}
 	return entry{}, false
 }
@@ -717,25 +750,11 @@ func (m *Manager) isCovered(slot string, rule *scanner.Rule) bool {
 	return ok
 }
 
-func (m *Manager) coveredByEntry(kind, value, slot string, rule *scanner.Rule) bool {
-	if kind == "name" {
-		return value == slot
-	}
-	return value == rule.ID
-}
-
-func label(kind string) string {
-	if kind == "name" {
-		return "Rule slot"
-	}
-	return "Rule id"
-}
-
 func (m *Manager) rejectIDCollisions(scope, name string, rules []*scanner.Rule) error {
 	seen := map[string]bool{}
 	for _, rule := range rules {
 		if seen[rule.ID] {
-			return fmt.Errorf("Rule id '%s' is defined twice in rule slot '%s'; rule ids must be unique", rule.ID, name)
+			return errs.Param("Rule id '%s' is defined twice in rule slot '%s'; rule ids must be unique", rule.ID, name)
 		}
 		seen[rule.ID] = true
 		for _, other := range m.iterRules() {
@@ -743,27 +762,27 @@ func (m *Manager) rejectIDCollisions(scope, name string, rules []*scanner.Rule) 
 				continue
 			}
 			if other.rule.ID == rule.ID {
-				return errors.New(collisionMessage(rule.ID, other.scope, other.slot))
+				return collisionRefusal(rule.ID, other.scope, other.slot)
 			}
 		}
 	}
 	return nil
 }
 
-func collisionMessage(ruleID, scope, slot string) string {
+func collisionRefusal(ruleID, scope, slot string) error {
 	if scope == "project" {
-		return fmt.Sprintf("Rule id '%s' is already registered by rule slot '%s'; remove that slot or choose a different id", ruleID, slot)
+		return errs.Param("Rule id '%s' is already registered by rule slot '%s'; remove that slot or choose a different id", ruleID, slot)
 	}
-	return fmt.Sprintf("Rule id '%s' is already registered by rule slot '%s' in the global rules dir; rule ids are unique across both scopes — choose a different id", ruleID, slot)
+	return errs.Param("Rule id '%s' is already registered by rule slot '%s' in the global rules dir; rule ids are unique across both scopes — choose a different id", ruleID, slot)
 }
 
-func entryFilename(kind, value string) string {
-	quoted := quoteAll(value)
+func entryFilename(e entry) string {
+	quoted := quoteAll(e.value)
 	if len(quoted) <= entryNameMax {
-		return fmt.Sprintf("%s--%s", kind, quoted)
+		return fmt.Sprintf("%s--%s", e.kind, quoted)
 	}
-	sum := sha256.Sum256([]byte(value))
-	return fmt.Sprintf("%s--=%s", kind, hex.EncodeToString(sum[:]))
+	sum := sha256.Sum256([]byte(e.value))
+	return fmt.Sprintf("%s--=%s", e.kind, hex.EncodeToString(sum[:]))
 }
 
 const hexDigits = "0123456789ABCDEF"
@@ -783,16 +802,16 @@ func quoteAll(s string) string {
 	return b.String()
 }
 
-func entryPath(disabledDir, kind, value string) string {
-	return filepath.Join(disabledDir, entryFilename(kind, value))
+func entryPath(disabledDir string, e entry) string {
+	return filepath.Join(disabledDir, entryFilename(e))
 }
 
-func addDisabledEntry(disabledDir, kind, value string) error {
-	path := entryPath(disabledDir, kind, value)
+func addDisabledEntry(disabledDir string, e entry) error {
+	path := entryPath(disabledDir, e)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(map[string]string{"kind": kind, "value": value})
+	payload, err := json.Marshal(map[string]string{"kind": string(e.kind), "value": e.value})
 	if err != nil {
 		return err
 	}
@@ -803,8 +822,8 @@ func addDisabledEntry(disabledDir, kind, value string) error {
 	return os.Rename(tmp, path)
 }
 
-func dropDisabledEntry(disabledDir, kind, value string) {
-	os.Remove(entryPath(disabledDir, kind, value))
+func dropDisabledEntry(disabledDir string, e entry) {
+	os.Remove(entryPath(disabledDir, e))
 }
 
 func loadDisabledEntries(disabledDir string, m *Manager) map[entry]struct{} {
@@ -839,7 +858,7 @@ func loadDisabledEntries(disabledDir string, m *Manager) map[entry]struct{} {
 			logger.Printf("ERROR Skipping disable entry '%s': kind/value must be strings", item.Name())
 			continue
 		}
-		entries[entry{kind, value}] = struct{}{}
+		entries[disableKind(kind).entry(value)] = struct{}{}
 	}
 	return entries
 }

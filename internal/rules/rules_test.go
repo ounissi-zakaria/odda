@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ounissi-zakaria/odda/internal/errs"
 )
 
 func driveT33(t *testing.T, h *session, id string) string {
@@ -90,7 +92,7 @@ func TestDisableAndEnableAreStrict(t *testing.T) {
 	disableErr := func(kind, value string) string {
 		t.Helper()
 		_, err := h.m.Disable(kind, value)
-		if err == nil {
+		if !errs.IsAnticipated(err) {
 			t.Fatalf("disable %s %s: expected an error", kind, value)
 		}
 		return err.Error()
@@ -98,7 +100,7 @@ func TestDisableAndEnableAreStrict(t *testing.T) {
 	enableErr := func(kind, value string) string {
 		t.Helper()
 		_, err := h.m.Enable(kind, value)
-		if err == nil {
+		if !errs.IsAnticipated(err) {
 			t.Fatalf("enable %s %s: expected an error", kind, value)
 		}
 		return err.Error()
@@ -178,7 +180,7 @@ func TestRemovingAGlobalNameErrorsAndDisableCoversGlobals(t *testing.T) {
 	h := startSession(t, func(_, cfgHome string) { placeGlobal(t, cfgHome, "curated", altRule) })
 	h.install("disclosure", fixture(t, "disclosure"))
 	_, err := h.m.Remove("curated", "project")
-	if err == nil {
+	if !errs.IsAnticipated(err) {
 		t.Fatal("removing a global slot by its project name must fail")
 	}
 	for _, fragment := range []string{"Rule slot 'curated' is global", "rule_disable(name='curated')", "pass scope='global' to remove it"} {
@@ -439,10 +441,10 @@ func TestGlobalScopeInstallAndRemove(t *testing.T) {
 	if h.finding(after, "user.ticket06-alt") != nil {
 		t.Fatalf("removed rule still fires")
 	}
-	if _, err := h.m.Remove("shared", "global"); err == nil || err.Error() != "Rule slot 'shared' not found in the global rules dir" {
+	if _, err := h.m.Remove("shared", "global"); !errs.IsAnticipated(err) || err.Error() != "Rule slot 'shared' not found in the global rules dir — see rule_list" {
 		t.Fatalf("remove error: %v", err)
 	}
-	if _, err := h.m.Remove("nother", "project"); err == nil || err.Error() != "Rule slot 'nother' not found" {
+	if _, err := h.m.Remove("nother", "project"); !errs.IsAnticipated(err) || err.Error() != "Rule slot 'nother' not found in the project rules dir — see rule_list" {
 		t.Fatalf("remove error: %v", err)
 	}
 }
