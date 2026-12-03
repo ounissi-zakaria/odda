@@ -341,9 +341,9 @@ func TestAddWarnsWhenNoScriptMatches(t *testing.T) {
 	if want := "No breakable code at line 2 col 0 in the loaded script at 'x.js'; the logpoint cannot record there."; r["warning"] != want {
 		t.Fatalf("Add = %v", r)
 	}
-	removed, err := RemoveBreakpoint(cdp, "1:2:3")
+	removed, err := RemoveLogpoint(cdp, "1:2:3")
 	if err != nil || removed["status"] != "removed" {
-		t.Fatalf("RemoveBreakpoint = %v, %v", removed, err)
+		t.Fatalf("RemoveLogpoint = %v, %v", removed, err)
 	}
 }
 

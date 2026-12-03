@@ -587,6 +587,7 @@ func TestScannerPackageHasNoEgressImports(t *testing.T) {
 	allowed := map[string]bool{
 		"github.com/ounissi-zakaria/odda/internal/ast": true, "github.com/ounissi-zakaria/odda/internal/errs": true,
 		"github.com/ounissi-zakaria/odda/internal/flowstore": true, "github.com/ounissi-zakaria/odda/internal/pyjson": true,
+		"github.com/ounissi-zakaria/odda/internal/gojabind": true, "github.com/ounissi-zakaria/odda/internal/paths": true, "github.com/ounissi-zakaria/odda/internal/pyregex": true,
 		"github.com/ounissi-zakaria/odda/internal/scanner": true,
 		"github.com/dlclark/regexp2/v2":                    true, "github.com/dop251/goja": true, "github.com/PuerkitoBio/goquery": true,
 		"github.com/andybalholm/cascadia": true, "golang.org/x/net/html": true, "golang.org/x/net/html/atom": true,

@@ -521,6 +521,29 @@ func TestPageSnapshotDepthCap(t *testing.T) {
 	}
 }
 
+// See ADR-0052.
+func TestPageFindRidesRegexp2ForLookbehindAndBackreference(t *testing.T) {
+	env, bid, page := openPage(t)
+	page.setSnapshot("", `- main [ref=e2]:
+  - heading "Diff target" [level=1] [ref=e3]
+  - list [ref=e4]:
+    - listitem [ref=e5]:
+      - text: token=alpha
+    - listitem [ref=e6]:
+      - text: echo echo repeated`, nil)
+	for _, c := range []struct{ name, regex, want string }{
+		{"lookbehind", `(?<=token=)alpha`, "[1] main [ref=e2] > list [ref=e4] > listitem [ref=e5]\n"},
+		{"negated lookbehind", `(?<!token=)alpha`, "No matches for /(?<!token=)alpha/ in snapshot"},
+		{"backreference", `(echo) \1`, "[1] main [ref=e2] > list [ref=e4] > listitem [ref=e6]\n"},
+		{"backreference that does not repeat", `(alpha) \1`, "No matches for /(alpha) \\1/ in snapshot"},
+	} {
+		found, err := env.m.PageFind(bid, 1, c.regex, false)
+		if err != nil || !strings.HasPrefix(found, c.want) {
+			t.Errorf("%s: page_find = %q, %v; want prefix %q", c.name, found, err, c.want)
+		}
+	}
+}
+
 func asParam(err error, target **errs.ToolParamError) bool {
 	for err != nil {
 		if p, ok := err.(*errs.ToolParamError); ok {
@@ -617,16 +640,16 @@ func TestPageInteraction(t *testing.T) {
 	page.mu.Lock()
 	actions := append([]string{}, page.actions...)
 	page.mu.Unlock()
-	if !reflectStrings(actions, []string{"locator click e7", "hit 100, 330", "click", "hit 250, 330", "move", "locator fill e2 hello", "locator hover e3", "locator upload e4"}) {
+	if !reflectStrings(actions, []string{"element click e7", "hit 100, 330", "click", "hit 250, 330", "move", "element fill e2 hello", "element hover e3", "element upload e4"}) {
 		t.Fatalf("actions = %v", actions)
 	}
 	page.mu.Lock()
-	page.locatorErr = &driverError{Name: "TimeoutError", Message: "Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator(\"aria-ref=e99\")"}
+	page.elementErr = &driverError{Name: "TimeoutError", Message: "Timeout 5000ms exceeded.\nCall log:\n  - waiting for locator(\"aria-ref=e99\")"}
 	page.mu.Unlock()
 	_, err = env.m.PageClick(bid, 1, "e99", 5*time.Second)
 	env.mustErr(t, "ref e99 did not resolve or become actionable within 5s (the element may have been removed, or it may be disabled or covered by an overlay; take a new snapshot if stale)", err)
 	page.mu.Lock()
-	page.locatorErr = errors.New("Element is not visible")
+	page.elementErr = errors.New("Element is not visible")
 	page.mu.Unlock()
 	_, err = env.m.PageFill(bid, 1, "e1", "x", time.Second)
 	env.mustErr(t, "Fill error: Element is not visible", err)

@@ -209,7 +209,7 @@ func freePort() (int, error) {
 	return port, c.Close()
 }
 
-func processAlive(pid int) bool {
+func ProcessAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
 }
@@ -226,7 +226,7 @@ func reapStaleDisplay(displayNum int) bool {
 		return false
 	}
 	owner, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil || processAlive(owner) {
+	if err != nil || ProcessAlive(owner) {
 		return false
 	}
 	_ = os.Remove(lock)

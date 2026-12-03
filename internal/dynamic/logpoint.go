@@ -70,7 +70,7 @@ func Add(cdp Sender, lpID, url string, line, col int, expr string, scriptMap map
 	return result, nil
 }
 
-func RemoveBreakpoint(cdp Sender, cdpID string) (map[string]any, error) {
+func RemoveLogpoint(cdp Sender, cdpID string) (map[string]any, error) {
 	if _, err := cdp.Send("Debugger.removeBreakpoint", map[string]any{"breakpointId": cdpID}); err != nil {
 		return nil, err
 	}

@@ -137,8 +137,8 @@ func (a pageAdapter) MouseClick(x, y float64) error { return wrapDriverError(a.p
 
 func (a pageAdapter) MouseMove(x, y float64) error { return wrapDriverError(a.p.MouseMove(x, y)) }
 
-func (a pageAdapter) LocatorByAriaRef(ref string) Locator {
-	return locatorAdapter{a.p.LocatorByAriaRef(ref)}
+func (a pageAdapter) ElementByRef(ref string) Element {
+	return elementAdapter{a.p.ElementByRef(ref)}
 }
 
 func (a pageAdapter) On(event string, fn func(params map[string]any)) (off func()) {
@@ -151,22 +151,22 @@ func (a pageAdapter) AcceptDialog(id string, promptText string) error {
 
 func (a pageAdapter) DismissDialog(id string) error { return wrapDriverError(a.p.DismissDialog(id)) }
 
-type locatorAdapter struct{ l *driver.Locator }
+type elementAdapter struct{ e *driver.Element }
 
-func (a locatorAdapter) Click(timeout time.Duration) error {
-	return wrapDriverError(a.l.Click(timeout))
+func (a elementAdapter) Click(timeout time.Duration) error {
+	return wrapDriverError(a.e.Click(timeout))
 }
 
-func (a locatorAdapter) Fill(value string, timeout time.Duration) error {
-	return wrapDriverError(a.l.Fill(value, timeout))
+func (a elementAdapter) Fill(value string, timeout time.Duration) error {
+	return wrapDriverError(a.e.Fill(value, timeout))
 }
 
-func (a locatorAdapter) Hover(timeout time.Duration) error {
-	return wrapDriverError(a.l.Hover(timeout))
+func (a elementAdapter) Hover(timeout time.Duration) error {
+	return wrapDriverError(a.e.Hover(timeout))
 }
 
-func (a locatorAdapter) SetInputFiles(files []string, timeout time.Duration) error {
-	return wrapDriverError(a.l.SetInputFiles(files, timeout))
+func (a elementAdapter) SetInputFiles(files []string, timeout time.Duration) error {
+	return wrapDriverError(a.e.SetInputFiles(files, timeout))
 }
 
 type cdpAdapter struct{ s *driver.CDPSession }

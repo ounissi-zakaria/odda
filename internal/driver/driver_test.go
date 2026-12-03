@@ -342,19 +342,19 @@ func TestPageInteraction(t *testing.T) {
 		t.Errorf("depth=2 snapshot not deeper than depth=1: %q %v", depth2, err)
 	}
 
-	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- button "Click me"`)).Click(5 * time.Second); err != nil {
+	if err := page.ElementByRef(refFor(t, snapshot, `- button "Click me"`)).Click(5 * time.Second); err != nil {
 		t.Fatalf("click: %v", err)
 	}
 	if v, _ := page.EvaluateContext(context.Background(), "window.clicks"); v != float64(1) {
 		t.Errorf("clicks = %#v", v)
 	}
-	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- textbox`)).Fill("hello", 5*time.Second); err != nil {
+	if err := page.ElementByRef(refFor(t, snapshot, `- textbox`)).Fill("hello", 5*time.Second); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
 	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('inp').value"); v != "hello" {
 		t.Errorf("input value = %#v", v)
 	}
-	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- textbox`)).Hover(5 * time.Second); err != nil {
+	if err := page.ElementByRef(refFor(t, snapshot, `- textbox`)).Hover(5 * time.Second); err != nil {
 		t.Fatalf("hover: %v", err)
 	}
 	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('inp').matches(':hover')"); v != true {
@@ -364,7 +364,7 @@ func TestPageInteraction(t *testing.T) {
 	if err := os.WriteFile(upload, []byte("payload"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- button "Choose File"`)).SetInputFiles([]string{upload}, 5*time.Second); err != nil {
+	if err := page.ElementByRef(refFor(t, snapshot, `- button "Choose File"`)).SetInputFiles([]string{upload}, 5*time.Second); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
 	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('file').files[0].name"); v != "upload.txt" {
@@ -419,9 +419,9 @@ func TestEvaluateErrorsCarryPlaywrightText(t *testing.T) {
 	if !errors.As(err, &perr) || perr.Name != "TimeoutError" || !strings.Contains(strings.ToLower(err.Error()), "timeout") {
 		t.Errorf("goto timeout error = %#v", err)
 	}
-	err = page.LocatorByAriaRef("e999").Click(300 * time.Millisecond)
+	err = page.ElementByRef("e999").Click(300 * time.Millisecond)
 	if !errors.As(err, &perr) || perr.Name != "TimeoutError" {
-		t.Errorf("locator timeout error = %#v", err)
+		t.Errorf("element timeout error = %#v", err)
 	}
 	if nav, err := page.Goto("about:blank", 5*time.Second, "load"); err != nil || nav != nil {
 		t.Errorf("about:blank navigation = %#v %v", nav, err)
@@ -625,7 +625,7 @@ func TestDialogs(t *testing.T) {
 	}
 	alertRef := refFor(t, snapshot, `- button "Alert me"`)
 	clickDone := make(chan error, 1)
-	go func() { clickDone <- page.LocatorByAriaRef(alertRef).Click(20 * time.Second) }()
+	go func() { clickDone <- page.ElementByRef(alertRef).Click(20 * time.Second) }()
 
 	// See ADR-0022.
 	time.Sleep(500 * time.Millisecond)
@@ -657,7 +657,7 @@ func TestDialogs(t *testing.T) {
 	}
 
 	confirmRef := refFor(t, snapshot, `- button "Confirm me"`)
-	go func() { clickDone <- page.LocatorByAriaRef(confirmRef).Click(20 * time.Second) }()
+	go func() { clickDone <- page.ElementByRef(confirmRef).Click(20 * time.Second) }()
 	dlg = waitEvent(t, dialogs, "confirm dialog")
 	if dlg["type"] != "confirm" || dlg["message"] != "confirm-message" {
 		t.Errorf("confirm = %#v", dlg)
@@ -673,7 +673,7 @@ func TestDialogs(t *testing.T) {
 	}
 
 	promptRef := refFor(t, snapshot, `- button "Prompt me"`)
-	go func() { clickDone <- page.LocatorByAriaRef(promptRef).Click(20 * time.Second) }()
+	go func() { clickDone <- page.ElementByRef(promptRef).Click(20 * time.Second) }()
 	dlg = waitEvent(t, dialogs, "prompt dialog")
 	if dlg["type"] != "prompt" || dlg["defaultValue"] != "default" {
 		t.Errorf("prompt = %#v", dlg)
@@ -804,7 +804,7 @@ func TestTwoContextsOnOneClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = pageA.LocatorByAriaRef(refFor(t, snapshot, `- button "open"`)).Click(10 * time.Second) }()
+	go func() { _ = pageA.ElementByRef(refFor(t, snapshot, `- button "open"`)).Click(10 * time.Second) }()
 	var newPage *Page
 	select {
 	case newPage = <-popup:

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/ounissi-zakaria/odda/internal/display"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"io"
 	"math/big"
@@ -13,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 
 	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/paths"
@@ -194,13 +194,7 @@ func singletonLockPID(profileDir string) (int, bool) {
 }
 
 // See ADR-0032.
-func processAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
-}
-
-// See ADR-0032.
 func openElsewhere(profileDir string) bool {
 	pid, ok := singletonLockPID(profileDir)
-	return ok && processAlive(pid)
+	return ok && display.ProcessAlive(pid)
 }

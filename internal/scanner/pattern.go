@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/dlclark/regexp2/v2"
-)
 
-// See ADR-0052.
-const matchTimeout = 5 * time.Second
+	"github.com/ounissi-zakaria/odda/internal/pyregex"
+)
 
 var errMatchTimeout = errors.New("match timed out")
 
@@ -45,37 +43,14 @@ func compilePattern(src string, multiline bool) (*Pattern, error) {
 	if weak == nil {
 		weak = literalGatesMin(src, 2)
 	}
-	re2Src, r2Src := translatePattern(src)
-	expr := re2Src
-	opts := []regexp2.CompileOption{}
-	if multiline {
-		expr = "(?m)" + re2Src
-		opts = append(opts, regexp2.Multiline)
+	c, err := pyregex.Compile(src, multiline)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern %q: %v", src, err)
 	}
-	ml := multiline || startsMultiline(src)
-	re, reErr := regexp.Compile(expr)
-	if reErr == nil {
-		anch, _ := regexp.Compile(`\A(?:` + expr + `)`)
-		anchPrev, _ := regexp.Compile(`\A(?s:.)(?:` + expr + `)`)
-		return &Pattern{Source: src, expr: expr, gates: g, weak: weak, multiline: ml, re: re, anch: anch, anchPrev: anchPrev}, nil
-	}
-	r2, r2Err := regexp2.Compile(r2Src, opts...)
-	if r2Err != nil {
-		return nil, fmt.Errorf("invalid pattern %q: %v", src, r2Err)
-	}
-	behind := strings.Contains(r2Src, "(?<=") || strings.Contains(r2Src, "(?<!")
-	anchor2 := `\A(?:`
-	if behind {
-		anchor2 = `\G(?:`
-	}
-	anch2, _ := regexp2.Compile(anchor2+r2Src+`)`, opts...)
-	anchPrev2, _ := regexp2.Compile(`\A(?s:.)(?:`+r2Src+`)`, opts...)
-	for _, r := range []*regexp2.Regexp{r2, anch2, anchPrev2} {
-		if r != nil {
-			r.MatchTimeout = matchTimeout
-		}
-	}
-	return &Pattern{Source: src, expr: expr, gates: g, weak: weak, multiline: ml, r2: r2, anch2: anch2, anchPrev2: anchPrev2, behind: behind}, nil
+	return &Pattern{
+		Source: src, expr: c.Expr, gates: g, weak: weak, multiline: multiline || startsMultiline(src),
+		re: c.RE, anch: c.Anch, anchPrev: c.AnchPrev, r2: c.R2, anch2: c.Anch2, anchPrev2: c.AnchPrev2, behind: c.Behind,
+	}, nil
 }
 
 func startsMultiline(src string) bool {
@@ -94,57 +69,6 @@ func startsMultiline(src string) bool {
 		src = src[end+1:]
 	}
 	return false
-}
-
-func translatePattern(src string) (re2, r2 string) {
-	var a, b strings.Builder
-	a.Grow(len(src))
-	b.Grow(len(src))
-	inClass := false
-	for i := 0; i < len(src); i++ {
-		c := src[i]
-		if c == '\\' && i+1 < len(src) {
-			if n := src[i+1]; n == 'Z' && !inClass {
-				a.WriteString(`\z`)
-				b.WriteString(`\z`)
-			} else {
-				a.WriteByte(c)
-				a.WriteByte(n)
-				b.WriteByte(c)
-				b.WriteByte(n)
-			}
-			i++
-			continue
-		}
-		if !inClass && c == '(' {
-			switch {
-			case strings.HasPrefix(src[i:], "(?P<"):
-				a.WriteString("(?P<")
-				b.WriteString("(?<")
-				i += 3
-				continue
-			case strings.HasPrefix(src[i:], "(?P="):
-				end := strings.IndexByte(src[i+4:], ')')
-				if end < 0 {
-					a.WriteString(src[i:])
-					b.WriteString(src[i:])
-					return a.String(), b.String()
-				}
-				a.WriteString(src[i : i+4+end+1])
-				b.WriteString(`\k<` + src[i+4:i+4+end] + ">")
-				i += 4 + end
-				continue
-			}
-		}
-		if c == '[' && !inClass {
-			inClass = true
-		} else if c == ']' && inClass {
-			inClass = false
-		}
-		a.WriteByte(c)
-		b.WriteByte(c)
-	}
-	return a.String(), b.String()
 }
 
 func matchErr(err error) error {

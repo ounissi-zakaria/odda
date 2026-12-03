@@ -148,8 +148,8 @@ type point struct {
 	Y    float64 `json:"y"`
 }
 
-func (p *Page) LocatorByAriaRef(ref string) *Locator {
-	return &Locator{p: p, ref: ref}
+func (p *Page) ElementByRef(ref string) *Element {
+	return &Element{p: p, ref: ref}
 }
 
 // See ADR-0022.
@@ -167,49 +167,49 @@ func (p *Page) DismissDialog(id string) error {
 	}{id}, nil)
 }
 
-type Locator struct {
+type Element struct {
 	p   *Page
 	ref string
 }
 
-type locatorRef struct {
+type elementRef struct {
 	Page int64  `json:"page"`
 	Ref  string `json:"ref"`
 }
 
-func (l *Locator) Click(timeout time.Duration) error {
+func (e *Element) Click(timeout time.Duration) error {
 	type body struct {
-		locatorRef
+		elementRef
 		Timeout float64 `json:"timeout"`
 	}
-	return l.p.c.call("locatorClick", body{locatorRef{l.p.id, l.ref}, millis(timeout)}, nil)
+	return e.p.c.call("locatorClick", body{elementRef{e.p.id, e.ref}, millis(timeout)}, nil)
 }
 
-func (l *Locator) Fill(value string, timeout time.Duration) error {
+func (e *Element) Fill(value string, timeout time.Duration) error {
 	type body struct {
-		locatorRef
+		elementRef
 		Value   string  `json:"value"`
 		Timeout float64 `json:"timeout"`
 	}
-	return l.p.c.call("locatorFill", body{locatorRef{l.p.id, l.ref}, value, millis(timeout)}, nil)
+	return e.p.c.call("locatorFill", body{elementRef{e.p.id, e.ref}, value, millis(timeout)}, nil)
 }
 
-func (l *Locator) Hover(timeout time.Duration) error {
+func (e *Element) Hover(timeout time.Duration) error {
 	type body struct {
-		locatorRef
+		elementRef
 		Timeout float64 `json:"timeout"`
 	}
-	return l.p.c.call("locatorHover", body{locatorRef{l.p.id, l.ref}, millis(timeout)}, nil)
+	return e.p.c.call("locatorHover", body{elementRef{e.p.id, e.ref}, millis(timeout)}, nil)
 }
 
-func (l *Locator) SetInputFiles(files []string, timeout time.Duration) error {
+func (e *Element) SetInputFiles(files []string, timeout time.Duration) error {
 	type body struct {
-		locatorRef
+		elementRef
 		Files   []string `json:"files"`
 		Timeout float64  `json:"timeout"`
 	}
 	if files == nil {
 		files = []string{}
 	}
-	return l.p.c.call("locatorSetInputFiles", body{locatorRef{l.p.id, l.ref}, files, millis(timeout)}, nil)
+	return e.p.c.call("locatorSetInputFiles", body{elementRef{e.p.id, e.ref}, files, millis(timeout)}, nil)
 }

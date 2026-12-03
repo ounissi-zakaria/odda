@@ -5,6 +5,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/pyregex"
 )
 
 // See ADR-0025, ADR-0026.
@@ -350,17 +353,21 @@ func AnnotateCappedSnapshot(capped, full string, depth int) string {
 	return strings.Join(tagged, "\n") + "\n\n" + note
 }
 
-// See ADR-0026.
-func renderFind(text string, pattern *regexp.Regexp) string {
+// See ADR-0026, ADR-0052.
+func renderFind(text string, pattern *pyregex.Regexp) (string, error) {
 	lines := splitlines(text)
 	matched := []int{}
 	for i, line := range lines {
-		if pattern.MatchString(line) {
+		ok, err := pattern.MatchString(line)
+		if err != nil {
+			return "", errs.Param("Regex %s could not finish matching a snapshot line; remove nested quantifiers and backreferences that make it backtrack without bound", pattern)
+		}
+		if ok {
 			matched = append(matched, i)
 		}
 	}
 	if len(matched) == 0 {
-		return fmt.Sprintf("No matches for /%s/ in snapshot", pattern.String())
+		return fmt.Sprintf("No matches for /%s/ in snapshot", pattern.String()), nil
 	}
 	windows := [][2]int{}
 	for _, i := range matched {
@@ -388,5 +395,5 @@ func renderFind(text string, pattern *regexp.Regexp) string {
 		}
 		blocks = append(blocks, fmt.Sprintf("[%d] %s\n%s", w+1, strings.Join(ancestorChain(lines, first), " > "), strings.Join(lines[win[0]:win[1]+1], "\n")))
 	}
-	return strings.Join(blocks, "\n\n")
+	return strings.Join(blocks, "\n\n"), nil
 }

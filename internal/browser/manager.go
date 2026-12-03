@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/display"
 	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/pyregex"
 )
 
 type ProxyLister interface {
@@ -219,13 +219,15 @@ func (m *Manager) requireInstance(browserID string) (*instance, error) {
 }
 
 // See ADR-0042.
-func (m *Manager) targeted(browserID string) (*instance, func(), error) {
+func withInstance[T any](m *Manager, browserID string, fn func(*instance) (T, error)) (T, error) {
 	inst, err := m.requireInstance(browserID)
 	if err != nil {
-		return nil, nil, err
+		var zero T
+		return zero, err
 	}
 	inst.enter()
-	return inst, inst.leave, nil
+	defer inst.leave()
+	return fn(inst)
 }
 
 func chromeEnv(displayEnv map[string]string) map[string]string {
@@ -407,12 +409,9 @@ func (m *Manager) CloseBrowser(browserID string) (map[string]any, error) {
 
 func (m *Manager) ListTabs(browserID *string) ([]map[string]any, error) {
 	if browserID != nil {
-		inst, done, err := m.targeted(*browserID)
-		if err != nil {
-			return nil, err
-		}
-		defer done()
-		return []map[string]any{{"browser_id": inst.browserID, "tabs": inst.listTabs()}}, nil
+		return withInstance(m, *browserID, func(inst *instance) ([]map[string]any, error) {
+			return []map[string]any{{"browser_id": inst.browserID, "tabs": inst.listTabs()}}, nil
+		})
 	}
 	_, insts := m.liveInstances()
 	result := []map[string]any{}
@@ -424,281 +423,212 @@ func (m *Manager) ListTabs(browserID *string) ([]map[string]any, error) {
 
 // See ADR-0022.
 func (m *Manager) OpenTab(browserID string, url *string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	target := ""
-	if url != nil {
-		target = *url
-	}
-	result, err := inst.openTab(target)
-	if err != nil {
-		return nil, err
-	}
-	if dialog, ok := result.(map[string]any); ok {
-		return map[string]any{"browser_id": inst.browserID, "dialog": dialog["dialog"]}, nil
-	}
-	return map[string]any{"browser_id": inst.browserID, "tab_id": result, "status": "opened"}, nil
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		target := ""
+		if url != nil {
+			target = *url
+		}
+		result, err := inst.openTab(target)
+		if err != nil {
+			return nil, err
+		}
+		if dialog, ok := result.(map[string]any); ok {
+			return map[string]any{"browser_id": inst.browserID, "dialog": dialog["dialog"]}, nil
+		}
+		return map[string]any{"browser_id": inst.browserID, "tab_id": result, "status": "opened"}, nil
+	})
 }
 
 // See ADR-0022, ADR-0040.
 func (m *Manager) CloseTab(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	var closedDialog map[string]any
-	for _, d := range inst.openDialogs() {
-		if d["tab_id"] == tabID {
-			closedDialog = map[string]any{"type": d["type"], "message": d["message"]}
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		var closedDialog map[string]any
+		for _, d := range inst.openDialogs() {
+			if d["tab_id"] == tabID {
+				closedDialog = map[string]any{"type": d["type"], "message": d["message"]}
+			}
 		}
-	}
-	inst.mu.Lock()
-	lastTab := len(inst.tabs) == 1
-	inst.mu.Unlock()
-	if err := inst.closeTab(tabID); err != nil {
-		return nil, err
-	}
-	result := map[string]any{"browser_id": browserID, "tab_id": tabID, "status": "closed"}
-	if closedDialog != nil {
-		result["closed_dialog"] = closedDialog
-	}
-	if lastTab {
-		if _, err := m.CloseBrowser(inst.browserID); err != nil {
+		inst.mu.Lock()
+		lastTab := len(inst.tabs) == 1
+		inst.mu.Unlock()
+		if err := inst.closeTab(tabID); err != nil {
 			return nil, err
 		}
-		result["browser_closed"] = true
-	}
-	return result, nil
+		result := map[string]any{"browser_id": browserID, "tab_id": tabID, "status": "closed"}
+		if closedDialog != nil {
+			result["closed_dialog"] = closedDialog
+		}
+		if lastTab {
+			if _, err := m.CloseBrowser(inst.browserID); err != nil {
+				return nil, err
+			}
+			result["browser_closed"] = true
+		}
+		return result, nil
+	})
 }
 
 // See ADR-0022.
 func (m *Manager) HandleDialog(browserID string, tabID int, action string, promptText *string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.handleDialog(tabID, action, promptText)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.handleDialog(tabID, action, promptText)
+	})
 }
 
 // See ADR-0022.
 func (m *Manager) Navigate(browserID string, tabID int, url string, timeout time.Duration, waitUntil string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.navigate(tabID, url, timeout, waitUntil)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.navigate(tabID, url, timeout, waitUntil)
+	})
 }
 
 func (m *Manager) Eval(browserID string, tabID int, js string, timeout time.Duration) (any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	v, err := inst.evalJS(tabID, js, timeout)
-	return normalize(v), err
+	return withInstance(m, browserID, func(inst *instance) (any, error) {
+		v, err := inst.evalJS(tabID, js, timeout)
+		return normalize(v), err
+	})
 }
 
 // See ADR-0014.
 func (m *Manager) WaitFor(browserID string, tabID int, expression string, timeout time.Duration) (any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.waitFor(tabID, expression, timeout)
+	return withInstance(m, browserID, func(inst *instance) (any, error) {
+		return inst.waitFor(tabID, expression, timeout)
+	})
 }
 
 // See ADR-0028.
 func (m *Manager) Screenshot(browserID string, tabID int, output *string, annotate bool) (string, string, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return "", "", err
-	}
-	defer done()
-	target := ""
-	if output != nil {
-		target = *output
-	}
-	return inst.screenshot(tabID, target, annotate)
+	type capture struct{ path, legend string }
+	shot, err := withInstance(m, browserID, func(inst *instance) (capture, error) {
+		target := ""
+		if output != nil {
+			target = *output
+		}
+		path, legend, err := inst.screenshot(tabID, target, annotate)
+		return capture{path, legend}, err
+	})
+	return shot.path, shot.legend, err
 }
 
 // See ADR-0026.
 func (m *Manager) PageSnapshot(browserID string, tabID int, depth *int, boxes, diff bool) (string, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	return inst.pageSnapshot(tabID, depth, boxes, diff)
+	return withInstance(m, browserID, func(inst *instance) (string, error) {
+		return inst.pageSnapshot(tabID, depth, boxes, diff)
+	})
 }
 
-// See ADR-0026.
+// See ADR-0026, ADR-0052.
 func (m *Manager) PageFind(browserID string, tabID int, regex string, boxes bool) (string, error) {
-	pattern, err := regexp.Compile(regex)
+	pattern, err := pyregex.Compile(regex, false)
 	if err != nil {
 		return "", errs.Param("Invalid regex: %s", err)
 	}
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	return inst.pageFind(tabID, pattern, boxes)
+	return withInstance(m, browserID, func(inst *instance) (string, error) {
+		return inst.pageFind(tabID, pattern, boxes)
+	})
 }
 
 func (m *Manager) PageClick(browserID string, tabID int, ref string, timeout time.Duration) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageClick(tabID, ref, timeout)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageClick(tabID, ref, timeout)
+	})
 }
 
 func (m *Manager) PageClickCoords(browserID string, tabID int, x, y float64) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageClickCoords(tabID, x, y)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageClickCoords(tabID, x, y)
+	})
 }
 
 func (m *Manager) PageHoverCoords(browserID string, tabID int, x, y float64) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageHoverCoords(tabID, x, y)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageHoverCoords(tabID, x, y)
+	})
 }
 
 func (m *Manager) PageFill(browserID string, tabID int, ref, value string, timeout time.Duration) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageFill(tabID, ref, value, timeout)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageFill(tabID, ref, value, timeout)
+	})
 }
 
 func (m *Manager) PageHover(browserID string, tabID int, ref string, timeout time.Duration) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageHover(tabID, ref, timeout)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageHover(tabID, ref, timeout)
+	})
 }
 
 func (m *Manager) PageUpload(browserID string, tabID int, ref string, files []string, timeout time.Duration) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.pageUpload(tabID, ref, files, timeout)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.pageUpload(tabID, ref, files, timeout)
+	})
 }
 
 func (m *Manager) EventListeners(browserID string, tabID int) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.listEventListeners(tabID)
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.listEventListeners(tabID)
+	})
 }
 
 func (m *Manager) CookiesList(browserID, url string) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.cookiesList(url)
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.cookiesList(url)
+	})
 }
 
 func (m *Manager) CookiesClear(browserID string, name, domain, path *string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.cookiesClear(name, domain, path)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.cookiesClear(name, domain, path)
+	})
 }
 
 func (m *Manager) CookiesSet(browserID string, cookies []map[string]any) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.cookiesSet(cookies)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.cookiesSet(cookies)
+	})
 }
 
 // See ADR-0005.
 func (m *Manager) CoverageStart(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.coverageStart(tabID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.coverageStart(tabID)
+	})
 }
 
 // See ADR-0005.
 func (m *Manager) CoverageSnapshot(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.coverageSnapshot(tabID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.coverageSnapshot(tabID)
+	})
 }
 
 // See ADR-0005.
 func (m *Manager) CoverageStop(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.coverageStop(tabID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.coverageStop(tabID)
+	})
 }
 
 // See ADR-0010.
 func (m *Manager) UserscriptInstall(browserID, name, source string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	result, err := dynamic.Install(m.dataDir, inst.browserID, name, source)
-	if err != nil {
-		return nil, err
-	}
-	return m.withReload(inst, result, err)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		result, err := dynamic.Install(m.dataDir, inst.browserID, name, source)
+		if err != nil {
+			return nil, err
+		}
+		return m.withReload(inst, result, err)
+	})
 }
 
 // See ADR-0010.
 func (m *Manager) UserscriptRemove(browserID, name string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	result, err := dynamic.Remove(m.dataDir, inst.browserID, name)
-	if err != nil {
-		return nil, &errs.BrowserOperationError{Msg: err.Error()}
-	}
-	return m.withReload(inst, result, err)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		result, err := dynamic.Remove(m.dataDir, inst.browserID, name)
+		if err != nil {
+			return nil, &errs.BrowserOperationError{Msg: err.Error()}
+		}
+		return m.withReload(inst, result, err)
+	})
 }
 
 func (m *Manager) UserscriptList(browserID string) []map[string]any {
@@ -707,12 +637,9 @@ func (m *Manager) UserscriptList(browserID string) []map[string]any {
 
 // See ADR-0022.
 func (m *Manager) TabCDPSession(browserID string, tabID int) (CDPSession, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.getCDPSession(tabID)
+	return withInstance(m, browserID, func(inst *instance) (CDPSession, error) {
+		return inst.getCDPSession(tabID)
+	})
 }
 
 func (m *Manager) withReload(inst *instance, result map[string]any, err error) (map[string]any, error) {
@@ -733,16 +660,13 @@ func (m *Manager) withReload(inst *instance, result map[string]any, err error) (
 
 // See ADR-0010.
 func (m *Manager) wrapAdd(browserID, name, expr string, install func(string, string, string, string) (map[string]any, error)) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	result, err := install(m.dataDir, inst.browserID, name, expr)
-	if err != nil {
-		return nil, err
-	}
-	return m.withReload(inst, result, err)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		result, err := install(m.dataDir, inst.browserID, name, expr)
+		if err != nil {
+			return nil, err
+		}
+		return m.withReload(inst, result, err)
+	})
 }
 
 func (m *Manager) WrapCallsAdd(browserID, name, expr string) (map[string]any, error) {
@@ -755,92 +679,65 @@ func (m *Manager) WrapAccessAdd(browserID, name, expr string) (map[string]any, e
 
 // See ADR-0010.
 func (m *Manager) WrapList(browserID string) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return dynamic.ListWraps(m.dataDir, inst.browserID), nil
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return dynamic.ListWraps(m.dataDir, inst.browserID), nil
+	})
 }
 
 // See ADR-0010.
 func (m *Manager) WrapRemove(browserID, name string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	result, err := dynamic.RemoveWrap(m.dataDir, inst.browserID, name)
-	if err != nil {
-		return nil, &errs.BrowserOperationError{Msg: err.Error()}
-	}
-	return m.withReload(inst, result, err)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		result, err := dynamic.RemoveWrap(m.dataDir, inst.browserID, name)
+		if err != nil {
+			return nil, &errs.BrowserOperationError{Msg: err.Error()}
+		}
+		return m.withReload(inst, result, err)
+	})
 }
 
 func (m *Manager) WrapDump(browserID string, tabID int, name *string) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	filter := ""
-	if name != nil {
-		filter = *name
-	}
-	return inst.wrapDump(tabID, filter)
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		filter := ""
+		if name != nil {
+			filter = *name
+		}
+		return inst.wrapDump(tabID, filter)
+	})
 }
 
 func (m *Manager) WrapClear(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.wrapClear(tabID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.wrapClear(tabID)
+	})
 }
 
 // See ADR-0004.
 func (m *Manager) LogpointAdd(browserID string, tabID int, url string, line, col int, expr string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.logpointAdd(tabID, url, line, col, expr)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.logpointAdd(tabID, url, line, col, expr)
+	})
 }
 
 func (m *Manager) LogpointList(browserID string, tabID int) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.logpointList(tabID)
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.logpointList(tabID)
+	})
 }
 
 func (m *Manager) LogpointRemove(browserID string, tabID int, lpID string) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.logpointRemove(tabID, lpID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.logpointRemove(tabID, lpID)
+	})
 }
 
 func (m *Manager) LogpointDump(browserID string, tabID int) ([]map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.logpointDump(tabID)
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.logpointDump(tabID)
+	})
 }
 
 func (m *Manager) LogpointClear(browserID string, tabID int) (map[string]any, error) {
-	inst, done, err := m.targeted(browserID)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return inst.logpointClear(tabID)
+	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
+		return inst.logpointClear(tabID)
+	})
 }

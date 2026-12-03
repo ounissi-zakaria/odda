@@ -18,35 +18,34 @@ type fakeDialogSpec struct {
 }
 
 type fakePage struct {
-	mu             sync.Mutex
-	ctx            *fakeContext
-	url, title     string
-	closed         bool
-	listeners      map[string][]func(map[string]any)
-	window         map[string]any
-	titleBlock     chan struct{}
-	evalHook       func(ctx context.Context, expr string) (any, error)
-	hitTarget      string
-	gotoHook       func(url string, timeout time.Duration, waitUntil string) error
-	waitHook       func(fn string, timeout time.Duration) (any, error)
-	cappedText     string
-	fullText       string
-	snapshotErr    error
-	probeErr       error
-	jpegBytes      []byte
-	pngBytes       []byte
-	dialogOnGoto   *fakeDialogSpec
-	dialogOnEval   *fakeDialogSpec
-	dialog         *fakeDialogState
-	accepted       []string
-	dismissed      int
-	acceptErr      error
-	closeErr       error
-	locatorErr     error
-	mouseErr       error
-	locatorTimeout bool
-	actions        []string
-	mouse          [][2]float64
+	mu           sync.Mutex
+	ctx          *fakeContext
+	url, title   string
+	closed       bool
+	listeners    map[string][]func(map[string]any)
+	window       map[string]any
+	titleBlock   chan struct{}
+	evalHook     func(ctx context.Context, expr string) (any, error)
+	hitTarget    string
+	gotoHook     func(url string, timeout time.Duration, waitUntil string) error
+	waitHook     func(fn string, timeout time.Duration) (any, error)
+	cappedText   string
+	fullText     string
+	snapshotErr  error
+	probeErr     error
+	jpegBytes    []byte
+	pngBytes     []byte
+	dialogOnGoto *fakeDialogSpec
+	dialogOnEval *fakeDialogSpec
+	dialog       *fakeDialogState
+	accepted     []string
+	dismissed    int
+	acceptErr    error
+	closeErr     error
+	elementErr   error
+	mouseErr     error
+	actions      []string
+	mouse        [][2]float64
 }
 
 type fakeDialogState struct {
@@ -256,7 +255,7 @@ func (f *fakePage) MouseMove(x, y float64) error {
 	return f.mouseErr
 }
 
-func (f *fakePage) LocatorByAriaRef(ref string) Locator { return &fakeLocator{page: f, ref: ref} }
+func (f *fakePage) ElementByRef(ref string) Element { return &fakeElement{page: f, ref: ref} }
 
 func (f *fakePage) On(event string, fn func(params map[string]any)) (off func()) {
 	f.mu.Lock()
@@ -312,37 +311,37 @@ func (f *fakePage) DismissDialog(id string) error {
 	return nil
 }
 
-type fakeLocator struct {
+type fakeElement struct {
 	page *fakePage
 	ref  string
 }
 
-func (l *fakeLocator) Click(timeout time.Duration) error {
-	l.page.mu.Lock()
-	defer l.page.mu.Unlock()
-	l.page.actions = append(l.page.actions, "locator click "+l.ref)
-	return l.page.locatorErr
+func (e *fakeElement) Click(timeout time.Duration) error {
+	e.page.mu.Lock()
+	defer e.page.mu.Unlock()
+	e.page.actions = append(e.page.actions, "element click "+e.ref)
+	return e.page.elementErr
 }
 
-func (l *fakeLocator) Fill(value string, timeout time.Duration) error {
-	l.page.mu.Lock()
-	defer l.page.mu.Unlock()
-	l.page.actions = append(l.page.actions, "locator fill "+l.ref+" "+value)
-	return l.page.locatorErr
+func (e *fakeElement) Fill(value string, timeout time.Duration) error {
+	e.page.mu.Lock()
+	defer e.page.mu.Unlock()
+	e.page.actions = append(e.page.actions, "element fill "+e.ref+" "+value)
+	return e.page.elementErr
 }
 
-func (l *fakeLocator) Hover(timeout time.Duration) error {
-	l.page.mu.Lock()
-	defer l.page.mu.Unlock()
-	l.page.actions = append(l.page.actions, "locator hover "+l.ref)
-	return l.page.locatorErr
+func (e *fakeElement) Hover(timeout time.Duration) error {
+	e.page.mu.Lock()
+	defer e.page.mu.Unlock()
+	e.page.actions = append(e.page.actions, "element hover "+e.ref)
+	return e.page.elementErr
 }
 
-func (l *fakeLocator) SetInputFiles(files []string, timeout time.Duration) error {
-	l.page.mu.Lock()
-	defer l.page.mu.Unlock()
-	l.page.actions = append(l.page.actions, "locator upload "+l.ref)
-	return l.page.locatorErr
+func (e *fakeElement) SetInputFiles(files []string, timeout time.Duration) error {
+	e.page.mu.Lock()
+	defer e.page.mu.Unlock()
+	e.page.actions = append(e.page.actions, "element upload "+e.ref)
+	return e.page.elementErr
 }
 
 type fakeCDP struct {

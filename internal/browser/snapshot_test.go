@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/ounissi-zakaria/odda/internal/pyregex"
 )
 
 const cappedTree = `- main [ref=e2]:
@@ -195,6 +197,15 @@ func TestRenderSnapshotDiff(t *testing.T) {
 	}
 }
 
+func mustCompile(t *testing.T, src string) *pyregex.Regexp {
+	t.Helper()
+	pattern, err := pyregex.Compile(src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pattern
+}
+
 // See ADR-0026.
 func TestRenderFind(t *testing.T) {
 	text := `- page:
@@ -209,7 +220,10 @@ func TestRenderFind(t *testing.T) {
     - link "Pricing overview" [ref=e4]
   - contentinfo:
     - link "Download report" [ref=e5]`
-	found := renderFind(text, regexp.MustCompile(`[Ee]mail`))
+	found, err := renderFind(text, mustCompile(t, `[Ee]mail`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	blocks := strings.Split(found, "\n\n")
 	if len(blocks) != 1 {
 		t.Fatalf("adjacent matches must coalesce: %q", found)
@@ -220,15 +234,15 @@ func TestRenderFind(t *testing.T) {
 	if strings.Contains(found, "Pricing overview") {
 		t.Fatalf("context must stay at %d lines: %q", findContextLines, found)
 	}
-	two := renderFind(text, regexp.MustCompile(`(Signup form|Download report)`))
+	two, _ := renderFind(text, mustCompile(t, `(Signup form|Download report)`))
 	blocks = strings.Split(two, "\n\n")
 	if len(blocks) != 2 || !strings.HasPrefix(blocks[0], "[1] page > main\n") || !strings.HasPrefix(blocks[1], "[2] page > contentinfo\n") {
 		t.Fatalf("two windows expected: %q", two)
 	}
-	if got := renderFind(text, regexp.MustCompile(`nope`)); got != "No matches for /nope/ in snapshot" {
+	if got, _ := renderFind(text, mustCompile(t, `nope`)); got != "No matches for /nope/ in snapshot" {
 		t.Fatalf("no-match message = %q", got)
 	}
-	if got := renderFind(text, regexp.MustCompile(`(?i)EMAIL`)); !strings.Contains(got, "Email address") {
+	if got, _ := renderFind(text, mustCompile(t, `(?i)EMAIL`)); !strings.Contains(got, "Email address") {
 		t.Fatalf("case-insensitive find = %q", got)
 	}
 }

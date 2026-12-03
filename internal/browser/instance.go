@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/errs"
+	"github.com/ounissi-zakaria/odda/internal/pyregex"
 )
 
 // See ADR-0022.
@@ -710,13 +710,13 @@ func (in *instance) pageSnapshot(tabID int, depth *int, boxes, diff bool) (strin
 	return noChanges, nil
 }
 
-// See ADR-0026.
-func (in *instance) pageFind(tabID int, pattern *regexp.Regexp, boxes bool) (string, error) {
+// See ADR-0026, ADR-0052.
+func (in *instance) pageFind(tabID int, pattern *pyregex.Regexp, boxes bool) (string, error) {
 	text, err := in.renderSnapshot(tabID, nil, boxes)
 	if err != nil {
 		return "", err
 	}
-	return renderFind(text, pattern), nil
+	return renderFind(text, pattern)
 }
 
 func (in *instance) refConvert(ref, verb string, timeout time.Duration) func(error) error {
@@ -745,20 +745,20 @@ func (in *instance) refTool(tabID int, ref, verb string, action func() (any, err
 	return status, nil
 }
 
-func (in *instance) locator(tabID int, ref string) (Locator, error) {
+func (in *instance) element(tabID int, ref string) (Element, error) {
 	page, err := in.requireReadyTab(tabID)
 	if err != nil {
 		return nil, err
 	}
-	return page.LocatorByAriaRef(ref), nil
+	return page.ElementByRef(ref), nil
 }
 
 func (in *instance) pageClick(tabID int, ref string, timeout time.Duration) (map[string]any, error) {
-	loc, err := in.locator(tabID, ref)
+	el, err := in.element(tabID, ref)
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "click", func() (any, error) { return nil, loc.Click(timeout) },
+	return in.refTool(tabID, ref, "click", func() (any, error) { return nil, el.Click(timeout) },
 		map[string]any{"status": "clicked", "ref": ref}, timeout)
 }
 
@@ -810,29 +810,29 @@ func (in *instance) pageHoverCoords(tabID int, x, y float64) (map[string]any, er
 }
 
 func (in *instance) pageFill(tabID int, ref, value string, timeout time.Duration) (map[string]any, error) {
-	loc, err := in.locator(tabID, ref)
+	el, err := in.element(tabID, ref)
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "fill", func() (any, error) { return nil, loc.Fill(value, timeout) },
+	return in.refTool(tabID, ref, "fill", func() (any, error) { return nil, el.Fill(value, timeout) },
 		map[string]any{"status": "filled", "ref": ref}, timeout)
 }
 
 func (in *instance) pageHover(tabID int, ref string, timeout time.Duration) (map[string]any, error) {
-	loc, err := in.locator(tabID, ref)
+	el, err := in.element(tabID, ref)
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "hover", func() (any, error) { return nil, loc.Hover(timeout) },
+	return in.refTool(tabID, ref, "hover", func() (any, error) { return nil, el.Hover(timeout) },
 		map[string]any{"status": "hovered", "ref": ref}, timeout)
 }
 
 func (in *instance) pageUpload(tabID int, ref string, files []string, timeout time.Duration) (map[string]any, error) {
-	loc, err := in.locator(tabID, ref)
+	el, err := in.element(tabID, ref)
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "upload", func() (any, error) { return nil, loc.SetInputFiles(files, timeout) },
+	return in.refTool(tabID, ref, "upload", func() (any, error) { return nil, el.SetInputFiles(files, timeout) },
 		map[string]any{"status": "uploaded", "ref": ref, "files": files}, timeout)
 }
 

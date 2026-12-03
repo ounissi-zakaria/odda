@@ -407,7 +407,7 @@ func (in *instance) logpointRemove(tabID int, lpID string) (map[string]any, erro
 		return nil, err
 	}
 	if cdpID != "" {
-		_, _ = dynamic.RemoveBreakpoint(cdp, cdpID)
+		_, _ = dynamic.RemoveLogpoint(cdp, cdpID)
 	}
 	in.mu.Lock()
 	kept := in.logpoints[tabID][:0:0]

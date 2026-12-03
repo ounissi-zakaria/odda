@@ -17,7 +17,7 @@ type (
 
 const defaultNavigationTimeout = 30 * time.Second
 
-type Locator interface {
+type Element interface {
 	Click(timeout time.Duration) error
 	Fill(value string, timeout time.Duration) error
 	Hover(timeout time.Duration) error
@@ -44,7 +44,7 @@ type Page interface {
 	AriaSnapshot(o AriaSnapshotOptions) (string, error)
 	MouseClick(x, y float64) error
 	MouseMove(x, y float64) error
-	LocatorByAriaRef(ref string) Locator
+	ElementByRef(ref string) Element
 	On(event string, fn func(params map[string]any)) (off func())
 	AcceptDialog(id string, promptText string) error
 	DismissDialog(id string) error
