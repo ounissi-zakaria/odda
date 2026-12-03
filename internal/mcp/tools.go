@@ -200,7 +200,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return b.WaitFor(in.BrowserID, in.TabID, in.Expression, time.Duration(timeout*float64(time.Second)))
 	})
-	mcp.AddTool(s, described[screenshotIn](&mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport."}), func(_ context.Context, _ *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, described[screenshotIn](&mcp.Tool{Name: "screenshot", Description: "Capture a JPEG of the target tab's viewport. With `annotate`, every snapshot ref is boxed and numbered on the image and a legend maps each number to its ref — easier to take in at a glance than `page_snapshot` when seeing the page is enough."}), func(_ context.Context, _ *mcp.CallToolRequest, in screenshotIn) (*mcp.CallToolResult, any, error) {
 		annotate := in.Annotate != nil && *in.Annotate
 		returnImage := true
 		if in.ReturnImage != nil {
