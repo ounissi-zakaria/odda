@@ -15,9 +15,9 @@ captured material only), and flows that predate the session are never scanned.
 
 ```
 rule_install    name=<slot>  source=<js> | file=<path> [assets=[<dataset>, …]]  [scope=project|global] [force=true]
-rule_list       -> [{slot, id, severity, scope, state, error}, …] one row per rule
+rule_list       -> [{slot, id, severity, scope, state, error, disabled_by}, …] one row per rule; a disabled rule carries disabled_by = {kind: name|id, value}: the entry holding it down
 rule_disable    name=<slot> | id=<rule id>
-rule_enable     name=<slot> | id=<rule id>     (strict: errors on a no-op; rules still held down by their other entry are listed in still_disabled)
+rule_enable     name=<slot> | id=<rule id>     (strict: errors on a no-op, and on the other key when an entry holds the rule down — the error names that entry; rules still held down by their other entry are listed in still_disabled)
 rule_remove     name=<slot>  [scope=…]
 ```
 

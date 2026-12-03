@@ -119,10 +119,18 @@ func TestDisableAndEnableAreStrict(t *testing.T) {
 	if got := disableErr("id", "user.ticket06-canary"); got != want {
 		t.Fatalf("got %q", got)
 	}
-	if got := enableErr("id", "user.ticket06-canary"); got != "Rule id 'user.ticket06-canary' is not disabled" {
+	if got := rowsJSON(t, h.m.List()); !strings.Contains(got, `"disabled_by":{"kind":"name","value":"canary"}`) {
+		t.Fatalf("rows %s", got)
+	}
+	if got := enableErr("id", "user.ticket06-canary"); got != "Rule id 'user.ticket06-canary' is not disabled by id (slot 'canary' is disabled by name) — enable the slot with name='canary' to restore the rule" {
 		t.Fatalf("got %q", got)
 	}
 	h.enable("name", "canary")
+	h.disable("id", "user.ticket06-canary")
+	if got := enableErr("name", "canary"); got != "Rule slot 'canary' is not disabled by name (rule 'user.ticket06-canary' is disabled by id) — enable that rule with id='user.ticket06-canary' to restore it" {
+		t.Fatalf("got %q", got)
+	}
+	h.enable("id", "user.ticket06-canary")
 	if got := enableErr("name", "canary"); got != "Rule slot 'canary' is not disabled" {
 		t.Fatalf("got %q", got)
 	}

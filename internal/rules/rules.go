@@ -383,7 +383,7 @@ func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.disabled[entry{kind, value}]; !ok {
-		return nil, fmt.Errorf("%s '%s' is not disabled", label(kind), value)
+		return nil, m.enableRefusal(kind, value)
 	}
 	m.takeEntry(kind, value)
 	restored := []string{}
@@ -406,6 +406,22 @@ func (m *Manager) Enable(kind, value string) (map[string]any, error) {
 	return map[string]any{"enabled": true, "kind": kind, "value": value, "rules": restored, "still_disabled": still}, nil
 }
 
+func (m *Manager) enableRefusal(kind, value string) error {
+	for _, item := range m.iterRules() {
+		holder, covered := m.coveringEntry(item.slot, item.rule)
+		if !covered {
+			continue
+		}
+		if kind == "id" && item.rule.ID == value {
+			return fmt.Errorf("Rule id '%s' is not disabled by id (slot '%s' is disabled by name) — enable the slot with name='%s' to restore the rule", value, item.slot, item.slot)
+		}
+		if kind == "name" && item.slot == value && holder.kind == "id" {
+			return fmt.Errorf("Rule slot '%s' is not disabled by name (rule '%s' is disabled by id) — enable that rule with id='%s' to restore it", value, item.rule.ID, item.rule.ID)
+		}
+	}
+	return fmt.Errorf("%s '%s' is not disabled", label(kind), value)
+}
+
 func (m *Manager) List() []map[string]any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -418,12 +434,17 @@ func (m *Manager) List() []map[string]any {
 				continue
 			}
 			for _, rule := range state.rules {
+				sev := string(rule.Severity)
+				holder, covered := m.coveringEntry(name, rule)
 				stateName := "active"
-				if m.isCovered(name, rule) {
+				if covered {
 					stateName = "disabled"
 				}
-				sev := string(rule.Severity)
-				rows = append(rows, row(&name, &rule.ID, &sev, &scope, stateName, nil))
+				r := row(&name, &rule.ID, &sev, &scope, stateName, nil)
+				if covered {
+					r["disabled_by"] = map[string]any{"kind": holder.kind, "value": holder.value}
+				}
+				rows = append(rows, r)
 			}
 		}
 	}
@@ -681,10 +702,19 @@ func (m *Manager) iterRules() []ruleRef {
 	return out
 }
 
+func (m *Manager) coveringEntry(slot string, rule *scanner.Rule) (entry, bool) {
+	if _, ok := m.disabled[entry{"name", slot}]; ok {
+		return entry{"name", slot}, true
+	}
+	if _, ok := m.disabled[entry{"id", rule.ID}]; ok {
+		return entry{"id", rule.ID}, true
+	}
+	return entry{}, false
+}
+
 func (m *Manager) isCovered(slot string, rule *scanner.Rule) bool {
-	_, byName := m.disabled[entry{"name", slot}]
-	_, byID := m.disabled[entry{"id", rule.ID}]
-	return byName || byID
+	_, ok := m.coveringEntry(slot, rule)
+	return ok
 }
 
 func (m *Manager) coveredByEntry(kind, value, slot string, rule *scanner.Rule) bool {

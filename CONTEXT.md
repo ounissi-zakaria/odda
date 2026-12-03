@@ -185,7 +185,7 @@ The directory global Rule slots persist in: `rules/` under the odda config home 
 _Avoid_: rules folder, user rules dir, rule store
 
 **Disable**:
-Project-scoped suppression of an installed Rule — a whole Rule slot by name, or a single Rule by id (`rule_disable`, undone by `rule_enable` with the same target). The Rule stays installed and listed, stops matching Flows arriving after the Disable, and the entry persists in the Data dir; the Global rules dir is never touched.
+Project-scoped suppression of an installed Rule — a whole Rule slot by name, or a single Rule by id (`rule_disable`, undone by `rule_enable` with the same target). The Rule stays installed and listed, stops matching Flows arriving after the Disable, and the entry persists in the Data dir; the Global rules dir is never touched. `rule_list` names the entry holding each disabled Rule down, and `rule_enable` with the other key is refused with that name.
 _Avoid_: mute, suppress, shadow, override
 
 **Ruleset epoch**:

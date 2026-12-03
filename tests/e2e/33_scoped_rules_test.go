@@ -96,7 +96,7 @@ func TestDisableByNameSuppressesFutureOnlyAndEnableRestores(t *testing.T) {
 		t.Fatal("past finding was removed")
 	}
 
-	if row := ruleRows(t, h)[ruleKey{"project", "user.ticket06-canary"}]; row["state"] != "disabled" {
+	if row := ruleRows(t, h)[ruleKey{"project", "user.ticket06-canary"}]; row["state"] != "disabled" || !reflect.DeepEqual(row["disabled_by"], map[string]any{"kind": "name", "value": "canary"}) {
 		t.Fatalf("row %v", row)
 	}
 
@@ -128,6 +128,12 @@ func TestDisableByIDTakesOneRuleOfASlot(t *testing.T) {
 	rows := ruleRows(t, h)
 	if rows[ruleKey{"project", "user.t33-a"}]["state"] != "disabled" || rows[ruleKey{"project", "user.t33-b"}]["state"] != "active" {
 		t.Fatalf("rows %v", rows)
+	}
+	if !reflect.DeepEqual(rows[ruleKey{"project", "user.t33-a"}]["disabled_by"], map[string]any{"kind": "id", "value": "user.t33-a"}) {
+		t.Fatalf("rows %v", rows)
+	}
+	if err := h.CallErr("rule_enable", map[string]any{"name": "pair"}); err != "Rule slot 'pair' is not disabled by name (rule 'user.t33-a' is disabled by id) — enable that rule with id='user.t33-a' to restore it" {
+		t.Fatalf("error %q", err)
 	}
 
 	r = asMap(h.Call("rule_enable", map[string]any{"id": "user.t33-a"}))
@@ -164,7 +170,7 @@ func TestDisableAndEnableAreStrictEverywhere(t *testing.T) {
 	if err := h.CallErr("rule_disable", map[string]any{"id": "user.ticket06-canary"}); err != "Rule id 'user.ticket06-canary' is already disabled (slot 'canary' is disabled by name)" {
 		t.Fatalf("error %q", err)
 	}
-	if err := h.CallErr("rule_enable", map[string]any{"id": "user.ticket06-canary"}); err != "Rule id 'user.ticket06-canary' is not disabled" {
+	if err := h.CallErr("rule_enable", map[string]any{"id": "user.ticket06-canary"}); err != "Rule id 'user.ticket06-canary' is not disabled by id (slot 'canary' is disabled by name) — enable the slot with name='canary' to restore the rule" {
 		t.Fatalf("error %q", err)
 	}
 
