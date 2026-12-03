@@ -40,7 +40,7 @@ licenses (all MPL 2.0 compatible):
 
     core/des.js             : Various BSD style licenses
 
-    vendor/pako/            : MIT
+    third_party/pako/            : MIT
 
 Any other files not mentioned above are typically marked with
 a copyright/license header at the top of the file. The default noVNC
@@ -52,7 +52,7 @@ The following license texts are included:
     docs/LICENSE.OFL-1.1
     docs/LICENSE.BSD-3-Clause (New BSD)
     docs/LICENSE.BSD-2-Clause (Simplified BSD / FreeBSD)
-    vendor/pako/LICENSE (MIT)
+    third_party/pako/LICENSE (MIT)
 
 Or alternatively the license texts may be found here:
 

@@ -83,6 +83,9 @@
             Log.Error("Couldn't fetch mandatory.json: " + err);
         }
 
+        // odda: the page's own origin is the display — skip the connect panel.
+        defaults['autoconnect'] = true;
+
         // You can also override any defaults you need here:
         //
         // defaults['host'] = 'vnc.example.com';

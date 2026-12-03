@@ -6,8 +6,8 @@
  * See README.md for usage and integration instructions.
  */
 
-import { inflateInit, inflate, inflateReset } from "../vendor/pako/lib/zlib/inflate.js";
-import ZStream from "../vendor/pako/lib/zlib/zstream.js";
+import { inflateInit, inflate, inflateReset } from "../third_party/pako/lib/zlib/inflate.js";
+import ZStream from "../third_party/pako/lib/zlib/zstream.js";
 
 export default class Inflate {
     constructor() {

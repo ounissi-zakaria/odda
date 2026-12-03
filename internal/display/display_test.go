@@ -91,11 +91,11 @@ func TestNewServesNoVNCAndPipesRFB(t *testing.T) {
 	}
 	base := fmt.Sprintf("http://127.0.0.1:%d", d.HTTPPort())
 	for path, wantCT := range map[string]string{
-		"/app/ui.js":                       "text/javascript",
-		"/app/styles/base.css":             "text/css",
-		"/app/images/icons/novnc.ico":      "image/x-icon",
-		"/core/rfb.js":                     "text/javascript",
-		"/vendor/pako/lib/zlib/inflate.js": "text/javascript",
+		"/app/ui.js":                            "text/javascript",
+		"/app/styles/base.css":                  "text/css",
+		"/app/images/icons/novnc.ico":           "image/x-icon",
+		"/core/rfb.js":                          "text/javascript",
+		"/third_party/pako/lib/zlib/inflate.js": "text/javascript",
 	} {
 		r, err := http.Get(base + path)
 		if err != nil {
