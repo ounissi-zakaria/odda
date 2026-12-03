@@ -11,7 +11,7 @@ type idLit int32
 type idAll []idGate
 type idOne []idGate
 
-var scanHook func(p *Pattern)
+var scanHook func(p *Pattern, full bool)
 
 type fastScan struct {
 	pats      []*Pattern
@@ -20,6 +20,7 @@ type fastScan struct {
 	gates     []idGate
 	weak      []idGate
 	prefixes  []gateLiteral
+	plans     []anchorPlan
 	combined  *regexp.Regexp
 	ungatedRE []int
 	ungatedR2 []int
@@ -96,6 +97,9 @@ func newFastScan(pats []*Pattern) *fastScan {
 			} else {
 				f.ungatedR2 = append(f.ungatedR2, i)
 			}
+			for _, lit := range collectLiterals(p.weak, nil) {
+				gi.builder(lit.folded).add(lit.text)
+			}
 			continue
 		}
 		for _, lit := range collectLiterals(p.gates, nil) {
@@ -106,19 +110,20 @@ func newFastScan(pats []*Pattern) *fastScan {
 	f.gates = make([]idGate, len(pats))
 	f.weak = make([]idGate, len(pats))
 	f.prefixes = make([]gateLiteral, len(pats))
+	f.plans = make([]anchorPlan, len(pats))
 	for i, p := range pats {
 		if p.gates != nil {
 			f.gates[i] = gi.convert(p.gates)
 			if _, alternation := p.gates.(oneGate); !alternation {
 				f.prefixes[i], _ = prefixLiteral(p.gates)
 			}
+			if f.prefixes[i].text == "" {
+				f.plans[i] = patternAnchorPlan(p)
+			}
 			continue
 		}
 		if p.weak == nil {
 			continue
-		}
-		for _, lit := range collectLiterals(p.weak, nil) {
-			gi.builder(lit.folded).add(lit.text)
 		}
 		f.weak[i] = gi.convert(p.weak)
 	}
@@ -159,9 +164,24 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 		f.fold.scan(folded, present)
 	}
 	var rt runeText
+	ascii := true
+	for i := range f.pats {
+		if f.plans[i].hasFolded() {
+			ascii = isASCII(text)
+			break
+		}
+	}
 	run := func(i int) error {
+		plan := f.plans[i]
+		anchors := plan.anchors
+		if !ascii && plan.hasFolded() {
+			anchors = plan.raw
+			if !plan.rawCover {
+				anchors = nil
+			}
+		}
 		if scanHook != nil {
-			scanHook(f.pats[i])
+			scanHook(f.pats[i], f.prefixes[i].text == "" && len(anchors) == 0)
 		}
 		var (
 			spans []byteSpan
@@ -169,6 +189,8 @@ func (f *fastScan) findAll(text string) ([][]byteSpan, error) {
 		)
 		if f.prefixes[i].text != "" {
 			spans, err = f.pats[i].findAllFrom(text, folded, f.prefixes[i], &rt)
+		} else if len(anchors) > 0 {
+			spans, err = f.pats[i].findAllAnchored(text, folded, anchors, &rt)
 		} else {
 			spans, err = f.pats[i].findAllByte(text, &rt)
 		}

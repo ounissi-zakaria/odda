@@ -23,3 +23,17 @@ the forward-only and arrival-time invariants of ADR-0034 are kept. The
 trade-off is per-pattern cost on large bodies where Vectorscan scanned the
 whole ruleset in one pass; in Go the goroutines are real ones, so a slow scan
 no longer stalls the proxy or the tools, which was the point of the port.
+
+## Amendment (2026-12-03): anchored literal confirmation
+
+When a pattern's literal gates are all satisfied by literals that occur
+inside the pattern itself (an internal literal anchor), the scanner skips
+the full-body regex and instead confirms matches only within a bounded
+prefix window behind each gate-literal occurrence — the window width is
+the longest possible run of runes before the anchor, budgeted in max-UTF-8
+bytes. Gate literals must be at least 2 characters to qualify, and anchors
+are used only when the gate set is fully covered by anchorable literals.
+Case-insensitive literals anchor the same way on ASCII bodies, where
+folding is byte-length-preserving; folded literals on non-ASCII bodies,
+or any pattern whose gates are not fully covered, fall back to the
+full-body scan behind the literal prefilter.

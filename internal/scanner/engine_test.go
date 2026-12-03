@@ -301,7 +301,7 @@ func TestArrivalEpochNeverMatchesRetroactively(t *testing.T) {
 func TestConfirmationRunsOnlyOnGateHitBodies(t *testing.T) {
 	var mu sync.Mutex
 	confirms := 0
-	scanHook = func(p *Pattern) {
+	scanHook = func(p *Pattern, full bool) {
 		mu.Lock()
 		confirms++
 		mu.Unlock()

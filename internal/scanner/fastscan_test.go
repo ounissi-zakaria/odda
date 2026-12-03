@@ -199,6 +199,61 @@ func TestFastScanEmptySetAndUngated(t *testing.T) {
 	}
 }
 
+func TestFastScanInternalLiteralAnchorsAvoidFullScans(t *testing.T) {
+	sources := []string{
+		`[0-9a-f]{32}-us[0-9]{1,2}\b`,
+		`\d{8,10}:AA[a-zA-Z0-9_-]{32,33}\b`,
+		`[a-z0-9]{14}\.atlasv1\.[a-z0-9\-_=]{60,70}\b`,
+		`d[oa]p_v1_[a-f0-9]{64}\b`,
+		`gh[ousr]_[A-Za-z0-9]{36}\b`,
+		`foo-[a-z]{2}-bar|baz-[0-9]{2}-qux`,
+		`a{0,3}aba`,
+		`(ab)+cd`,
+		`(?i)secret-[a-z]+`,
+		`(?i)[0-9]{4}-secret-[a-z]+`,
+	}
+	pats := compileAll(t, sources)
+	fs := newFastScan(pats)
+	full := make([]bool, len(pats))
+	scanHook = func(p *Pattern, isFull bool) {
+		for i, candidate := range pats {
+			if candidate == p {
+				full[i] = isFull
+			}
+		}
+	}
+	defer func() { scanHook = nil }()
+	body := "0123456789abcdef0123456789abcdef-us12 " +
+		"12345678:AAabcdefghijklmnopqrstuvwxyzABCDEF " +
+		"abcdefghijklmn.atlasv1." + strings.Repeat("a", 60) + " " +
+		"dop_v1_" + strings.Repeat("a", 64) + " " +
+		"ghp_" + strings.Repeat("a", 36) + " " +
+		`foo-zz-bar baz-42-qux ababa ababcd SECRET-value 1234-SECRET-value`
+	spans, err := fs.findAll(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := newOffsets(body)
+	for i, p := range pats {
+		want, err := p.FindAll(body)
+		if err != nil {
+			t.Fatalf("direct %q: %v", p.Source, err)
+		}
+		got := spansToRunes(spans[i], off)
+		if len(got) != len(want) {
+			t.Fatalf("pattern %q: got %v want %v", p.Source, got, want)
+		}
+		for k := range want {
+			if got[k] != want[k] {
+				t.Fatalf("pattern %q: got %v want %v", p.Source, got, want)
+			}
+		}
+		if full[i] {
+			t.Errorf("pattern %q used a full-body scan", p.Source)
+		}
+	}
+}
+
 var slotSources = []string{
 	`(?i:^set-cookie:\s*xdebug_session=)`, `(?i:^xdebug_session_start$)`,
 	`(?m)Traceback \(most recent call last\):`, `(?m)^\s*at [\w$.]+\(\w+\.java:\d+\)`, `(?m)^Fatal error: Uncaught`,
@@ -320,12 +375,12 @@ func describeGates(g gate) string {
 
 func TestLiteralGatesShape(t *testing.T) {
 	cases := []struct{ src, want string }{
-		{`ab+cde`, "cde"}, {`https?://x`, "{http ://x}"}, {`foo bar|baz`, "(foo bar|baz)"}, {`abc?def`, "def"},
+		{`ab+cde`, "cde"}, {`https?://x`, "{http ://x}"}, {`foo bar|baz`, "(foo bar|baz)"}, {`abc?def`, "{ab def}"},
 		{`a{2,}bcdef`, "bcdef"}, {`(abc)+`, "abc"}, {`(?:abc)*x`, "nil"}, {`ab(?#c)de`, "abde"}, {`a\bbcd`, "bcd"},
-		{`(?i)SET-cookie`, "set-cookie"}, {`(?i:café)-x`, "nil"}, {`(?i)CAFÉ-x`, "nil"}, {`\bAKIA[0-9A-Z]{16}\b`, "AKIA"},
-		{`abc(?i)DEF`, "{abc def}"}, {`x(?=abc)y`, "nil"}, {`(?<=ab)cd`, "nil"}, {`a|`, "nil"}, {``, "nil"}, {`a*`, "nil"},
-		{"(?x) a b  # comment\n c", "abc"}, {`(?:a|b|c)de`, "nil"}, {`(?:"plain")x`, `"plain"`},
-		{`\x41\x42\x43def`, "ABCdef"}, {`ab(?i:cd)ef`, "nil"}, {`(?i)İstanbul`, "nil"},
+		{`(?i)SET-cookie`, "set-cookie"}, {`(?i:café)-x`, "-x"}, {`(?i)CAFÉ-x`, "nil"}, {`\bAKIA[0-9A-Z]{16}\b`, "AKIA"}, {`gh[ousr]_[A-Za-z0-9]{36}\b`, "gh"},
+		{`abc(?i)DEF`, "{abc def}"}, {`x(?=abc)y`, "nil"}, {`(?<=ab)cd`, "cd"}, {`a|`, "nil"}, {``, "nil"}, {`a*`, "nil"},
+		{"(?x) a b  # comment\n c", "abc"}, {`(?:a|b|c)de`, "de"}, {`(?:"plain")x`, `"plain"`},
+		{`\x41\x42\x43def`, "ABCdef"}, {`ab(?i:cd)ef`, "{ab cd ef}"}, {`(?i)İstanbul`, "nil"},
 	}
 	for _, c := range cases {
 		p, err := CompilePattern(c.src)

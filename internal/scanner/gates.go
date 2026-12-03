@@ -7,7 +7,7 @@ import (
 )
 
 // See ADR-0052.
-const gateMinLiteral = 3
+const gateMinLiteral = 2
 
 type gateLiteral struct {
 	text      string
