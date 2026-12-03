@@ -106,6 +106,11 @@ optional:
   names one capture to keep; `pattern` filters the captured text. Evidence
   `{where: "response_body", offset: <code-point offset of the capture in the
   body>, detail: <captured text>}`.
+  A predicate (`#eq?`, `#match?`, …) must sit inside the root node's
+  parentheses: `… (identifier) @fn (#eq? @fn "eval"))`. After the closing
+  parenthesis it is silently ignored — `(call_expression function:
+  (identifier) @fn) (#eq? @fn "eval")` matches every call. A pattern for a
+  whole node takes an extra wrap: `((comment) @c (#match? @c "keep"))`.
 - `dom: [{selector, attribute, pattern}]` — a CSS selector over HTML bodies
   only (`text/html`, `application/xhtml+xml`). `attribute` reads that
   attribute (the element is skipped when it is absent), else the trimmed
