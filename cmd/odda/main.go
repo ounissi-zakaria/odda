@@ -64,15 +64,16 @@ func runMCP(args []string) int {
 		return 2
 	}
 	overrides := config.Overrides{}
-	if *maxBrowsers >= 0 {
-		overrides["max_browsers"] = int64(*maxBrowsers)
-	}
-	if *stale >= 0 {
-		overrides["stale_browser_timeout"] = int64(*stale)
-	}
-	if *vncBind != "" {
-		overrides["vnc_bind"] = *vncBind
-	}
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "max-browsers":
+			overrides["max_browsers"] = int64(*maxBrowsers)
+		case "stale-browser-timeout":
+			overrides["stale_browser_timeout"] = int64(*stale)
+		case "vnc-bind":
+			overrides["vnc_bind"] = *vncBind
+		}
+	})
 	cfg, err := config.Load(overrides, "", "")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

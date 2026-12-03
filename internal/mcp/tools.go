@@ -22,8 +22,8 @@ import (
 // See ADR-0019, ADR-0020, ADR-0027.
 
 const (
-	pipelineMinNames = 2
-	repeatMin        = 2
+	multiNameMinNames = 2
+	repeatMin         = 2
 )
 
 var NavigateWaitUntil = []string{"load", "domcontentloaded", "networkidle", "commit"}
@@ -109,13 +109,6 @@ func described[In any](tool *mcp.Tool) *mcp.Tool {
 	return tool
 }
 
-func anticipated(v any, err error) (any, error) {
-	if err != nil {
-		return nil, errs.Param("%s", err)
-	}
-	return v, nil
-}
-
 func registerTools(s *mcp.Server, st *State) {
 	b := st.Browsers
 	p := st.Proxy
@@ -128,7 +121,7 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "browser_close", "Close a browser instance by id.", func(in browserIDIn) (any, error) { return b.CloseBrowser(in.BrowserID) })
 	add(s, "browser_list", "List every browser record in the data dir, alphabetically.", func(in struct{}) (any, error) { return b.ListBrowsers(), nil })
-	add(s, "tabs_list", "List open tabs, optionally filtered to one browser.", func(in struct {
+	add(s, "tabs_list", "List open tabs, optionally filtered to one browser. A tab whose title has not loaded within 2 s is listed with an empty title.", func(in struct {
 		BrowserID *string `json:"browser_id,omitempty"`
 	}) (any, error) {
 		return b.ListTabs(in.BrowserID)
@@ -369,7 +362,7 @@ func registerTools(s *mcp.Server, st *State) {
 		Name   string `json:"name"`
 		Force  *bool  `json:"force,omitempty"`
 	}) (any, error) {
-		return anticipated(request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force)))
+		return request.Clone(st.Writer, in.FlowID, in.Name, flag(in.Force))
 	})
 	add(s, "request_new", "Create a new empty editable request.\n\nWrites .odda/requests/<name>/request plus a meta.json sidecar.\nHTTP/1.1 request files are wire-faithful: their bytes go on the\nsocket verbatim. HTTP/2 request files are frame-sources: parsed\ninto header values and translated to H2 frames, so the line\nterminator (line_terminator, default CRLF) decides how the file\nsplits into header values; a Host header translates to\n:authority.\n", func(in struct {
 		Name           string  `json:"name"`
@@ -390,7 +383,7 @@ func registerTools(s *mcp.Server, st *State) {
 				lt[i] = byte(v)
 			}
 		}
-		return anticipated(request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force)))
+		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
 	})
 	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow; names (two or\nmore) → one connection, in order (HTTP/1.1 sequential\nkeep-alive, or pipelining for send-all-then-read-all; HTTP/2\nconcurrent streams); repeat >= 2 with one name → N concurrent\ncopies. Errors are recorded as error flows, not tool errors.\nRequests dial direct from this machine, never through odda's\nproxy.\n", func(in struct {
 		Name             *string   `json:"name,omitempty"`
@@ -412,17 +405,17 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Repeat != nil && flag(in.Pipelining) {
 			return nil, toolError("repeat is concurrent; pipelining is H1 multi-name sequential — they cannot be combined")
 		}
-		if in.Names != nil && len(*in.Names) >= pipelineMinNames {
-			return anticipated(request.SendPipeline(st.Writer, *in.Names, opts, flag(in.Pipelining)))
+		if in.Names != nil && len(*in.Names) >= multiNameMinNames {
+			return request.SendMultiName(st.Writer, *in.Names, opts, flag(in.Pipelining))
 		}
 		if in.Repeat != nil && *in.Repeat >= repeatMin {
-			return anticipated(request.SendRepeat(st.Writer, *in.Name, *in.Repeat, opts))
+			return request.SendRepeat(st.Writer, *in.Name, *in.Repeat, opts)
 		}
 		if in.Name == nil {
-			return nil, toolError("Provide name (single or repeat) or names (pipeline)")
+			return nil, toolError("Provide name (single or repeat) or names (multi-name)")
 		}
 		rec, err := request.Send(st.Writer, *in.Name, opts)
-		return anticipated(map[string]any{"result": rec}, err)
+		return map[string]any{"result": rec}, err
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
@@ -466,7 +459,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return b.WrapDump(in.BrowserID, in.TabID, in.Name)
 	})
 	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
-	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col). It stays planted across navigations; its records wipe on navigation, so dump before navigating again.", func(in struct {
+	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col). It stays planted across navigations; its records wipe on navigation.", func(in struct {
 		BrowserID string `json:"browser_id"`
 		TabID     int    `json:"tab_id"`
 		URL       string `json:"url"`
@@ -533,7 +526,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return p.RemoveScript(st.DataDir, in.Name)
 	})
 
-	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. With file=<path>, assets names the datasets to copy from next to the rule file into the slot (paths relative to that file; nothing else rides along); a dataset the rule reads at load but that assets omits fails the install. rule_disable suppresses an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
+	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. With file=<path>, assets names the datasets to copy from next to the rule file into the slot (paths relative to that file; nothing else rides along). rule_disable disables an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
 		Name   string   `json:"name"`
 		File   *string  `json:"file,omitempty"`

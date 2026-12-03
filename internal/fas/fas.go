@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"github.com/ounissi-zakaria/odda/internal/request"
@@ -214,7 +215,7 @@ func (f *FAS) harvest(a fasArrival) {
 func (f *FAS) Guess(ctx context.Context, in GuessInput) (map[string]any, error) {
 	where := Where(in.Where)
 	if !where.valid() {
-		return nil, fmt.Errorf("where must be one of url|body|cookies|headers, got %q", in.Where)
+		return nil, errs.Param("where must be one of url|body|cookies|headers, got %q", in.Where)
 	}
 	rec, err := f.findFlow(in.FlowID)
 	if err != nil {
@@ -357,11 +358,11 @@ func (f *FAS) findFlow(flowID string) (flowstore.Record, error) {
 			continue
 		}
 		if rec.HasError() {
-			return flowstore.Record{}, fmt.Errorf("flow %s recorded a network error, nothing to guess against", flowID)
+			return flowstore.Record{}, errs.Param("flow %s recorded a network error, nothing to guess against", flowID)
 		}
 		return rec, nil
 	}
-	return flowstore.Record{}, fmt.Errorf("no flow %s in flows.jsonl", flowID)
+	return flowstore.Record{}, errs.Param("no flow %s in flows.jsonl", flowID)
 }
 
 func newRunID() string { return time.Now().UTC().Format("20060102T150405.000000000") }
