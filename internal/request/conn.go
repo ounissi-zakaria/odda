@@ -5,13 +5,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
-	"strconv"
 	"time"
-)
 
-func joinHostPort(host string, port int) string {
-	return net.JoinHostPort(host, strconv.Itoa(port))
-}
+	"github.com/ounissi-zakaria/odda/internal/httpx"
+)
 
 func dialError(err error) error {
 	switch {
@@ -26,7 +23,7 @@ func dialError(err error) error {
 
 func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn string) (*tls.Conn, error) {
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", joinHostPort(host, port))
+	conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +56,7 @@ func openH1(host string, port int, scheme string, deadline time.Time, insecure b
 	defer cancel()
 	if scheme != "https" {
 		var d net.Dialer
-		conn, err := d.DialContext(ctx, "tcp", joinHostPort(host, port))
+		conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
 		return conn, dialError(err)
 	}
 	tc, err := dialTLS(ctx, host, port, insecure, alpnH1)

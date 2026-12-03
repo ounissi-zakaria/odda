@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
@@ -341,12 +342,12 @@ func TestReplayThroughAuthenticatedProxy(t *testing.T) {
 func TestReplayRejectsBadProxyURLAndClosedClient(t *testing.T) {
 	bad := NewReplayClient(ReplayOptions{ProxyURL: "ftp://127.0.0.1:1"})
 	defer bad.Close()
-	if _, _, err := bad.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || err.Error() != "unsupported proxy scheme: ftp" {
+	if _, _, err := bad.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || err.Error() != "unsupported proxy scheme: ftp" || !errs.IsAnticipated(err) {
 		t.Fatalf("bad proxy scheme: %v", err)
 	}
 	c := NewReplayClient(ReplayOptions{ProxyURL: "://bad"})
 	defer c.Close()
-	if _, _, err := c.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || !strings.HasPrefix(err.Error(), "bad proxy URL:") {
+	if _, _, err := c.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || !strings.HasPrefix(err.Error(), "bad proxy URL:") || !errs.IsAnticipated(err) {
 		t.Fatalf("bad proxy URL: %v", err)
 	}
 	srv := plainRecordingServer(t)
@@ -357,7 +358,7 @@ func TestReplayRejectsBadProxyURLAndClosedClient(t *testing.T) {
 	if err := c2.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c2.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: srv.port}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || err.Error() != "replay client is closed" {
+	if _, _, err := c2.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: srv.port}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || err.Error() != "replay client is closed" || errs.IsAnticipated(err) {
 		t.Fatalf("closed client: %v", err)
 	}
 }

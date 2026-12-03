@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+
+	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
 // See ADR-0019, ADR-0020, ADR-0021.
@@ -83,7 +85,7 @@ type recordingServer struct {
 	handler *recordingHandler
 }
 
-func (s *recordingServer) addr() string { return joinHostPort(s.host, s.port) }
+func (s *recordingServer) addr() string { return httpx.JoinHostPort(s.host, s.port) }
 
 func listen(t *testing.T) net.Listener {
 	t.Helper()

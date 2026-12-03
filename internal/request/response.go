@@ -1,16 +1,9 @@
 package request
 
 import (
-	"bytes"
-	"compress/flate"
-	"compress/gzip"
-	"compress/zlib"
-	"io"
 	"strconv"
 	"strings"
 
-	"github.com/andybalholm/brotli"
-	"github.com/klauspost/compress/zstd"
 	"golang.org/x/net/http2/hpack"
 
 	"github.com/ounissi-zakaria/odda/internal/httpx"
@@ -51,47 +44,6 @@ func parseResponseHead(data []byte) responseHead {
 		}
 	}
 	return h
-}
-
-func decodeContentEncoding(data []byte, encoding string) []byte {
-	if encoding == "" || len(data) == 0 {
-		return data
-	}
-	switch encoding {
-	case "gzip":
-		if out, ok := readAll(gzip.NewReader(bytes.NewReader(data))); ok {
-			return out
-		}
-	case "deflate":
-		if out, ok := readAll(zlib.NewReader(bytes.NewReader(data))); ok {
-			return out
-		}
-		if out, err := io.ReadAll(flate.NewReader(bytes.NewReader(data))); err == nil {
-			return out
-		}
-	case "br":
-		if out, err := io.ReadAll(brotli.NewReader(bytes.NewReader(data))); err == nil {
-			return out
-		}
-	case "zstd":
-		if r, err := zstd.NewReader(bytes.NewReader(data)); err == nil {
-			out, rerr := io.ReadAll(r.IOReadCloser())
-			r.Close()
-			if rerr == nil {
-				return out
-			}
-		}
-	}
-	return data
-}
-
-func readAll(r io.ReadCloser, err error) ([]byte, bool) {
-	if err != nil {
-		return nil, false
-	}
-	out, err := io.ReadAll(r)
-	r.Close()
-	return out, err == nil
 }
 
 var statusPhrases = map[int]string{

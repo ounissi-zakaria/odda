@@ -2,12 +2,15 @@ package request
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/paths"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
@@ -20,6 +23,9 @@ func requestsDir(w *flowstore.Writer) (string, error) {
 }
 
 func resolveNameDir(w *flowstore.Writer, name string, force bool) (string, error) {
+	if !paths.IsSingleSegment(name) {
+		return "", errs.Param("Invalid request name %q: a request name is a single directory name — no '/' or '\\', and not empty, '.', or '..'", name)
+	}
 	base, err := requestsDir(w)
 	if err != nil {
 		return "", err
@@ -77,6 +83,13 @@ func readMeta(reqDir string) (*EditableMeta, error) {
 		meta.LineTerminator = lt
 	}
 	return meta, nil
+}
+
+func requestReadError(name string, err error) error {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return errs.Param("Request '%s' not found", name)
+	}
+	return err
 }
 
 func pyIntValue(v any) (int64, bool) {

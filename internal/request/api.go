@@ -14,6 +14,7 @@ import (
 
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
 type SendOptions struct {
@@ -105,16 +106,13 @@ func loadRequest(w *flowstore.Writer, name string, fixContentLength bool) (*load
 		return nil, err
 	}
 	reqDir := filepath.Join(base, name)
-	if _, err := os.Stat(reqDir); err != nil {
-		return nil, errs.Param("Request '%s' not found", name)
-	}
 	meta, err := readMeta(reqDir)
 	if err != nil {
-		return nil, err
+		return nil, requestReadError(name, err)
 	}
 	requestBytes, err := os.ReadFile(filepath.Join(reqDir, requestFilename))
 	if err != nil {
-		return nil, err
+		return nil, requestReadError(name, err)
 	}
 	if len(requestBytes) == 0 {
 		return nil, errs.Param("Request file is empty")
@@ -214,7 +212,7 @@ func writeResponse(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMe
 	dur := durationMS(start)
 	rec, err := w.WriteResponse(flowstore.ResponseInput{
 		FlowID: flowID, Meta: rmeta, StatusCode: raw.StatusCode, Head: raw.HeadersBytes,
-		Body: decodeContentEncoding(raw.BodyBytes, raw.ContentEncoding), HasBody: true,
+		Body: httpx.DecodeContentEncoding(raw.BodyBytes, raw.ContentEncoding), HasBody: true,
 		ContentType: raw.ContentType, DurationMS: &dur,
 	})
 	return recordMap(rec, err)
@@ -250,7 +248,7 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 }
 
 // See ADR-0019.
-func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelining bool) ([]any, error) {
+func SendMultiName(w *flowstore.Writer, names []string, opts SendOptions, pipelining bool) ([]any, error) {
 	if opts.FixContentLength {
 		return nil, errs.Param("%s", "fix_content_length mutates request bytes and would overwrite the intentionally-wrong Content-Length that smuggling payloads depend on; send each request separately with fix_content_length or omit it for multi-name send")
 	}
@@ -275,10 +273,10 @@ func SendPipeline(w *flowstore.Writer, names []string, opts SendOptions, pipelin
 		loaded = append(loaded, req)
 	}
 	if !isH2All && !isH1All {
-		return nil, errs.Param("%s", "multi-name send cannot mix HTTP/1.1 and HTTP/2 request lines; use all HTTP/2 for concurrent stream-multiplex or all HTTP/1.1 for the sequential pipeline")
+		return nil, errs.Param("%s", "multi-name send cannot mix HTTP/1.1 and HTTP/2 request lines; use all HTTP/2 to send them as concurrent streams, or all HTTP/1.1 to send them in sequence on one connection")
 	}
 	if isH2All && pipelining {
-		return nil, errs.Param("%s", "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name is already concurrent stream-multiplex — drop pipelining for H2")
+		return nil, errs.Param("%s", "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name already sends as concurrent streams — drop pipelining for H2")
 	}
 	pw, err := prewrite(w, loaded...)
 	if err != nil {

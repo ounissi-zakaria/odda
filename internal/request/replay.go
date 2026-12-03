@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
@@ -73,9 +74,9 @@ func NewReplayClient(o ReplayOptions) *ReplayClient {
 	u, err := url.Parse(o.ProxyURL)
 	switch {
 	case err != nil:
-		c.proxyErr = errors.New("bad proxy URL: " + err.Error())
+		c.proxyErr = errs.Param("bad proxy URL: %s", err)
 	case u.Scheme != "http" && u.Scheme != "https":
-		c.proxyErr = errors.New("unsupported proxy scheme: " + u.Scheme)
+		c.proxyErr = errs.Param("unsupported proxy scheme: %s", u.Scheme)
 	default:
 		c.proxy = &upstreamProxy{tls: u.Scheme == "https", addr: canonicalAddr(u.Hostname(), u.Port(), u.Scheme)}
 		if u.User != nil {
@@ -338,7 +339,7 @@ func (c *ReplayClient) connect(ctx context.Context, t Target) (*replayConn, erro
 	} else {
 		var d net.Dialer
 		var err error
-		if conn, err = d.DialContext(ctx, "tcp", joinHostPort(host, port)); err != nil {
+		if conn, err = d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port)); err != nil {
 			return nil, dialError(err)
 		}
 	}
@@ -404,7 +405,7 @@ func (c *ReplayClient) connectViaProxy(ctx context.Context, t Target) (*replayCo
 func (c *ReplayClient) connectTunnel(ctx context.Context, conn net.Conn, host string, port int) (net.Conn, error) {
 	stop := arm(conn, ctx, time.Now().Add(c.opts.Timeout))
 	defer stop()
-	target := joinHostPort(host, port)
+	target := httpx.JoinHostPort(host, port)
 	req := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
 	if c.proxy.auth != "" {
 		req += "Proxy-Authorization: " + c.proxy.auth + "\r\n"
@@ -450,7 +451,7 @@ func absoluteForm(raw []byte, t Target, auth string) []byte {
 	}
 	parts := strings.SplitN(line, " ", 3)
 	if len(parts) == 3 && strings.HasPrefix(parts[1], "/") {
-		line = parts[0] + " " + t.Scheme + "://" + joinHostPort(t.Host, targetPort(t)) + parts[1] + " " + parts[2]
+		line = parts[0] + " " + t.Scheme + "://" + httpx.JoinHostPort(t.Host, targetPort(t)) + parts[1] + " " + parts[2]
 	}
 	out := line
 	if auth != "" {

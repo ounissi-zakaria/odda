@@ -644,6 +644,18 @@ func TestSendRejectsMissingOrEmptyRequests(t *testing.T) {
 	New(w, "empty-test", "127.0.0.1", "https", nil, []byte("\r\n"), false)
 	_, err = Send(w, "empty-test", SendOptions{Timeout: 5})
 	wantErr(t, err, "Request file is empty")
+	if err := os.MkdirAll(filepath.Join(w.DataDir, requestsDirName, "stray"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Send(w, "stray", SendOptions{Timeout: 5})
+	wantErr(t, err, "Request 'stray' not found")
+	_, err = Send(w, "", SendOptions{Timeout: 5})
+	wantErr(t, err, "Request '' not found")
+	if err := os.WriteFile(filepath.Join(w.DataDir, requestsDirName, "afile"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Send(w, "afile/x", SendOptions{Timeout: 5})
+	wantErr(t, err, "Request 'afile/x' not found")
 	if len(records(t, w)) != 0 {
 		t.Fatalf("a rejected send must not record a flow")
 	}
@@ -660,14 +672,14 @@ func TestSendRejectsMalformedRequestLine(t *testing.T) {
 	wantErr(t, err, "Invalid request line: 'GET /'")
 }
 
-func TestPipelineSequentialTwoRecords(t *testing.T) {
+func TestMultiNameSequentialTwoRecords(t *testing.T) {
 	dyn := testfix.DynServer(t)
 	w := newWriter(t)
 	for n, body := range map[string]string{"pipe-a": "pipe-a-ok", "pipe-b": "pipe-b-ok"} {
 		New(w, n, "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte(fmt.Sprintf("GET /a?body=%s&status=200&header=Content-Type:application/json HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: keep-alive\r\n\r\n", body, dyn.Port)))
 	}
-	recs, err := SendPipeline(w, []string{"pipe-a", "pipe-b"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	recs, err := SendMultiName(w, []string{"pipe-a", "pipe-b"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,7 +698,7 @@ func TestPipelineSequentialTwoRecords(t *testing.T) {
 	}
 }
 
-func TestPipelinePipeliningCleanKeepAlive(t *testing.T) {
+func TestPipeliningCleanKeepAlive(t *testing.T) {
 	dyn := testfix.DynServer(t)
 	w := newWriter(t)
 	names := []string{"pipe-clean-1", "pipe-clean-2", "pipe-clean-3"}
@@ -694,7 +706,7 @@ func TestPipelinePipeliningCleanKeepAlive(t *testing.T) {
 		New(w, n, "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte(fmt.Sprintf("GET /a?body=%s-ok&status=200&header=Content-Type:application/json HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: keep-alive\r\n\r\n", strings.ReplaceAll(n, "pipe-clean", "pc"), dyn.Port)))
 	}
-	recs, err := SendPipeline(w, names, SendOptions{Insecure: true, Timeout: 10}, true)
+	recs, err := SendMultiName(w, names, SendOptions{Insecure: true, Timeout: 10}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +724,7 @@ func TestPipelinePipeliningCleanKeepAlive(t *testing.T) {
 	}
 }
 
-func TestPipelineRejections(t *testing.T) {
+func TestMultiNameRejections(t *testing.T) {
 	dyn := testfix.DynServer(t)
 	w := newWriter(t)
 	for _, n := range []string{"pipe-a", "h2-in-pipe", "bare-body"} {
@@ -722,28 +734,28 @@ func TestPipelineRejections(t *testing.T) {
 	writeRequest(t, w, "h2-in-pipe", []byte(fmt.Sprintf("GET /a?body=h2-no HTTP/2\r\nHost: 127.0.0.1:%d\r\n\r\n", dyn.Port)))
 	writeRequest(t, w, "bare-body", []byte(fmt.Sprintf("POST / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\nhello", dyn.Port)))
 
-	_, err := SendPipeline(w, []string{"pipe-a", "pipe-a"}, SendOptions{FixContentLength: true, Insecure: true}, false)
+	_, err := SendMultiName(w, []string{"pipe-a", "pipe-a"}, SendOptions{FixContentLength: true, Insecure: true}, false)
 	wantErr(t, err, "smuggling")
-	_, err = SendPipeline(w, []string{"pipe-a", "h2-in-pipe"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	_, err = SendMultiName(w, []string{"pipe-a", "h2-in-pipe"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	wantErr(t, err, "mix")
-	_, err = SendPipeline(w, []string{"bare-body", "pipe-a"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	_, err = SendMultiName(w, []string{"bare-body", "pipe-a"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	wantErr(t, err, "Content-Length")
-	_, err = SendPipeline(w, []string{"pipe-a"}, SendOptions{Insecure: true}, false)
+	_, err = SendMultiName(w, []string{"pipe-a"}, SendOptions{Insecure: true}, false)
 	wantErr(t, err, "multi-name send requires at least two names")
-	_, err = SendPipeline(w, []string{"pipe-a", "missing"}, SendOptions{Insecure: true}, false)
+	_, err = SendMultiName(w, []string{"pipe-a", "missing"}, SendOptions{Insecure: true}, false)
 	wantErr(t, err, "Request 'missing' not found")
 	if len(records(t, w)) != 0 {
 		t.Fatalf("rejected pipelines must not record flows")
 	}
 }
 
-func TestPipelineConnectFailAbortsBothRecords(t *testing.T) {
+func TestMultiNameConnectFailAbortsBothRecords(t *testing.T) {
 	w := newWriter(t)
 	for n, body := range map[string]string{"pipe-hang-a": "x", "pipe-hang-b": "y"} {
 		New(w, n, "127.0.0.1", "https", new(1), []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte("GET /a?body="+body+" HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: keep-alive\r\n\r\n"))
 	}
-	recs, err := SendPipeline(w, []string{"pipe-hang-a", "pipe-hang-b"}, SendOptions{Insecure: true, Timeout: 3}, false)
+	recs, err := SendMultiName(w, []string{"pipe-hang-a", "pipe-hang-b"}, SendOptions{Insecure: true, Timeout: 3}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,14 +771,14 @@ func TestPipelineConnectFailAbortsBothRecords(t *testing.T) {
 	}
 }
 
-func TestPipelineMidSequenceClose(t *testing.T) {
+func TestMultiNameMidSequenceClose(t *testing.T) {
 	dyn := testfix.DynServer(t)
 	w := newWriter(t)
 	New(w, "pipe-close-1", "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 	New(w, "pipe-close-2", "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 	writeRequest(t, w, "pipe-close-1", []byte(fmt.Sprintf("GET /a?body=step1-ok&status=200&header=Content-Type:application/json HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n", dyn.Port)))
 	writeRequest(t, w, "pipe-close-2", []byte(fmt.Sprintf("GET /a?body=step2 HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: keep-alive\r\n\r\n", dyn.Port)))
-	recs, err := SendPipeline(w, []string{"pipe-close-1", "pipe-close-2"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	recs, err := SendMultiName(w, []string{"pipe-close-1", "pipe-close-2"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,7 +804,7 @@ func TestPipeliningCloseAbortTriad(t *testing.T) {
 	for n, path := range map[string]string{"pipe-abort-2": "/b", "pipe-abort-3": "/c"} {
 		writeRequest(t, w, n, []byte("GET "+path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n"))
 	}
-	recs, err := SendPipeline(w, []string{"pipe-abort-1", "pipe-abort-2", "pipe-abort-3"}, SendOptions{Timeout: 10}, true)
+	recs, err := SendMultiName(w, []string{"pipe-abort-1", "pipe-abort-2", "pipe-abort-3"}, SendOptions{Timeout: 10}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -925,7 +937,7 @@ func TestH2MultinameConcurrentStreams(t *testing.T) {
 		New(w, n, "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte(fmt.Sprintf("GET %s?body=%s&status=200&header=Content-Type:application/json&race=h2mn HTTP/2\r\nuser-agent: odda-test\r\n\r\n", req.path, req.body)))
 	}
-	recs, err := SendPipeline(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	recs, err := SendMultiName(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -958,7 +970,7 @@ func TestH1MultinameStaysSequential(t *testing.T) {
 		New(w, n, "127.0.0.1", "https", &dyn.Port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte(fmt.Sprintf("GET /a?body=%s&status=200&header=Content-Type:application/json HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: keep-alive\r\n\r\n", body, dyn.Port)))
 	}
-	recs, err := SendPipeline(w, []string{"h1-a", "h1-b"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	recs, err := SendMultiName(w, []string{"h1-a", "h1-b"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,10 +992,10 @@ func TestH2MultinameRejections(t *testing.T) {
 	writeRequest(t, w, "h2-b", []byte("GET /b?body=bbb&status=200 HTTP/2\r\nuser-agent: odda-test\r\n\r\n"))
 	writeRequest(t, w, "h1-a", []byte(fmt.Sprintf("GET /a?body=h1a&status=200 HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: keep-alive\r\n\r\n", dyn.Port)))
 
-	_, err := SendPipeline(w, []string{"h1-a", "h2-a"}, SendOptions{Insecure: true, Timeout: 10}, false)
+	_, err := SendMultiName(w, []string{"h1-a", "h2-a"}, SendOptions{Insecure: true, Timeout: 10}, false)
 	wantErr(t, err, "mix")
-	_, err = SendPipeline(w, []string{"h2-a", "h2-b"}, SendOptions{Insecure: true, Timeout: 10}, true)
-	wantErr(t, err, "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name is already concurrent stream-multiplex — drop pipelining for H2")
+	_, err = SendMultiName(w, []string{"h2-a", "h2-b"}, SendOptions{Insecure: true, Timeout: 10}, true)
+	wantErr(t, err, "pipelining is HTTP/1.1 multi-name only (send-all-then-read-all sequential); HTTP/2 multi-name already sends as concurrent streams — drop pipelining for H2")
 }
 
 func scriptedH2Server(t *testing.T, script map[uint32]string, goaway bool) *recordingServer {
@@ -1051,7 +1063,7 @@ func TestH2MultinamePerStreamIsolation(t *testing.T) {
 		New(w, n, "127.0.0.1", "https", &srv.port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte("GET /a?body="+n+" HTTP/2\r\n\r\n"))
 	}
-	recs, err := SendPipeline(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 1}, false)
+	recs, err := SendMultiName(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1086,7 @@ func TestH2GoawayAbortsUnfinishedStreams(t *testing.T) {
 		New(w, n, "127.0.0.1", "https", &srv.port, []byte("\r\n"), false)
 		writeRequest(t, w, n, []byte("GET /a?body="+n+" HTTP/2\r\n\r\n"))
 	}
-	recs, err := SendPipeline(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 5}, false)
+	recs, err := SendMultiName(w, []string{"h2-a", "h2-b", "h2-c"}, SendOptions{Insecure: true, Timeout: 5}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1237,7 +1249,7 @@ func TestConnectBudgetExhaustedBeforeDial(t *testing.T) {
 	w := newWriter(t)
 	New(w, "late", "127.0.0.1", "http", &srv.port, []byte("\r\n"), false)
 	writeRequest(t, w, "late", []byte("GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
-	recs, err := SendPipeline(w, []string{"late", "late"}, SendOptions{Timeout: 1}, false)
+	recs, err := SendMultiName(w, []string{"late", "late"}, SendOptions{Timeout: 1}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

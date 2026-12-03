@@ -3,9 +3,14 @@ package httpx
 import (
 	"bufio"
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"strings"
 	"testing"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestFormatRequestHeadMatchesCaptureBytes(t *testing.T) {
@@ -105,5 +110,59 @@ func TestHeadersSetRemoveAndDecode(t *testing.T) {
 	}
 	if host, port := SplitHostPort("example.com", 443); host != "example.com" || port != 443 {
 		t.Fatalf("%s %d", host, port)
+	}
+}
+
+func TestDecodeContentEncoding(t *testing.T) {
+	payload := []byte("hello hello hello hello hello")
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(payload)
+	zw.Close()
+	var zb bytes.Buffer
+	w := zlib.NewWriter(&zb)
+	w.Write(payload)
+	w.Close()
+	var zr bytes.Buffer
+	fw, _ := flate.NewWriter(&zr, flate.DefaultCompression)
+	fw.Write(payload)
+	fw.Close()
+	var br bytes.Buffer
+	bw := brotli.NewWriter(&br)
+	bw.Write(payload)
+	bw.Close()
+	zw2, _ := zstd.NewWriter(nil)
+	zs := zw2.EncodeAll(payload, nil)
+	zw2.Close()
+	for name, tc := range map[string]struct {
+		data []byte
+		enc  string
+	}{
+		"gzip":         {gz.Bytes(), "gzip"},
+		"gzip-alias":   {gz.Bytes(), "x-gzip"},
+		"deflate-zlib": {zb.Bytes(), "deflate"},
+		"deflate-raw":  {zr.Bytes(), "deflate"},
+		"br":           {br.Bytes(), "br"},
+		"zstd":         {zs, "zstd"},
+	} {
+		if got := DecodeContentEncoding(tc.data, tc.enc); !bytes.Equal(got, payload) {
+			t.Errorf("%s: decoded %q", name, got)
+		}
+	}
+	for name, tc := range map[string]struct {
+		data []byte
+		enc  string
+	}{
+		"unknown-encoding": {gz.Bytes(), "x-compress"},
+		"empty-encoding":   {gz.Bytes(), ""},
+		"garbage-gzip":     {[]byte("not gzip"), "gzip"},
+		"garbage-deflate":  {[]byte{0xff, 0xff, 0xff}, "deflate"},
+		"garbage-br":       {[]byte{0xff, 0xff}, "br"},
+		"garbage-zstd":     {[]byte{0xff, 0xff}, "zstd"},
+		"empty-data":       {nil, "gzip"},
+	} {
+		if got := DecodeContentEncoding(tc.data, tc.enc); !bytes.Equal(got, tc.data) {
+			t.Errorf("%s: undecodable content must come back as sent, got %q", name, got)
+		}
 	}
 }

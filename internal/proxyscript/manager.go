@@ -16,6 +16,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	"github.com/ounissi-zakaria/odda/internal/paths"
 )
 
 const (
@@ -63,7 +64,17 @@ func (m *Manager) NameExists(dataDir, name string) bool {
 	return err == nil
 }
 
+func checkName(name string) error {
+	if !paths.IsSingleSegment(name) {
+		return errs.Param("Invalid proxy-script name %q: a script name is a single directory name — no '/' or '\\', and not empty, '.', or '..'", name)
+	}
+	return nil
+}
+
 func (m *Manager) Install(dataDir, name, source string, force bool) (map[string]any, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(source) == "" {
 		return nil, errs.Param("source is empty")
 	}
@@ -120,6 +131,9 @@ func (m *Manager) List(dataDir string) []map[string]any {
 }
 
 func (m *Manager) Remove(dataDir, name string) (map[string]any, error) {
+	if err := checkName(name); err != nil {
+		return nil, err
+	}
 	m.dropLive(name)
 	dir := filepath.Join(ScriptsDir(dataDir), name)
 	if _, err := os.Stat(dir); err != nil {

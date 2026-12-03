@@ -343,8 +343,6 @@ func clientKeepAlive(req *httpx.Request, resp *httpx.Response) bool {
 
 var errClientGone = errors.New("client disconnected")
 
-func joinHostPort(host string, port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
-
 func splitHostPort(addr string, def int) (string, int) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {

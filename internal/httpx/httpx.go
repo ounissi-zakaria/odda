@@ -320,6 +320,10 @@ func SplitHostPort(hostport string, defaultPort int) (string, int) {
 	return strings.Trim(hostport, "[]"), defaultPort
 }
 
+func JoinHostPort(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 func ReadBody(br *bufio.Reader, headers Headers, allowEOF bool) ([]byte, error) {
 	if headers.IsChunked() {
 		return readChunked(br)
@@ -337,47 +341,74 @@ func ReadBody(br *bufio.Reader, headers Headers, allowEOF bool) ([]byte, error) 
 	return nil, nil
 }
 
-func readChunked(br *bufio.Reader) ([]byte, error) {
-	var out []byte
+type ChunkFraming struct {
+	Line      func() (string, error)
+	ParseSize func(text string) (int64, bool)
+	Data      func(n int64) ([]byte, error)
+	AfterData func() error
+}
+
+type ChunkSizeError struct {
+	Line     string
+	Negative bool
+}
+
+func (e *ChunkSizeError) Error() string { return fmt.Sprintf("bad chunk size %q", e.Line) }
+
+func ReadChunks(f ChunkFraming) ([]byte, error) {
+	var body []byte
 	for {
-		sizeLine, err := br.ReadString('\n')
+		line, err := f.Line()
 		if err != nil {
-			return out, err
+			return body, err
 		}
-		sizeText := sizeLine
-		if i := strings.IndexByte(sizeText, ';'); i >= 0 {
-			sizeText = sizeText[:i]
-		}
-		size, err := strconv.ParseInt(strings.TrimSpace(sizeText), 16, 64)
-		if err != nil || size < 0 {
-			return out, fmt.Errorf("bad chunk size %q", sizeLine)
+		before, _, _ := strings.Cut(line, ";")
+		size, ok := f.ParseSize(strings.TrimSpace(before))
+		if !ok || size < 0 {
+			return body, &ChunkSizeError{Line: line, Negative: size < 0}
 		}
 		if size == 0 {
 			for {
-				line, err := br.ReadString('\n')
-				if err != nil {
-					return out, err
+				if line, err = f.Line(); err != nil {
+					return body, err
 				}
-				if isBlankLine([]byte(line)) {
-					return out, nil
+				if line == "\n" || line == "\r\n" {
+					return body, nil
 				}
 			}
 		}
-		chunk := make([]byte, size)
-		if _, err := io.ReadFull(br, chunk); err != nil {
-			return out, err
+		chunk, err := f.Data(size)
+		if err != nil {
+			return body, err
 		}
-		out = append(out, chunk...)
-		crlf := make([]byte, 1)
-		if _, err := io.ReadFull(br, crlf); err != nil {
-			return out, err
-		}
-		if crlf[0] == '\r' {
-			if _, err := io.ReadFull(br, crlf); err != nil {
-				return out, err
-			}
+		body = append(body, chunk...)
+		if err := f.AfterData(); err != nil {
+			return body, err
 		}
 	}
+}
+
+func readChunked(br *bufio.Reader) ([]byte, error) {
+	one := make([]byte, 1)
+	return ReadChunks(ChunkFraming{
+		Line:      func() (string, error) { return br.ReadString('\n') },
+		ParseSize: func(text string) (int64, bool) { n, err := strconv.ParseInt(text, 16, 64); return n, err == nil },
+		Data: func(n int64) ([]byte, error) {
+			chunk := make([]byte, n)
+			_, err := io.ReadFull(br, chunk)
+			return chunk, err
+		},
+		AfterData: func() error {
+			if _, err := io.ReadFull(br, one); err != nil {
+				return err
+			}
+			if one[0] == '\r' {
+				_, err := io.ReadFull(br, one)
+				return err
+			}
+			return nil
+		},
+	})
 }
 
 func FormatRequestHead(method, target, version string, headers Headers, body []byte) []byte {

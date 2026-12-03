@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
 var crlf = []byte("\r\n")
@@ -49,54 +51,31 @@ func readExactly(br *bufio.Reader, n int64) ([]byte, error) {
 }
 
 func readChunkedBody(br *bufio.Reader) ([]byte, bool, error) {
-	var body []byte
-	for {
-		sizeLine, err := readUntil(br, crlf)
-		if err != nil {
-			if readOutcomeOf(err) == readClosed {
-				return body, false, nil
-			}
-			return nil, false, chunkedReadError(err)
-		}
-		sizeStr := sizeLine
-		if i := bytes.IndexByte(sizeLine, ';'); i >= 0 {
-			sizeStr = sizeLine[:i]
-		}
-		size, ok := pyInt(string(bytes.TrimSpace(sizeStr)), 16)
-		if !ok {
-			return body, false, nil
-		}
-		if size < 0 {
+	body, err := httpx.ReadChunks(httpx.ChunkFraming{
+		Line: func() (string, error) {
+			line, err := readUntil(br, crlf)
+			return string(line), err
+		},
+		ParseSize: func(text string) (int64, bool) { return pyInt(text, 16) },
+		Data:      func(n int64) ([]byte, error) { return readExactly(br, n) },
+		AfterData: func() error {
+			_, err := readExactly(br, 2)
+			return err
+		},
+	})
+	var sizeErr *httpx.ChunkSizeError
+	switch {
+	case err == nil:
+		return body, true, nil
+	case errors.As(err, &sizeErr):
+		if sizeErr.Negative {
 			return nil, false, errNegativeReadExactly
 		}
-		if size == 0 {
-			for {
-				line, err := readUntil(br, crlf)
-				if err != nil {
-					if readOutcomeOf(err) != readClosed {
-						return nil, false, chunkedReadError(err)
-					}
-					return body, false, nil
-				}
-				if bytes.Equal(line, crlf) {
-					return body, true, nil
-				}
-			}
-		}
-		chunk, err := readExactly(br, size)
-		if err != nil {
-			if readOutcomeOf(err) == readClosed {
-				return body, false, nil
-			}
-			return nil, false, chunkedReadError(err)
-		}
-		body = append(body, chunk...)
-		if _, err := readExactly(br, 2); err != nil {
-			if readOutcomeOf(err) == readClosed {
-				return body, false, nil
-			}
-			return nil, false, chunkedReadError(err)
-		}
+		return body, false, nil
+	case readOutcomeOf(err) == readClosed:
+		return body, false, nil
+	default:
+		return nil, false, chunkedReadError(err)
 	}
 }
 
