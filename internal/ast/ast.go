@@ -68,38 +68,12 @@ func releaseParser(p *sitter.Parser) {
 	}
 }
 
-func Parse(lang Language, src []byte) (*Tree, error) {
-	if lang != Javascript {
-		return nil, fmt.Errorf("ast: unsupported language %q", lang)
-	}
-	p, err := acquireParser()
-	if err != nil {
-		return nil, err
-	}
-	defer releaseParser(p)
-	t := p.Parse(src, nil)
-	if t == nil {
-		return nil, fmt.Errorf("ast: %s parse cancelled", lang)
-	}
-	tree := &Tree{tree: t, src: src, lang: lang}
-	tree.cleanup = runtime.AddCleanup(tree, func(inner *sitter.Tree) { inner.Close() }, t)
-	return tree, nil
-}
-
 type Tree struct {
 	tree    *sitter.Tree
 	src     []byte
 	lang    Language
+	entry   *parseEntry
 	cleanup runtime.Cleanup
-}
-
-func (t *Tree) Close() {
-	if t == nil || t.tree == nil {
-		return
-	}
-	t.tree.Close()
-	t.tree = nil
-	t.cleanup.Stop()
 }
 
 func (t *Tree) Source() []byte { return t.src }
