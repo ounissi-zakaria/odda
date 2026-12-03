@@ -587,12 +587,13 @@ func TestPageInteraction(t *testing.T) {
 	if err != nil || r["status"] != "clicked" || r["ref"] != "e7" || len(r) != 2 {
 		t.Fatalf("page_click = %v %v", r, err)
 	}
+	page.hitTarget = "html"
 	r, err = env.m.PageClickCoords(bid, 1, 100, 330)
-	if err != nil || r["status"] != "clicked" || r["x"] != float64(100) || r["y"] != float64(330) {
+	if err != nil || r["status"] != "clicked" || r["x"] != float64(100) || r["y"] != float64(330) || r["target"] != "html" {
 		t.Fatalf("coord click = %v %v", r, err)
 	}
 	r, err = env.m.PageHoverCoords(bid, 1, 250, 330)
-	if err != nil || r["status"] != "hovered" || r["x"] != float64(250) || r["y"] != float64(330) {
+	if err != nil || r["status"] != "hovered" || r["x"] != float64(250) || r["y"] != float64(330) || r["target"] != "html" {
 		t.Fatalf("coord hover = %v %v", r, err)
 	}
 	page.mu.Lock()
@@ -616,7 +617,7 @@ func TestPageInteraction(t *testing.T) {
 	page.mu.Lock()
 	actions := append([]string{}, page.actions...)
 	page.mu.Unlock()
-	if !reflectStrings(actions, []string{"locator click e7", "click", "move", "locator fill e2 hello", "locator hover e3", "locator upload e4"}) {
+	if !reflectStrings(actions, []string{"locator click e7", "hit 100, 330", "click", "hit 250, 330", "move", "locator fill e2 hello", "locator hover e3", "locator upload e4"}) {
 		t.Fatalf("actions = %v", actions)
 	}
 	page.mu.Lock()

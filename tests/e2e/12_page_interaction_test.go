@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,7 +63,7 @@ func TestPageCoordinateClickAndHover(t *testing.T) {
 	h.WaitFor(bid, tid, brInteractionReady)
 
 	r := asMap(h.Call("page_click", map[string]any{"browser_id": bid, "tab_id": tid, "x": 100, "y": 330}))
-	if r["status"] != "clicked" || asFloat(r["x"]) != 100 || asFloat(r["y"]) != 330 {
+	if r["status"] != "clicked" || asFloat(r["x"]) != 100 || asFloat(r["y"]) != 330 || r["target"] != "div#coord-click-target" {
 		t.Fatalf("page_click = %v", r)
 	}
 	if out := h.Eval(bid, tid, "document.getElementById('coord-click-result').textContent"); out != "coord clicked @ 100,330" {
@@ -70,7 +71,7 @@ func TestPageCoordinateClickAndHover(t *testing.T) {
 	}
 
 	r = asMap(h.Call("page_hover", map[string]any{"browser_id": bid, "tab_id": tid, "x": 250, "y": 330}))
-	if r["status"] != "hovered" || asFloat(r["x"]) != 250 || asFloat(r["y"]) != 330 {
+	if r["status"] != "hovered" || asFloat(r["x"]) != 250 || asFloat(r["y"]) != 330 || r["target"] != "div#coord-hover-target" {
 		t.Fatalf("page_hover = %v", r)
 	}
 	if out := h.Eval(bid, tid, "document.getElementById('coord-hover-result').textContent"); out != "coord hovered @ 250,330" {
@@ -95,6 +96,29 @@ func TestPageCoordinateClickAndHover(t *testing.T) {
 	out = h.Eval(bid, tid, "JSON.stringify([document.getElementById('coord-click-result').textContent, document.getElementById('coord-hover-result').textContent])")
 	if !brEqual(brJSON(t, out), []any{"coord clicked @ 100,330", "coord hovered @ 250,330"}) {
 		t.Fatalf("blank-area click changed results: %s", out)
+	}
+}
+
+func TestPageCoordinateActionsReportTheElementTheyHit(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	page := `<!doctype html><body style="margin:0"><div id="box" class="a b" style="height:120px"></div><script>document.body.addEventListener('click', () => { window.hits = (window.hits || 0) + 1; })</script>`
+	bid, tid := h.OpenBrowser("data:text/html," + url.PathEscape(page))
+	r := asMap(h.Call("page_click", map[string]any{"browser_id": bid, "tab_id": tid, "x": 60, "y": 60}))
+	if r["target"] != "div#box.a.b" {
+		t.Fatalf("page_click = %v", r)
+	}
+	h.WaitFor(bid, tid, "window.hits === 1")
+	r = asMap(h.Call("page_click", map[string]any{"browser_id": bid, "tab_id": tid, "x": 60, "y": 600}))
+	if r["target"] != "html" {
+		t.Fatalf("click below the content = %v", r)
+	}
+	if out := h.Eval(bid, tid, "String(window.hits)"); out != "1" {
+		t.Fatalf("a click on <html> reached body's listener: hits = %q", out)
+	}
+	r = asMap(h.Call("page_hover", map[string]any{"browser_id": bid, "tab_id": tid, "x": 60, "y": 60}))
+	if r["target"] != "div#box.a.b" {
+		t.Fatalf("page_hover = %v", r)
 	}
 }
 

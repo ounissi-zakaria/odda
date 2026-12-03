@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -138,6 +139,13 @@ func (f *fakePage) EvaluateContext(ctx context.Context, expression string) (any,
 	st := f.dialog
 	win := f.window
 	hook := f.evalHook
+	if coords, ok := strings.CutPrefix(expression, hitTargetHead); ok {
+		if coords, _, ok := strings.Cut(coords, hitTargetTail); ok {
+			f.actions = append(f.actions, "hit "+coords)
+			f.mu.Unlock()
+			return f.hitTarget, nil
+		}
+	}
 	f.actions = append(f.actions, "eval "+expression)
 	if expression == "1" {
 		f.mu.Unlock()

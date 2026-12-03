@@ -87,7 +87,7 @@ A short-lived name (`eN`, or `f<frameSeq>eN` inside an iframe) for one element i
 _Avoid_: element reference, aria-ref, handle, snapshot ref, locator
 
 **Coordinate targeting**:
-The alternative to Ref for `page_click` and `page_hover`: the agent passes viewport coordinates (`x`/`y`, CSS pixels from the viewport's top-left) instead of a ref, and odda dispatches a raw trusted mouse event at that point — no element resolution, no actionability checks, no timeout. The event lands on whatever renders there (iframes included); clicking empty space succeeds as a no-op. Coordinates come from a Snapshot's element boxes, a screenshot, or a `getBoundingClientRect` read. Use it when the a11y tree can't name the target: canvas, custom hit-testing, elements behind overlays, deliberate off-center clicks.
+The alternative to Ref for `page_click` and `page_hover`: the agent passes viewport coordinates (`x`/`y`, CSS pixels from the viewport's top-left) instead of a ref, and odda dispatches a raw trusted mouse event at that point — no element resolution, no actionability checks, no timeout. The event lands on whatever renders there (iframes included); clicking empty space succeeds as a no-op, and the result's `target` names the element the point lands on (tag, `#id`, classes) — a point outside the body's box lands on `html`. Coordinates come from a Snapshot's element boxes, a screenshot, or a `getBoundingClientRect` read. Use it when the a11y tree can't name the target: canvas, custom hit-testing, elements behind overlays, deliberate off-center clicks.
 _Avoid_: pixel targeting, mouse targeting, coord click, position click
 
 **Screenshot**:

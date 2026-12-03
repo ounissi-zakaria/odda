@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -761,13 +762,25 @@ func (in *instance) pageClick(tabID int, ref string, timeout time.Duration) (map
 		map[string]any{"status": "clicked", "ref": ref}, timeout)
 }
 
-func (in *instance) coordsTool(tabID int, verb string, action func() error, status map[string]any) (map[string]any, error) {
-	if _, err := in.requireReadyTab(tabID); err != nil {
-		return nil, err
-	}
+const (
+	hitTargetHead = "(() => { const el = document.elementFromPoint("
+	hitTargetTail = "); if (!el) return null; return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\\s+/).join('.') : ''); })()"
+)
+
+func hitTargetAt(x, y float64) string {
+	return hitTargetHead + strconv.FormatFloat(x, 'f', -1, 64) + ", " + strconv.FormatFloat(y, 'f', -1, 64) + hitTargetTail
+}
+
+func (in *instance) coordsTool(page Page, tabID int, x, y float64, verb string, action func() error, status map[string]any) (map[string]any, error) {
 	won, result, err := in.raceDialog(tabID, func() (any, error) {
-		return in.runAction(tabID, verb, func() (any, error) { return nil, action() },
-			func(exc error) error { return errs.Browser("%s error: %s", strings.ToUpper(verb[:1])+verb[1:], exc) })
+		return in.runAction(tabID, verb, func() (any, error) {
+			target, err := page.EvaluateContext(context.Background(), hitTargetAt(x, y))
+			if err != nil {
+				return nil, err
+			}
+			status["target"] = target
+			return nil, action()
+		}, func(exc error) error { return errs.Browser("%s error: %s", strings.ToUpper(verb[:1])+verb[1:], exc) })
 	})
 	if err != nil {
 		return nil, err
@@ -783,7 +796,7 @@ func (in *instance) pageClickCoords(tabID int, x, y float64) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	return in.coordsTool(tabID, "click", func() error { return page.MouseClick(x, y) },
+	return in.coordsTool(page, tabID, x, y, "click", func() error { return page.MouseClick(x, y) },
 		map[string]any{"status": "clicked", "x": x, "y": y})
 }
 
@@ -792,7 +805,7 @@ func (in *instance) pageHoverCoords(tabID int, x, y float64) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	return in.coordsTool(tabID, "hover", func() error { return page.MouseMove(x, y) },
+	return in.coordsTool(page, tabID, x, y, "hover", func() error { return page.MouseMove(x, y) },
 		map[string]any{"status": "hovered", "x": x, "y": y})
 }
 
