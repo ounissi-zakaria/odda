@@ -913,13 +913,13 @@
    "id": "s137",
    "path": "/",
    "host": "s137.synthetic.invalid",
-   "body": "Email Newsletter Software\ncss\\.createsend1\\.com"
+   "body": "Email Newsletter Software\ncss.createsend1.com"
   },
   {
    "id": "s138",
    "path": "/",
    "host": "s138.synthetic.invalid",
-   "body": "Company Not Found\nThere is no such company\\. Did you enter the right URL\\?"
+   "body": "Company Not Found\nThere is no such company. Did you enter the right URL?"
   },
   {
    "id": "s139",
@@ -937,13 +937,13 @@
    "id": "s141",
    "path": "/",
    "host": "s141.synthetic.invalid",
-   "body": "The application you're trying to access doesn't seem to exist\nsupport@clever-cloud\\.com"
+   "body": "The application you're trying to access doesn't seem to exist\nsupport@clever-cloud.com"
   },
   {
    "id": "s142",
    "path": "/",
    "host": "s142.synthetic.invalid",
-   "body": "Domain not configured\nflexbe\\.com",
+   "body": "Domain not configured\nflexbe.com",
    "status": 404
   },
   {
@@ -982,7 +982,7 @@
    "id": "s148",
    "path": "/",
    "host": "s148.synthetic.invalid",
-   "body": "parking-lander\nwindow\\.LANDER_SYSTEM"
+   "body": "parking-lander\nwindow.LANDER_SYSTEM"
   },
   {
    "id": "s149",
@@ -1116,7 +1116,7 @@
    "id": "s170",
    "path": "/",
    "host": "s170.synthetic.invalid",
-   "body": "Unable to redirect\nredirect\\.pizza",
+   "body": "Unable to redirect\nredirect.pizza",
    "content_type": "text/html",
    "status": 200
   },
@@ -1169,7 +1169,7 @@
    "id": "s178",
    "path": "/",
    "host": "s178.synthetic.invalid",
-   "body": "But if you're looking to build your own website\nyou've come to the right place\\."
+   "body": "But if you're looking to build your own website\nyou've come to the right place."
   },
   {
    "id": "s179",
@@ -1250,14 +1250,14 @@
    "id": "s191",
    "path": "/",
    "host": "s191.synthetic.invalid",
-   "body": "Company Not Found\nworksites\\.net",
+   "body": "Company Not Found\nworksites.net",
    "status": 404
   },
   {
    "id": "s192",
    "path": "/",
    "host": "s192.synthetic.invalid",
-   "body": "Profile not found\nHmmm\\.\\.\\.\\.something is not right\\."
+   "body": "Profile not found\nHmmm....something is not right."
   },
   {
    "id": "s193",
