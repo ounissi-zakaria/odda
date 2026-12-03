@@ -16,7 +16,6 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"github.com/ounissi-zakaria/odda/internal/request"
 	"github.com/ounissi-zakaria/odda/internal/rules"
-	"github.com/ounissi-zakaria/odda/internal/version"
 )
 
 // See ADR-0019, ADR-0020, ADR-0027.
@@ -356,7 +355,6 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return b.CookiesSet(in.BrowserID, in.Cookies)
 	})
-	add(s, "version", "Return the odda version.", func(struct{}) (any, error) { return map[string]any{"version": version.Version}, nil })
 	add(s, "request_clone", "Clone a captured flow's request into an editable request.", func(in struct {
 		FlowID string `json:"flow_id"`
 		Name   string `json:"name"`

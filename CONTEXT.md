@@ -15,7 +15,7 @@ _Avoid_: server instance, odda server, daemon
 ## Storage locations
 
 **Data dir**:
-`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `objects/`, `requests/`, `browsers/`, `rules/`, `proxy-scripts/`, `scanner/`, `fas/`, plus the operator-written project `config.toml` (one level of session configuration). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`version`, `proxy_url`) never create it.
+`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `objects/`, `requests/`, `browsers/`, `rules/`, `proxy-scripts/`, `scanner/`, `fas/`, plus the operator-written project `config.toml` (one level of session configuration). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`proxy_url`) and `odda://version` reads never create it.
 _Avoid_: project dir, state dir, .odda dir
 
 **Config home**:
@@ -147,6 +147,24 @@ _Avoid_: dialog response, modal state, dialog hint
 **Dialog handling**:
 Resolving an open dialog via the `dialog_handle` tool (`accept`/`dismiss`, `prompt_text` for prompts). The only way an agent changes a dialog's outcome; handling resumes the tab's frozen page JS, completes parked actions, and unblocks same-tab tools. A human closing the dialog in a headed window resolves it just as well: the tab unblocks (odda detects the close via a parked liveness probe and clears its dialog state), and a subsequent `dialog_handle` reports the dialog as already closed rather than double-handling it.
 _Avoid_: dialog response, auto-accept, dialog handler
+
+## Origin TLS
+
+**Origin handshake**:
+The TLS handshake odda performs with an upstream origin — the handshake the origin can fingerprint, as distinct from the browser-facing handshake.
+_Avoid_: real browser TLS, browser TLS, TLS fingerprint
+
+**Browser-facing handshake**:
+The TLS handshake Chrome performs with odda's proxy, secured by the generated proxy certificate.
+_Avoid_: client TLS, browser TLS
+
+**ClientHello profile**:
+The recorded Chrome client identity — cipher suites, extension set and values, supported groups, signature algorithms — that odda presents in every origin handshake.
+_Avoid_: TLS fingerprint, JA3 profile, Chrome profile, browser profile
+
+**Chrome-shaped origin handshake**:
+An origin handshake synthesized from the ClientHello profile rather than from Go's TLS defaults.
+_Avoid_: browser emulation, TLS spoofing, real browser TLS
 
 ## Proxy interception
 

@@ -13,7 +13,7 @@ You are being interviewed about your experience using the `odda` MCP server (too
 - Did you succeed? If you gave up or switched to a different approach, say so and why.
 
 ## 2. What went wrong (bugs / errors / crashes)
-First, capture the environment so reports are reproducible — paste the output of the `version` tool, and note the OS and Chrome version if you know them.
+First, capture the environment so reports are reproducible — read the `odda://version` resource and paste its output, and note the OS and Chrome version if you know them.
 
 For each problem, give: the exact tool call(s) you made (arguments, in a fenced code block), the error or result you got back, what you expected, and what you did to work around it. Include tool errors, hangs, wrong results, and anything that felt like a bug even if you're unsure.
 

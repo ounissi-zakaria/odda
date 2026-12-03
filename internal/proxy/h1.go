@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/chrometls"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
@@ -85,7 +85,7 @@ func (o *h1Origin) dial(ctx context.Context) error {
 	case o.via != nil:
 		conn, err = o.via.dialProxy(ctx)
 	case o.tls:
-		conn, err = tlsDial(ctx, o.up, o.host, o.port, false)
+		conn, _, err = tlsDial(ctx, o.up, o.host, o.port, false)
 	default:
 		conn, err = dialTarget(ctx, o.up, o.host, o.port)
 	}
@@ -192,31 +192,31 @@ func (o *h1Origin) raw() (net.Conn, *bufio.Reader) {
 	return conn, o.br
 }
 
-func tlsDial(ctx context.Context, up *upstream, host string, port int, allowH2 bool) (*tls.Conn, error) {
+func tlsDial(ctx context.Context, up *upstream, host string, port int, allowH2 bool) (net.Conn, string, error) {
 	conn, err := dialTarget(ctx, up, host, port)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	tconn, err := tlsHandshake(ctx, conn, host, allowH2)
+	tconn, alpn, err := tlsHandshake(ctx, conn, host, allowH2)
 	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, "", err
 	}
-	return tconn, nil
+	return tconn, alpn, nil
 }
 
-func tlsHandshake(ctx context.Context, conn net.Conn, host string, allowH2 bool) (*tls.Conn, error) {
+func tlsHandshake(ctx context.Context, conn net.Conn, host string, allowH2 bool) (net.Conn, string, error) {
 	protos := []string{"http/1.1"}
 	if allowH2 {
 		protos = []string{"h2", "http/1.1"}
 	}
-	tconn := tls.Client(conn, &tls.Config{ServerName: sniName(host), InsecureSkipVerify: true, NextProtos: protos})
-	tconn.SetDeadline(time.Now().Add(handshakeTimeout))
-	if err := tconn.HandshakeContext(ctx); err != nil {
-		return nil, err
+	conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	tconn, alpn, err := chrometls.Handshake(ctx, conn, host, protos, true)
+	if err != nil {
+		return nil, "", err
 	}
 	tconn.SetDeadline(time.Time{})
-	return tconn, nil
+	return tconn, alpn, nil
 }
 
 func requestWireHead(req *httpx.Request, via *upstream, version string) ([]byte, bool, error) {

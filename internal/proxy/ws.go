@@ -46,7 +46,7 @@ func (t *wsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.conn = conn
 	t.serverAddr = conn.RemoteAddr().String()
 	if req.URL.Scheme == "https" {
-		tconn, err := tlsHandshake(req.Context(), conn, host, false)
+		tconn, _, err := tlsHandshake(req.Context(), conn, host, false)
 		if err != nil {
 			t.err = err
 			t.close()

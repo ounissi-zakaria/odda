@@ -2,11 +2,11 @@ package request
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/chrometls"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
@@ -21,22 +21,18 @@ func dialError(err error) error {
 	}
 }
 
-func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn string) (*tls.Conn, error) {
+func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn string) (net.Conn, string, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	tc := tls.Client(conn, &tls.Config{
-		ServerName:         host,
-		InsecureSkipVerify: insecure,
-		NextProtos:         []string{alpn},
-	})
-	if err := tc.HandshakeContext(ctx); err != nil {
+	tc, negotiated, err := chrometls.Handshake(ctx, conn, host, []string{alpn}, insecure)
+	if err != nil {
 		conn.Close()
-		return nil, err
+		return nil, "", err
 	}
-	return tc, nil
+	return tc, negotiated, nil
 }
 
 func dialCtx(deadline time.Time) (context.Context, context.CancelFunc, error) {
@@ -59,7 +55,7 @@ func openH1(host string, port int, scheme string, deadline time.Time, insecure b
 		conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
 		return conn, dialError(err)
 	}
-	tc, err := dialTLS(ctx, host, port, insecure, alpnH1)
+	tc, _, err := dialTLS(ctx, host, port, insecure, alpnH1)
 	return tc, dialError(err)
 }
 
@@ -70,11 +66,11 @@ func openH2(host string, port int, deadline time.Time, insecure bool) (net.Conn,
 		return nil, err
 	}
 	defer cancel()
-	tc, err := dialTLS(ctx, host, port, insecure, alpnH2)
+	tc, negotiated, err := dialTLS(ctx, host, port, insecure, alpnH2)
 	if err != nil {
 		return nil, dialError(err)
 	}
-	if negotiated := tc.ConnectionState().NegotiatedProtocol; negotiated != alpnH2 {
+	if negotiated != alpnH2 {
 		tc.Close()
 		return nil, errors.New("Server did not negotiate h2 (negotiated: " + pyReprOrNone(negotiated) + "). Edit the request line to HTTP/1.1.")
 	}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/chrometls"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
@@ -327,13 +328,13 @@ func (c *ReplayClient) connect(ctx context.Context, t Target) (*replayConn, erro
 		if t.IsH2 {
 			alpn = alpnH2
 		}
-		tc, err := dialTLS(ctx, host, port, c.opts.Insecure, alpn)
+		tc, negotiated, err := dialTLS(ctx, host, port, c.opts.Insecure, alpn)
 		if err != nil {
 			return nil, dialError(err)
 		}
-		if t.IsH2 && tc.ConnectionState().NegotiatedProtocol != alpnH2 {
+		if t.IsH2 && negotiated != alpnH2 {
 			tc.Close()
-			return nil, errors.New("Server did not negotiate h2 (negotiated: " + pyReprOrNone(tc.ConnectionState().NegotiatedProtocol) + ")")
+			return nil, errors.New("Server did not negotiate h2 (negotiated: " + pyReprOrNone(negotiated) + ")")
 		}
 		conn = tc
 	} else {
@@ -387,14 +388,14 @@ func (c *ReplayClient) connectViaProxy(ctx context.Context, t Target) (*replayCo
 			if t.IsH2 {
 				alpn = alpnH2
 			}
-			tc := tls.Client(tunnel, &tls.Config{ServerName: host, InsecureSkipVerify: c.opts.Insecure, NextProtos: []string{alpn}})
-			if err := tc.HandshakeContext(ctx); err != nil {
+			tc, negotiated, err := chrometls.Handshake(ctx, tunnel, host, []string{alpn}, c.opts.Insecure)
+			if err != nil {
 				conn.Close()
 				return nil, dialError(err)
 			}
-			if t.IsH2 && tc.ConnectionState().NegotiatedProtocol != alpnH2 {
+			if t.IsH2 && negotiated != alpnH2 {
 				conn.Close()
-				return nil, errors.New("Server did not negotiate h2 (negotiated: " + pyReprOrNone(tc.ConnectionState().NegotiatedProtocol) + ")")
+				return nil, errors.New("Server did not negotiate h2 (negotiated: " + pyReprOrNone(negotiated) + ")")
 			}
 			conn = tc
 		}

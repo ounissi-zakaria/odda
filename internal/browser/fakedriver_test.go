@@ -613,6 +613,7 @@ type fakeProxy struct {
 	unlistened []string
 	listenErr  error
 	next       int
+	noCA       bool
 }
 
 func (p *fakeProxy) Listen(browserID string) (string, error) {
@@ -631,6 +632,17 @@ func (p *fakeProxy) Unlisten(url string) error {
 	defer p.mu.Unlock()
 	p.unlistened = append(p.unlistened, url)
 	return nil
+}
+
+const fakeCASPKIHash = "ZmFrZQ=="
+
+func (p *fakeProxy) CASPKIHash() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.noCA {
+		return ""
+	}
+	return fakeCASPKIHash
 }
 
 func blankPNG(w, h int) []byte {

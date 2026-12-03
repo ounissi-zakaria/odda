@@ -5,7 +5,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -23,16 +22,17 @@ import (
 var errH2StreamFinished = errors.New("http/2 stream finished by the peer before its request was sent")
 
 type h2Origin struct {
-	p      *Proxy
-	up     *upstream
-	host   string
-	port   int
-	addr_  string
-	mu     sync.Mutex
-	first  *tls.Conn
-	cc     *h2ClientConn
-	h1     *h1Origin
-	closed bool
+	p         *Proxy
+	up        *upstream
+	host      string
+	port      int
+	addr_     string
+	mu        sync.Mutex
+	first     net.Conn
+	firstALPN string
+	cc        *h2ClientConn
+	h1        *h1Origin
+	closed    bool
 }
 
 func (o *h2Origin) addr() string { return o.addr_ }
@@ -77,15 +77,16 @@ func (o *h2Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Re
 
 func (o *h2Origin) connect(ctx context.Context) (*h2ClientConn, *h1Origin, error) {
 	tconn := o.first
-	o.first = nil
+	alpn := o.firstALPN
+	o.first, o.firstALPN = nil, ""
 	if tconn == nil {
-		t, err := tlsDial(ctx, o.up, o.host, o.port, true)
+		t, a, err := tlsDial(ctx, o.up, o.host, o.port, true)
 		if err != nil {
 			return nil, nil, &dialError{err: err}
 		}
-		tconn = t
+		tconn, alpn = t, a
 	}
-	if tconn.ConnectionState().NegotiatedProtocol != "h2" {
+	if alpn != "h2" {
 		h1 := newH1Origin(o.p, o.up, nil, o.host, o.port, true)
 		h1.conn.Store(connRef{tconn})
 		h1.br = bufio.NewReader(tconn)
@@ -131,7 +132,7 @@ type h2ClientConn struct {
 	closeOnce    sync.Once
 }
 
-func newH2ClientConn(ctx context.Context, o *h2Origin, conn *tls.Conn) *h2ClientConn {
+func newH2ClientConn(ctx context.Context, o *h2Origin, conn net.Conn) *h2ClientConn {
 	c := &h2ClientConn{
 		o:            o,
 		conn:         conn,

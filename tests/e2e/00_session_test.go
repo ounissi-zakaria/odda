@@ -16,9 +16,8 @@ func TestSessionBootsAndDrivesRealChrome(t *testing.T) {
 	h := Start(t)
 	fx := e2efix.FixtureSite(t, []string{"index.html"}, "")
 
-	v := asMap(h.Call("version", map[string]any{}))
-	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(asStr(v["version"])) {
-		t.Fatalf("version = %v", v)
+	if v := h.ReadResource("odda://version"); !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(v) {
+		t.Fatalf("version = %q", v)
 	}
 	proxy := h.Call("proxy_url", map[string]any{})
 	if !strings.HasPrefix(fmt.Sprint(proxy), "http://127.0.0.1:") {

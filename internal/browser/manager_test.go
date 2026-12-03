@@ -152,7 +152,7 @@ func TestOpenBrowserMintsFreshTokensNeverReuses(t *testing.T) {
 	launch := env.drv.launches[0]
 	profile := dynamic.RecordProfileDir(env.dataDir, ids[0])
 	wantArgs := append([]string{}, launch.Args...)
-	if wantArgs[len(wantArgs)-6] != "--user-data-dir="+profile || wantArgs[len(wantArgs)-5] != "--proxy-server=http://127.0.0.1:8001" || wantArgs[len(wantArgs)-4] != "--proxy-bypass-list=<-loopback>" || wantArgs[len(wantArgs)-3] != "--remote-debugging-pipe" || wantArgs[len(wantArgs)-2] != "--enable-unsafe-extension-debugging" || wantArgs[len(wantArgs)-1] != "about:blank" {
+	if wantArgs[len(wantArgs)-7] != "--user-data-dir="+profile || wantArgs[len(wantArgs)-6] != "--proxy-server=http://127.0.0.1:8001" || wantArgs[len(wantArgs)-5] != "--proxy-bypass-list=<-loopback>" || wantArgs[len(wantArgs)-4] != "--ignore-certificate-errors-spki-list="+fakeCASPKIHash || wantArgs[len(wantArgs)-3] != "--remote-debugging-pipe" || wantArgs[len(wantArgs)-2] != "--enable-unsafe-extension-debugging" || wantArgs[len(wantArgs)-1] != "about:blank" {
 		t.Fatalf("launch args = %q", launch.Args)
 	}
 	if launch.UserDataDir != profile || launch.ProxyServer != "http://127.0.0.1:8001" || launch.ExecutablePath == "" {
@@ -294,6 +294,17 @@ func TestOpenBrowserErrors(t *testing.T) {
 	t.Setenv("PATH", os.Getenv("PATH"))
 	if got := env4.openErr(t, ""); got != "Failed to open browser: no port" {
 		t.Fatalf("listen failure = %q", got)
+	}
+}
+
+func TestOpenBrowserFailsWithoutCASPKIHash(t *testing.T) {
+	env := newEnv(t, config.Config{MaxBrowsers: 0, VNCBind: "127.0.0.1"}, true)
+	env.proxy.noCA = true
+	if got := env.openErr(t, ""); got != "Failed to open browser: proxy CA SPKI hash is empty" {
+		t.Fatalf("empty CA hash error = %q", got)
+	}
+	if len(env.proxy.listened) != 0 || len(env.displays) != 0 {
+		t.Fatalf("empty CA hash must fail before listening or starting a display: %v %v", env.proxy.listened, env.displays)
 	}
 }
 

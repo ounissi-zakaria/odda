@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -107,6 +109,13 @@ func (a *authority) parse(crtPEM, keyPEM []byte) error {
 	a.ca = ca
 	a.key = key
 	return nil
+}
+
+func (p *Proxy) CASPKIHash() string { return p.ca.spkiHash() }
+
+func (a *authority) spkiHash() string {
+	sum := sha256.Sum256(a.ca.RawSubjectPublicKeyInfo)
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 func (a *authority) leafFor(host string) (*tls.Certificate, error) {

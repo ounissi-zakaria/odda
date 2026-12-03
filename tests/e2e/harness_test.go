@@ -201,6 +201,18 @@ func (h *Harness) ProxyURL() string {
 	return h.proxyURL
 }
 
+func (h *Harness) ReadResource(uri string) string {
+	h.T.Helper()
+	res, err := h.session.ReadResource(h.Ctx, &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		h.T.Fatalf("read resource %s: %v", uri, err)
+	}
+	if len(res.Contents) == 0 {
+		h.T.Fatalf("resource %s has no contents", uri)
+	}
+	return res.Contents[0].Text
+}
+
 func (h *Harness) OpenBrowser(url ...string) (string, int) {
 	h.T.Helper()
 	r := asMap(h.Call("browser_open", map[string]any{}))

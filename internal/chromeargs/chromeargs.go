@@ -70,8 +70,8 @@ var chromiumSwitches = []string{
 	"--disable-sync",
 }
 
-// See ADR-0040.
-func Build(userDataDir, proxyURL string) []string {
+// See ADR-0040, ADR-0059.
+func Build(userDataDir, proxyURL, caSPKI string) []string {
 	// See ADR-0047.
 	switches := append(append([]string{}, chromiumSwitches...), "--disable-features="+disableFeaturesValue())
 	if enabled := enableFeaturesValue(); enabled != "" {
@@ -84,7 +84,7 @@ func Build(userDataDir, proxyURL string) []string {
 	)
 	switches = append(switches, "--user-data-dir="+userDataDir)
 	if proxyURL != "" {
-		switches = append(switches, "--proxy-server="+proxyURL, "--proxy-bypass-list=<-loopback>")
+		switches = append(switches, "--proxy-server="+proxyURL, "--proxy-bypass-list=<-loopback>", "--ignore-certificate-errors-spki-list="+caSPKI)
 	}
 	return append(switches, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", "about:blank")
 }

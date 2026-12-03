@@ -16,8 +16,16 @@ func NewServer(st *State) *mcp.Server {
 	caps.AddExtension(skills.ExtensionID, nil)
 	s := mcp.NewServer(&mcp.Implementation{Name: "odda", Version: version.Version, Description: "Browser automation and HTTP traffic capture for agents."}, &mcp.ServerOptions{Instructions: Instructions, Capabilities: caps})
 	registerTools(s, st)
+	registerVersion(s)
 	registerSkills(s)
 	return s
+}
+
+func registerVersion(s *mcp.Server) {
+	const uri = "odda://version"
+	s.AddResource(&mcp.Resource{URI: uri, Name: "version", Description: "odda version", MIMEType: "text/plain", Size: int64(len(version.Version))}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: uri, MIMEType: "text/plain", Text: version.Version}}}, nil
+	})
 }
 
 func Run(ctx context.Context, st *State) error {

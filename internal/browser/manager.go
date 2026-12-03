@@ -23,6 +23,7 @@ import (
 type ProxyLister interface {
 	Listen(browserID string) (string, error)
 	Unlisten(url string) error
+	CASPKIHash() string
 }
 
 type Manager struct {
@@ -247,7 +248,12 @@ func chromeEnv(displayEnv map[string]string) map[string]string {
 // See ADR-0050, ADR-0032, ADR-0040.
 func (m *Manager) createInstance(browserID string) (*instance, error) {
 	proxyURL := ""
+	var caSPKI string
 	if m.proxy != nil {
+		caSPKI = m.proxy.CASPKIHash()
+		if caSPKI == "" {
+			return nil, errors.New("proxy CA SPKI hash is empty")
+		}
 		var err error
 		if proxyURL, err = m.proxy.Listen(browserID); err != nil {
 			return nil, err
@@ -286,7 +292,7 @@ func (m *Manager) createInstance(browserID string) (*instance, error) {
 	disp := sd.d
 	ctx, err := m.drv.LaunchPersistentContext(m.ctx, LaunchOptions{
 		UserDataDir: profile, ExecutablePath: chrome, ProxyServer: proxyURL,
-		Args: chromeargs.Build(profile, proxyURL), Env: chromeEnv(disp.Env()),
+		Args: chromeargs.Build(profile, proxyURL, caSPKI), Env: chromeEnv(disp.Env()),
 	})
 	if err != nil {
 		cleanup(disp)

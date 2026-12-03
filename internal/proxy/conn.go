@@ -407,26 +407,27 @@ func (cc *clientConn) dialOrigin(scheme, host string, port int) (originConn, err
 		o := newH1Origin(cc.p, up, via, host, port, false)
 		return o, cc.watch(func(ctx context.Context) error { return o.dial(ctx) })
 	}
-	var tconn *tls.Conn
+	var tconn net.Conn
+	var alpn string
 	err := cc.watch(func(ctx context.Context) error {
-		t, err := tlsDial(ctx, up, host, port, true)
-		tconn = t
+		t, a, err := tlsDial(ctx, up, host, port, true)
+		tconn, alpn = t, a
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cc.originOverTLS(tconn, host, port), nil
+	return cc.originOverTLS(tconn, alpn, host, port), nil
 }
 
-func (cc *clientConn) originOverTLS(tconn *tls.Conn, host string, port int) originConn {
-	if tconn.ConnectionState().NegotiatedProtocol != "h2" {
+func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, host string, port int) originConn {
+	if alpn != "h2" {
 		o := newH1Origin(cc.p, cc.p.upstream(), nil, host, port, true)
 		o.conn.Store(connRef{tconn})
 		o.br = bufio.NewReader(tconn)
 		return o
 	}
-	return &h2Origin{p: cc.p, up: cc.p.upstream(), host: host, port: port, addr_: net.JoinHostPort(host, strconv.Itoa(port)), first: tconn}
+	return &h2Origin{p: cc.p, up: cc.p.upstream(), host: host, port: port, addr_: net.JoinHostPort(host, strconv.Itoa(port)), first: tconn, firstALPN: alpn}
 }
 
 func (cc *clientConn) handleConnect(req *httpx.Request) {
@@ -475,10 +476,11 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		cc.serveH1()
 		return
 	}
-	var tconn *tls.Conn
+	var tconn net.Conn
+	var alpn string
 	err = cc.watch(func(ctx context.Context) error {
-		t, err := tlsHandshake(ctx, conn, host, true)
-		tconn = t
+		t, a, err := tlsHandshake(ctx, conn, host, true)
+		tconn, alpn = t, a
 		return err
 	})
 	if err != nil {
@@ -489,11 +491,11 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		cc.p.recordConnectError(req, cc.browserID, msg)
 		return
 	}
-	origin := cc.originOverTLS(tconn, host, port)
+	origin := cc.originOverTLS(tconn, alpn, host, port)
 	if !cc.setOrigin("https://"+target, origin) {
 		return
 	}
-	clientTLS, err := cc.mitmHandshake(host, tconn.ConnectionState().NegotiatedProtocol == "h2")
+	clientTLS, err := cc.mitmHandshake(host, alpn == "h2")
 	if err != nil {
 		return
 	}
