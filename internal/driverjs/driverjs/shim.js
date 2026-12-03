@@ -7,6 +7,8 @@ const pw = () => (chromium ??= require('patchright').chromium);
 
 const PROTOCOL = 1;
 const SHUTDOWN_GRACE_MS = 10000;
+const WAIT_POLL_MS = 25;
+const CONTEXT_LOST = /Execution context was destroyed|Cannot find context with specified id/;
 
 const API_NAME_PREFIX = /^([a-z][A-Za-z]*)\.([A-Za-z]+)(: )/;
 const ACRONYMS = { newCDPSession: 'new_cdp_session', newBrowserCDPSession: 'new_browser_cdp_session' };
@@ -131,6 +133,26 @@ function normalizeCookie(cookie) {
   }
   if (typeof cookie.expires === 'number' && cookie.expires !== 0) copy.expires = cookie.expires;
   return copy;
+}
+
+// See ADR-0057.
+function evaluateInPage({ expression, arg }) {
+  const run = (source) => {
+    const result = globalThis.eval(source);
+    return typeof result === 'function' ? result(arg) : result;
+  };
+  const settle = (value) => (typeof value === 'function' ? value(arg) : value);
+  try {
+    return run(expression);
+  } catch (e) {
+    if (!(e instanceof SyntaxError) || !/\bawait\b/.test(expression)) throw e;
+    try {
+      return Promise.resolve(run('(async () => (' + expression + '))()')).then(settle);
+    } catch (e2) {
+      if (!(e2 instanceof SyntaxError)) throw e2;
+      return Promise.resolve(run('(async () => {\n' + expression + '\n})()')).then(settle);
+    }
+  }
 }
 
 function createBackend() {
@@ -284,38 +306,50 @@ function createBackend() {
       };
     },
     async pageEvaluate(params) {
-      const value = await page(params).evaluate(
-        (expression) => {
-          const result = globalThis.eval(expression);
-          return typeof result === 'function' ? result() : result;
-        },
-        params.expression,
-        undefined,
-        false,
-      );
+      const value = await page(params).evaluate(evaluateInPage, { expression: params.expression }, undefined, false);
       return { value };
     },
     async pageWaitForFunction(params) {
-      const handle = await page(params).waitForFunction(
-        ({ expression, arg }) => {
-          let evaled;
-          const result = evaled ?? globalThis.eval(expression);
-          if (typeof result === 'function') {
-            evaled = result;
-            return result(arg);
+      let timer;
+      let stopped = false;
+      const expired = new Promise((_, reject) => {
+        if (!(params.timeout > 0)) return;
+        timer = setTimeout(() => {
+          const err = new Error(`page.waitForFunction: Timeout ${params.timeout}ms exceeded.`);
+          err.name = 'TimeoutError';
+          reject(err);
+        }, params.timeout);
+        timer.unref();
+      });
+      const poll = (async () => {
+        while (!stopped) {
+          let handle;
+          // See ADR-0057.
+          try {
+            handle = await page(params).evaluateHandle(evaluateInPage, { expression: params.expression, arg: params.arg }, undefined, false);
+          } catch (e) {
+            if (!CONTEXT_LOST.test(describeError(e).message)) throw e;
+            await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
+            continue;
           }
-          return result;
-        },
-        { expression: params.expression, arg: params.arg },
-        { timeout: params.timeout },
-      );
-      let value;
+          let value;
+          try {
+            value = await handle.jsonValue();
+          } catch {
+            value = handle.toString();
+          }
+          handle.dispose();
+          if (stopped) return;
+          if (value) return value;
+          await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
+        }
+      })();
       try {
-        value = await handle.jsonValue();
-      } catch {
-        value = handle.toString();
+        return { value: await Promise.race([poll, expired]) };
+      } finally {
+        stopped = true;
+        clearTimeout(timer);
       }
-      return { value };
     },
     async pageScreenshot(params) {
       const buffer = await page(params).screenshot({ type: params.type, fullPage: false });
@@ -428,6 +462,6 @@ function main() {
   process.on('SIGINT', shutdown);
 }
 
-module.exports = { PROTOCOL, createLineReader, createServer, createBackend, describeError, pythonApiName };
+module.exports = { PROTOCOL, createLineReader, createServer, createBackend, describeError, evaluateInPage, pythonApiName };
 
 if (require.main === module) main();

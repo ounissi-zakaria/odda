@@ -168,11 +168,12 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return b.Navigate(in.BrowserID, in.TabID, in.URL, time.Duration(timeout*float64(time.Second)), waitUntil)
 	})
-	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression, not statements; returned Promises are\nawaited; the return value must be JSON-serializable.\n", func(in struct {
-		BrowserID string  `json:"browser_id"`
-		TabID     int     `json:"tab_id"`
-		JS        *string `json:"js,omitempty"`
-		File      *string `json:"file,omitempty"`
+	add(s, "eval", "Execute JavaScript in the target tab and return the raw value.\n\njs is an expression; a statement list also runs, and `await` is\nallowed (a statement list that awaits must `return` its value). Returned\nPromises are awaited; the value must be JSON-serializable. timeout is\nthe wait budget in seconds (default 30, 0 = no limit).\n", func(in struct {
+		BrowserID string   `json:"browser_id"`
+		TabID     int      `json:"tab_id"`
+		JS        *string  `json:"js,omitempty"`
+		File      *string  `json:"file,omitempty"`
+		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
 		if in.JS != nil && in.File != nil {
 			return nil, errs.Param("Provide either js or file, not both")
@@ -188,7 +189,11 @@ func registerTools(s *mcp.Server, st *State) {
 			}
 			js = &text
 		}
-		return b.Eval(in.BrowserID, in.TabID, *js)
+		timeout := 30.0
+		if in.Timeout != nil {
+			timeout = *in.Timeout
+		}
+		return b.Eval(in.BrowserID, in.TabID, *js, time.Duration(timeout*float64(time.Second)))
 	})
 	add(s, "wait_for", "Poll a JS expression until it's truthy or timeout in the target tab.", func(in struct {
 		BrowserID  string   `json:"browser_id"`

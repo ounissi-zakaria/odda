@@ -495,13 +495,13 @@ func (m *Manager) Navigate(browserID string, tabID int, url string, timeout time
 	return inst.navigate(tabID, url, timeout, waitUntil)
 }
 
-func (m *Manager) Eval(browserID string, tabID int, js string) (any, error) {
+func (m *Manager) Eval(browserID string, tabID int, js string, timeout time.Duration) (any, error) {
 	inst, done, err := m.targeted(browserID)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	v, err := inst.evalJS(tabID, js)
+	v, err := inst.evalJS(tabID, js, timeout)
 	return normalize(v), err
 }
 

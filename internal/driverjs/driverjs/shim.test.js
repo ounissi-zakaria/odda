@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { PassThrough } = require('node:stream');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
-const { PROTOCOL, createLineReader, createServer, createBackend, describeError, pythonApiName } = require('./shim.js');
+const { PROTOCOL, createLineReader, createServer, createBackend, describeError, evaluateInPage, pythonApiName } = require('./shim.js');
 
 function harness(backend) {
   const input = new PassThrough();
@@ -191,4 +191,18 @@ test('shim entrypoint speaks the same framing over real stdio and exits on EOF',
   assert.equal(lines.length, 3);
   assert.equal(code, 0);
   assert.equal(err, '');
+});
+
+test('evaluateInPage keeps sync semantics and lifts a script that awaits into an async function', async () => {
+  assert.equal(evaluateInPage({ expression: '1 + 1' }), 2);
+  assert.equal(evaluateInPage({ expression: 'let a = 1; a + 1' }), 2);
+  assert.equal(evaluateInPage({ expression: '() => 7' }), 7);
+  assert.equal(evaluateInPage({ expression: '(a) => a + 1', arg: 1 }), 2);
+  assert.equal(evaluateInPage({ expression: 'const s = "await"; s.length' }), 5);
+  assert.equal(await evaluateInPage({ expression: 'await Promise.resolve(41)' }), 41);
+  assert.equal(await evaluateInPage({ expression: 'const r = await Promise.resolve(41); return r + 1' }), 42);
+  assert.equal(await evaluateInPage({ expression: 'async () => await Promise.resolve(3)' }), 3);
+  assert.throws(() => evaluateInPage({ expression: '1 +' }), SyntaxError);
+  assert.throws(() => evaluateInPage({ expression: 'await 1 +' }), SyntaxError);
+  assert.throws(() => evaluateInPage({ expression: "await 'x'.nope(" }), SyntaxError);
 });

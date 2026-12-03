@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -87,7 +88,7 @@ func TestNavigateTimeoutAndClosedErrors(t *testing.T) {
 	page.mu.Unlock()
 	_, err = env.m.Navigate(bid, 1, "http://x/", 0, "load")
 	env.mustErr(t, "Tab 1 closed during navigation.", err)
-	if _, err := env.m.Eval(bid, 1, "1"); err == nil || err.Error() != "Tab 1 not found in browser "+bid+"." {
+	if _, err := env.m.Eval(bid, 1, "1", 0); err == nil || err.Error() != "Tab 1 not found in browser "+bid+"." {
 		t.Fatalf("a target-closed action must drop the tab: %v", err)
 	}
 }
@@ -96,7 +97,7 @@ func TestNavigateAndEvalAndWaitFor(t *testing.T) {
 	env, bid, page := openPage(t)
 	page.mu.Lock()
 	page.title = "Listener Test"
-	page.evalHook = func(expr string) (any, error) {
+	page.evalHook = func(ctx context.Context, expr string) (any, error) {
 		switch expr {
 		case "document.title":
 			return "Listener Test", nil
@@ -112,14 +113,14 @@ func TestNavigateAndEvalAndWaitFor(t *testing.T) {
 	if err != nil || r["status"] != "Navigated to: http://site/" || len(r) != 1 {
 		t.Fatalf("navigate = %v %v", r, err)
 	}
-	if v, err := env.m.Eval(bid, 1, "document.title"); err != nil || v != "Listener Test" {
+	if v, err := env.m.Eval(bid, 1, "document.title", 0); err != nil || v != "Listener Test" {
 		t.Fatalf("eval = %v %v", v, err)
 	}
-	_, err = env.m.Eval(bid, 1, "throw")
+	_, err = env.m.Eval(bid, 1, "throw", 0)
 	env.mustErr(t, "JavaScript error: Error: boom\n    at <anonymous>:1:1", err)
 	page.mu.Lock()
 	page.waitHook = func(fn string, timeout time.Duration) (any, error) {
-		if fn != "() => { try { const v = (window.__ready); return v ? v : false; } catch (e) { return false; } }" {
+		if fn != "async () => { try { const v = await (window.__ready); return v ? v : false; } catch (e) { return false; } }" {
 			return nil, fmt.Errorf("unexpected fn %q", fn)
 		}
 		if timeout != 1500*time.Millisecond {
@@ -166,7 +167,7 @@ func TestDialogTriggerRuleAndRejection(t *testing.T) {
 		t.Fatalf("navigate result = %v", r)
 	}
 	expected := "Tab 1 has an open confirm dialog ('confirm-message') — handle it with dialog_handle, then retry this call."
-	_, err = env.m.Eval(bid, 1, "1 + 1")
+	_, err = env.m.Eval(bid, 1, "1 + 1", 0)
 	env.mustErr(t, expected, err)
 	_, err = env.m.PageSnapshot(bid, 1, nil, false, false)
 	env.mustErr(t, expected, err)
@@ -194,12 +195,12 @@ func TestDialogTriggerRuleAndRejection(t *testing.T) {
 		if done {
 			break
 		}
-		_, err = env.m.Eval(bid, 1, "1 + 1")
+		_, err = env.m.Eval(bid, 1, "1 + 1", 0)
 		if err != nil {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	if v, err := env.m.Eval(bid, 1, "1 + 1"); err != nil || v != 2 {
+	if v, err := env.m.Eval(bid, 1, "1 + 1", 0); err != nil || v != 2 {
 		t.Fatalf("eval after handling = %v %v", v, err)
 	}
 	_, err = env.m.HandleDialog(bid, 1, "accept", nil)
@@ -213,7 +214,7 @@ func TestDialogHandleSemantics(t *testing.T) {
 		page.mu.Lock()
 		page.dialogOnEval = &spec
 		page.mu.Unlock()
-		r, err := env.m.Eval(bid, 1, "(window.alert('x'), 42)")
+		r, err := env.m.Eval(bid, 1, "(window.alert('x'), 42)", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,11 +292,11 @@ func TestDialogUserCloseClearsAndUnblocks(t *testing.T) {
 	page.mu.Lock()
 	page.dialogOnEval = &fakeDialogSpec{typ: "confirm", message: "confirm-message", defaultValue: ""}
 	page.mu.Unlock()
-	if _, err := env.m.Eval(bid, 1, "(window.confirm('confirm-message'), 1)"); err != nil {
+	if _, err := env.m.Eval(bid, 1, "(window.confirm('confirm-message'), 1)", 0); err != nil {
 		t.Fatal(err)
 	}
 	expected := "Tab 1 has an open confirm dialog ('confirm-message') — handle it with dialog_handle, then retry this call."
-	_, err := env.m.Eval(bid, 1, "1 + 1")
+	_, err := env.m.Eval(bid, 1, "1 + 1", 0)
 	env.mustErr(t, expected, err)
 	page.userCloseDialog()
 	inst := env.instance(bid)
@@ -320,14 +321,14 @@ func TestDialogUserCloseClearsAndUnblocks(t *testing.T) {
 	}
 	_, err = env.m.HandleDialog(bid, 1, "accept", nil)
 	env.mustErr(t, fmt.Sprintf("Tab 1 in browser %s has no open dialog.", bid), err)
-	if v, err := env.m.Eval(bid, 1, "1 + 1"); err != nil || v != 2 {
+	if v, err := env.m.Eval(bid, 1, "1 + 1", 0); err != nil || v != 2 {
 		t.Fatalf("eval after user close = %v %v", v, err)
 	}
 
 	page.mu.Lock()
 	page.dialogOnEval = &fakeDialogSpec{typ: "alert", message: "second", defaultValue: ""}
 	page.mu.Unlock()
-	if _, err := env.m.Eval(bid, 1, "(window.alert('second'), 1)"); err != nil {
+	if _, err := env.m.Eval(bid, 1, "(window.alert('second'), 1)", 0); err != nil {
 		t.Fatal(err)
 	}
 	page.mu.Lock()
@@ -371,7 +372,7 @@ func TestTabsCloseReportsDialogAndTabsOpenOnloadDialog(t *testing.T) {
 	page.mu.Lock()
 	page.dialogOnEval = &fakeDialogSpec{typ: "prompt", message: "prompt-message", defaultValue: "typed"}
 	page.mu.Unlock()
-	if _, err := env.m.Eval(bid, 1, "(window.prompt('prompt-message'), 1)"); err != nil {
+	if _, err := env.m.Eval(bid, 1, "(window.prompt('prompt-message'), 1)", 0); err != nil {
 		t.Fatal(err)
 	}
 	r, err = env.m.CloseTab(bid, tidB)
@@ -406,7 +407,7 @@ func TestDialogHandleOnClosedTab(t *testing.T) {
 	page.mu.Lock()
 	page.dialogOnEval = &fakeDialogSpec{typ: "confirm", message: "m", defaultValue: ""}
 	page.mu.Unlock()
-	if _, err := env.m.Eval(bid, 1, "(window.confirm('m'), 1)"); err != nil {
+	if _, err := env.m.Eval(bid, 1, "(window.confirm('m'), 1)", 0); err != nil {
 		t.Fatal(err)
 	}
 	page.mu.Lock()
@@ -1001,7 +1002,7 @@ func TestConcurrentToolCallsKeepInstanceConsistent(t *testing.T) {
 			defer wg.Done()
 			switch i % 4 {
 			case 0:
-				_, _ = env.m.Eval(bid, 1, "1")
+				_, _ = env.m.Eval(bid, 1, "1", 0)
 			case 1:
 				_, _ = env.m.PageSnapshot(bid, 1, nil, false, true)
 			case 2:
@@ -1016,4 +1017,16 @@ func TestConcurrentToolCallsKeepInstanceConsistent(t *testing.T) {
 	if n := len(rows[0]["tabs"].([]map[string]any)); n != 5 {
 		t.Fatalf("tabs = %d", n)
 	}
+}
+
+func TestEvalDeadline(t *testing.T) {
+	env, bid, page := openPage(t)
+	page.mu.Lock()
+	page.evalHook = func(ctx context.Context, expr string) (any, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	page.mu.Unlock()
+	_, err := env.m.Eval(bid, 1, "new Promise(() => {})", 1500*time.Millisecond)
+	env.mustErr(t, "Timeout after 1.5s waiting for the expression to finish (it may still be running in the page)", err)
 }

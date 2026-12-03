@@ -113,8 +113,8 @@ func (a pageAdapter) Goto(url string, timeout time.Duration, waitUntil string) e
 	_, err := a.p.Goto(url, timeout, waitUntil)
 	return wrapDriverError(err)
 }
-func (a pageAdapter) Evaluate(expression string) (any, error) {
-	v, err := a.p.Evaluate(expression)
+func (a pageAdapter) EvaluateContext(ctx context.Context, expression string) (any, error) {
+	v, err := a.p.EvaluateContext(ctx, expression)
 	return v, wrapDriverError(err)
 }
 

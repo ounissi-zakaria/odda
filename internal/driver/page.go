@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"sync/atomic"
@@ -78,14 +79,14 @@ func (p *Page) Goto(url string, timeout time.Duration, waitUntil string) (*Navig
 	return r.Navigation, err
 }
 
-func (p *Page) Evaluate(expression string) (any, error) {
+func (p *Page) EvaluateContext(ctx context.Context, expression string) (any, error) {
 	var r struct {
 		Value any `json:"value"`
 	}
-	err := p.c.call("pageEvaluate", struct {
+	err := p.c.callCtx(ctx, "pageEvaluate", struct {
 		Page       int64  `json:"page"`
 		Expression string `json:"expression"`
-	}{p.id, expression}, &r)
+	}{p.id, expression}, &r, nil)
 	return r.Value, err
 }
 
@@ -131,18 +132,6 @@ func (p *Page) AriaSnapshot(o AriaSnapshotOptions) (string, error) {
 		Boxes bool   `json:"boxes,omitempty"`
 	}{p.id, o.Mode, o.Depth, o.Boxes}, &r)
 	return r.Snapshot, err
-}
-
-func (p *Page) DevicePixelRatio() (float64, error) {
-	v, err := p.Evaluate("window.devicePixelRatio")
-	if err != nil {
-		return 0, err
-	}
-	f, ok := v.(float64)
-	if !ok {
-		return 0, fmt.Errorf("driver: devicePixelRatio evaluated to %T, not a number", v)
-	}
-	return f, nil
 }
 
 func (p *Page) MouseClick(x, y float64) error {

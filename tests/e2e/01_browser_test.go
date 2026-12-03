@@ -231,6 +231,46 @@ func TestEvalFileModeAndValidation(t *testing.T) {
 	h.Call("browser_close", map[string]any{"browser_id": bid})
 }
 
+func TestEvalAwaitsAndTimesOut(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
+	bid, tid := h.OpenBrowser(fx.Base() + "/")
+	if got := h.Eval(bid, tid, "await Promise.resolve(41)"); got != "41" {
+		t.Fatalf("await eval = %q", got)
+	}
+	if got := h.Eval(bid, tid, "const r = await new Promise((ok) => setTimeout(() => ok(7), 100)); return r * 6"); got != "42" {
+		t.Fatalf("awaiting statement list = %q", got)
+	}
+	if got := h.Eval(bid, tid, "let a = 1; a + 1"); got != "2" {
+		t.Fatalf("statement list = %q", got)
+	}
+	if got := h.CallErr("eval", map[string]any{"browser_id": bid, "tab_id": tid, "js": "new Promise(() => {})", "timeout": 0.5}); got != "Timeout after 0.5s waiting for the expression to finish (it may still be running in the page)" {
+		t.Fatalf("timeout err = %q", got)
+	}
+	if got := h.CallErr("eval", map[string]any{"browser_id": bid, "tab_id": tid, "js": "await 1 +"}); !strings.HasPrefix(got, "JavaScript error: Page.evaluate: SyntaxError") {
+		t.Fatalf("syntax err = %q", got)
+	}
+}
+
+func TestWaitForAwaitsTheExpression(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	fx := testfix.FixtureSite(t, []string{"index.html"}, "")
+	bid, tid := h.OpenBrowser(fx.Base() + "/")
+	h.Eval(bid, tid, "window.__later = undefined; setTimeout(() => { window.__later = 'ready'; }, 300)")
+	start := time.Now()
+	if got := h.WaitFor(bid, tid, "new Promise((ok) => setTimeout(() => ok(window.__later), 5))"); got != "ready" || time.Since(start) < 300*time.Millisecond {
+		t.Fatalf("promise wait = %q after %v", got, time.Since(start))
+	}
+	if got := h.WaitFor(bid, tid, "await new Promise((ok) => setTimeout(() => ok(window.__later), 5))"); got != "ready" {
+		t.Fatalf("await wait = %q", got)
+	}
+	if got := h.CallErr("wait_for", map[string]any{"browser_id": bid, "tab_id": tid, "expression": "window.__never", "timeout": 0.5}); got != "Timeout after 0.5s waiting for expression to become truthy" {
+		t.Fatalf("timeout err = %q", got)
+	}
+}
+
 func TestScreenshotDefaultAndOutputPath(t *testing.T) {
 	t.Parallel()
 	h := Start(t)

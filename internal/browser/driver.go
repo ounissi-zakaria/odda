@@ -38,7 +38,7 @@ type Page interface {
 	IsClosed() bool
 	Close() error
 	Goto(url string, timeout time.Duration, waitUntil string) error
-	Evaluate(expression string) (any, error)
+	EvaluateContext(ctx context.Context, expression string) (any, error)
 	WaitForFunction(fn string, arg any, timeout time.Duration) (any, error)
 	Screenshot(otype string) ([]byte, error)
 	AriaSnapshot(o AriaSnapshotOptions) (string, error)

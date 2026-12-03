@@ -24,7 +24,8 @@ type fakePage struct {
 	listeners      map[string][]func(map[string]any)
 	window         map[string]any
 	titleBlock     chan struct{}
-	evalHook       func(expr string) (any, error)
+	evalHook       func(ctx context.Context, expr string) (any, error)
+	hitTarget      string
 	gotoHook       func(url string, timeout time.Duration, waitUntil string) error
 	waitHook       func(fn string, timeout time.Duration) (any, error)
 	cappedText     string
@@ -132,7 +133,7 @@ func (f *fakePage) Goto(url string, timeout time.Duration, waitUntil string) err
 	return nil
 }
 
-func (f *fakePage) Evaluate(expression string) (any, error) {
+func (f *fakePage) EvaluateContext(ctx context.Context, expression string) (any, error) {
 	f.mu.Lock()
 	st := f.dialog
 	win := f.window
@@ -191,7 +192,7 @@ func (f *fakePage) Evaluate(expression string) (any, error) {
 		return nil, nil
 	}
 	if hook != nil {
-		return hook(expression)
+		return hook(ctx, expression)
 	}
 	return nil, nil
 }

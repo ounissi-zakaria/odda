@@ -1,4 +1,5 @@
 # `wait-for` treats a thrown error as falsy and keeps polling
+Amended by ADR-0057 — polling moved into the driver and the wrapper became async; a throw still counts as falsy.
 
 `odda wait-for` wraps the agent-supplied expression in a `try`/`catch`
 inside the polling function (`browser.py:wait_for`): `() => { try {

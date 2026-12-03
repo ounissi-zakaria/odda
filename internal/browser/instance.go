@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
@@ -292,7 +293,7 @@ func (in *instance) onDialogOpen(tabID int, params map[string]any) {
 		probe := &probeHandle{done: make(chan struct{})}
 		entry.probe = probe
 		go func() {
-			_, _ = page.Evaluate("1")
+			_, _ = page.EvaluateContext(context.Background(), "1")
 			close(probe.done)
 			in.onProbeDone(tabID, probe)
 		}()
@@ -550,26 +551,37 @@ func (in *instance) navigate(tabID int, url string, timeout time.Duration, waitU
 	return map[string]any{"status": "Navigated to: " + url}, nil
 }
 
-// See ADR-0022.
-func (in *instance) evalJS(tabID int, js string) (any, error) {
+// See ADR-0022, ADR-0057.
+func (in *instance) evalJS(tabID int, js string, timeout time.Duration) (any, error) {
 	page, err := in.requireReadyTab(tabID)
 	if err != nil {
 		return nil, err
 	}
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	_, result, err := in.raceDialog(tabID, func() (any, error) {
-		return in.runAction(tabID, "eval", func() (any, error) { return page.Evaluate(js) },
-			func(exc error) error { return errs.Browser("JavaScript error: %s", exc) })
+		return in.runAction(tabID, "eval", func() (any, error) { return page.EvaluateContext(ctx, js) },
+			func(exc error) error {
+				if errors.Is(exc, context.DeadlineExceeded) {
+					return errs.Browser("Timeout after %gs waiting for the expression to finish (it may still be running in the page)", timeout.Seconds())
+				}
+				return errs.Browser("JavaScript error: %s", exc)
+			})
 	})
 	return result, err
 }
 
-// See ADR-0014.
+// See ADR-0014, ADR-0057.
 func (in *instance) waitFor(tabID int, expression string, timeout time.Duration) (any, error) {
 	page, err := in.requireReadyTab(tabID)
 	if err != nil {
 		return nil, err
 	}
-	fn := "() => { try { const v = (" + expression + "); return v ? v : false; } catch (e) { return false; } }"
+	fn := "async () => { try { const v = await (" + expression + "); return v ? v : false; } catch (e) { return false; } }"
 	_, result, err := in.raceDialog(tabID, func() (any, error) {
 		return in.runAction(tabID, "wait-for", func() (any, error) { return page.WaitForFunction(fn, nil, timeout) },
 			func(exc error) error {
@@ -611,7 +623,7 @@ func (in *instance) screenshot(tabID int, output string, annotate bool) (string,
 			return nil, err
 		}
 		dsf := 1.0
-		if v, err := page.Evaluate("window.devicePixelRatio"); err == nil {
+		if v, err := page.EvaluateContext(context.Background(), "window.devicePixelRatio"); err == nil {
 			switch n := v.(type) {
 			case float64:
 				if n > 0 {

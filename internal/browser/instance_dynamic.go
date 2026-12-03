@@ -264,7 +264,7 @@ func (in *instance) coverageStop(tabID int) (map[string]any, error) {
 }
 
 func (in *instance) evalRows(tabID int, expr string) []any {
-	result, err := in.evalJS(tabID, expr)
+	result, err := in.evalJS(tabID, expr, 0)
 	if err != nil || result == nil {
 		return nil
 	}
@@ -299,8 +299,8 @@ func (in *instance) wrapClear(tabID int) (map[string]any, error) {
 	if _, err := in.requireTab(tabID); err != nil {
 		return nil, err
 	}
-	prev, _ := in.evalJS(tabID, "typeof window.__oddaWrap === 'undefined' ? 0 : window.__oddaWrap.length")
-	if _, err := in.evalJS(tabID, "window.__oddaWrap = []"); err != nil {
+	prev, _ := in.evalJS(tabID, "typeof window.__oddaWrap === 'undefined' ? 0 : window.__oddaWrap.length", 0)
+	if _, err := in.evalJS(tabID, "window.__oddaWrap = []", 0); err != nil {
 		return nil, err
 	}
 	count := 0
@@ -372,8 +372,8 @@ func (in *instance) logpointClear(tabID int) (map[string]any, error) {
 	if _, err := in.requireTab(tabID); err != nil {
 		return nil, err
 	}
-	prev, _ := in.evalJS(tabID, "typeof window.__oddaLogpoint === 'undefined' ? 0 : window.__oddaLogpoint.length")
-	if _, err := in.evalJS(tabID, "window.__oddaLogpoint = []"); err != nil {
+	prev, _ := in.evalJS(tabID, "typeof window.__oddaLogpoint === 'undefined' ? 0 : window.__oddaLogpoint.length", 0)
+	if _, err := in.evalJS(tabID, "window.__oddaLogpoint = []", 0); err != nil {
 		return nil, err
 	}
 	count := 0

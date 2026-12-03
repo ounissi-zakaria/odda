@@ -477,7 +477,7 @@ func TestTabLifecycleAndIdMonotonicity(t *testing.T) {
 	if err != nil || r["tab_id"] != 2 || r["status"] != "closed" || len(r) != 3 {
 		t.Fatalf("tabs_close = %v %v", r, err)
 	}
-	if _, err := env.m.Eval(bid, 2, "1"); err == nil || err.Error() != "Tab 2 not found in browser "+bid+"." {
+	if _, err := env.m.Eval(bid, 2, "1", 0); err == nil || err.Error() != "Tab 2 not found in browser "+bid+"." {
 		t.Fatalf("closed tab eval = %v", err)
 	}
 	r, err = env.m.OpenTab(bid, strPtr("http://y/"))
@@ -525,7 +525,7 @@ func TestMultipleBrowsersIsolatedAndIdsNeverReused(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("tabs_list = %v", rows)
 	}
-	if v, err := env.m.Eval(b3, 1, "document.title"); err != nil || v != nil {
+	if v, err := env.m.Eval(b3, 1, "document.title", 0); err != nil || v != nil {
 		t.Fatalf("eval b3 = %v %v", v, err)
 	}
 	for _, b := range []string{b3, b2} {
@@ -546,7 +546,7 @@ func TestUnknownBrowserAndTabErrors(t *testing.T) {
 	bid := env.open(t, "")["browser_id"].(string)
 	for name, call := range map[string]func(string, int) error{
 		"navigate":  func(b string, tab int) error { _, err := env.m.Navigate(b, tab, "http://x", 0, "load"); return err },
-		"eval":      func(b string, tab int) error { _, err := env.m.Eval(b, tab, "1"); return err },
+		"eval":      func(b string, tab int) error { _, err := env.m.Eval(b, tab, "1", 0); return err },
 		"wait_for":  func(b string, tab int) error { _, err := env.m.WaitFor(b, tab, "1", time.Second); return err },
 		"snapshot":  func(b string, tab int) error { _, err := env.m.PageSnapshot(b, tab, nil, false, false); return err },
 		"find":      func(b string, tab int) error { _, err := env.m.PageFind(b, tab, "x", false); return err },

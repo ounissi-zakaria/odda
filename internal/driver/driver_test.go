@@ -280,7 +280,7 @@ func TestPageInteraction(t *testing.T) {
 	if got, _ := page.URL(); got != srv.URL+"/interaction.html" {
 		t.Errorf("url = %q", got)
 	}
-	v, err := page.Evaluate("({n: 1 + 1, s: 'x', b: true, nil: null, u: undefined, arr: [1, 'a'], win: typeof window.__oddaWrap})")
+	v, err := page.EvaluateContext(context.Background(), "({n: 1 + 1, s: 'x', b: true, nil: null, u: undefined, arr: [1, 'a'], win: typeof window.__oddaWrap})")
 	if err != nil {
 		t.Fatalf("Evaluate: %v", err)
 	}
@@ -291,18 +291,34 @@ func TestPageInteraction(t *testing.T) {
 	if obj["arr"].([]any)[0] != float64(1) {
 		t.Errorf("arr = %#v", obj["arr"])
 	}
-	if v, err := page.Evaluate("window.__x = 7"); err != nil || v != float64(7) {
+	if v, err := page.EvaluateContext(context.Background(), "window.__x = 7"); err != nil || v != float64(7) {
 		t.Errorf("assignment evaluate = %#v %v", v, err)
 	}
-	if v, err := page.Evaluate("() => window.__x"); err != nil || v != float64(7) {
+	if v, err := page.EvaluateContext(context.Background(), "() => window.__x"); err != nil || v != float64(7) {
 		t.Errorf("function expression evaluate = %#v %v", v, err)
 	}
-	if v, err := page.Evaluate("window.__x"); err != nil || v != float64(7) {
+	if v, err := page.EvaluateContext(context.Background(), "window.__x"); err != nil || v != float64(7) {
 		t.Errorf("main world read = %#v %v", v, err)
 	}
-	dpr, err := page.DevicePixelRatio()
-	if err != nil || dpr <= 0 {
-		t.Errorf("DevicePixelRatio = %v %v", dpr, err)
+	dpr, _ := page.EvaluateContext(context.Background(), "window.devicePixelRatio")
+	if n, ok := dpr.(float64); !ok || n <= 0 {
+		t.Errorf("devicePixelRatio = %#v", dpr)
+	}
+	if v, err := page.EvaluateContext(context.Background(), "await Promise.resolve(41)"); err != nil || v != float64(41) {
+		t.Errorf("await evaluate = %#v %v", v, err)
+	}
+	if v, err := page.EvaluateContext(context.Background(), "const r = await Promise.resolve(41); return r + 1"); err != nil || v != float64(42) {
+		t.Errorf("awaiting statement list = %#v %v", v, err)
+	}
+	if v, err := page.EvaluateContext(context.Background(), "let a = 1; a + 1"); err != nil || v != float64(2) {
+		t.Errorf("statement list evaluate = %#v %v", v, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = page.EvaluateContext(ctx, "new Promise(() => {})")
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+		t.Errorf("deadline = %v after %v", err, time.Since(start))
 	}
 
 	snapshot, err := page.AriaSnapshot(AriaSnapshotOptions{Mode: "ai"})
@@ -329,19 +345,19 @@ func TestPageInteraction(t *testing.T) {
 	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- button "Click me"`)).Click(5 * time.Second); err != nil {
 		t.Fatalf("click: %v", err)
 	}
-	if v, _ := page.Evaluate("window.clicks"); v != float64(1) {
+	if v, _ := page.EvaluateContext(context.Background(), "window.clicks"); v != float64(1) {
 		t.Errorf("clicks = %#v", v)
 	}
 	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- textbox`)).Fill("hello", 5*time.Second); err != nil {
 		t.Fatalf("fill: %v", err)
 	}
-	if v, _ := page.Evaluate("document.getElementById('inp').value"); v != "hello" {
+	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('inp').value"); v != "hello" {
 		t.Errorf("input value = %#v", v)
 	}
 	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- textbox`)).Hover(5 * time.Second); err != nil {
 		t.Fatalf("hover: %v", err)
 	}
-	if v, _ := page.Evaluate("document.getElementById('inp').matches(':hover')"); v != true {
+	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('inp').matches(':hover')"); v != true {
 		t.Errorf("hover state = %#v", v)
 	}
 	upload := filepath.Join(t.TempDir(), "upload.txt")
@@ -351,7 +367,7 @@ func TestPageInteraction(t *testing.T) {
 	if err := page.LocatorByAriaRef(refFor(t, snapshot, `- button "Choose File"`)).SetInputFiles([]string{upload}, 5*time.Second); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
-	if v, _ := page.Evaluate("document.getElementById('file').files[0].name"); v != "upload.txt" {
+	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('file').files[0].name"); v != "upload.txt" {
 		t.Errorf("uploaded file = %#v", v)
 	}
 	if err := page.MouseMove(205, 205); err != nil {
@@ -360,11 +376,11 @@ func TestPageInteraction(t *testing.T) {
 	if err := page.MouseClick(205, 205); err != nil {
 		t.Fatalf("MouseClick: %v", err)
 	}
-	if v, _ := page.Evaluate("document.getElementById('coords').dataset.hit"); v != "1" {
+	if v, _ := page.EvaluateContext(context.Background(), "document.getElementById('coords').dataset.hit"); v != "1" {
 		t.Errorf("coordinate click = %#v", v)
 	}
 
-	dims, _ := page.Evaluate("[innerWidth, innerHeight]")
+	dims, _ := page.EvaluateContext(context.Background(), "[innerWidth, innerHeight]")
 	xy, _ := dims.([]any)
 	if len(xy) != 2 {
 		t.Fatalf("viewport = %#v", dims)
@@ -394,7 +410,7 @@ func TestPageInteraction(t *testing.T) {
 func TestEvaluateErrorsCarryPlaywrightText(t *testing.T) {
 	c := startClient(t)
 	_, page := launch(t, c)
-	_, err := page.Evaluate("throw new Error('boom')")
+	_, err := page.EvaluateContext(context.Background(), "throw new Error('boom')")
 	var perr *Error
 	if !errors.As(err, &perr) || perr.Name != "Error" || !strings.HasPrefix(err.Error(), "Page.evaluate: Error: boom") {
 		t.Errorf("evaluate error = %#v", err)
@@ -417,7 +433,7 @@ func TestWaitForFunction(t *testing.T) {
 	_, page := launch(t, c)
 	fn := "() => { try { const v = (" + "window.__v" + "); return v ? v : false; } catch (e) { return false; } }"
 	go func() {
-		_, _ = page.Evaluate("setTimeout(() => { window.__v = {ok: 42}; }, 200)")
+		_, _ = page.EvaluateContext(context.Background(), "setTimeout(() => { window.__v = {ok: 42}; }, 200)")
 	}()
 	v, err := page.WaitForFunction(fn, nil, 5*time.Second)
 	if err != nil {
@@ -435,6 +451,27 @@ func TestWaitForFunction(t *testing.T) {
 	v, err = page.WaitForFunction("(arg) => arg.answer", map[string]any{"answer": 42}, 5*time.Second)
 	if err != nil || v != float64(42) {
 		t.Errorf("arg value = %#v %v", v, err)
+	}
+	_, _ = page.EvaluateContext(context.Background(), "window.__later = undefined; setTimeout(() => { window.__later = 42; }, 200)")
+	start = time.Now()
+	for _, fn := range []string{
+		"async () => { try { const v = await (new Promise((resolve) => setTimeout(() => resolve(window.__later), 5))); return v ? v : false; } catch (e) { return false; } }",
+		"async () => { try { const v = await (await new Promise((resolve) => setTimeout(() => resolve(window.__later), 5))); return v ? v : false; } catch (e) { return false; } }",
+	} {
+		if v, err = page.WaitForFunction(fn, nil, 5*time.Second); err != nil || v != float64(42) || time.Since(start) < 200*time.Millisecond {
+			t.Errorf("promise wait %s = %#v %v after %v", fn, v, err, time.Since(start))
+		}
+	}
+}
+
+func TestWaitForFunctionSurvivesNavigation(t *testing.T) {
+	c := startClient(t)
+	_, page := launch(t, c)
+	srv := testServer(t)
+	fn := "async () => { try { const v = await (location.pathname === '/child.html' ? 'arrived' : await (location.href = '" + srv.URL + "/child.html', new Promise(() => {}))); return v ? v : false; } catch (e) { return false; } }"
+	v, err := page.WaitForFunction(fn, nil, 10*time.Second)
+	if err != nil || v != "arrived" {
+		t.Fatalf("WaitForFunction across a navigation = %#v, %v", v, err)
 	}
 }
 
@@ -612,7 +649,7 @@ func TestDialogs(t *testing.T) {
 	if err := <-clickDone; err != nil {
 		t.Fatalf("click after accept: %v", err)
 	}
-	if v, _ := page.Evaluate("window.afterAlert"); v != "done" {
+	if v, _ := page.EvaluateContext(context.Background(), "window.afterAlert"); v != "done" {
 		t.Errorf("page resumed with %#v", v)
 	}
 	if err := page.AcceptDialog(id, ""); err == nil || !strings.Contains(err.Error(), "already handled") {
@@ -631,7 +668,7 @@ func TestDialogs(t *testing.T) {
 	if err := <-clickDone; err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := page.Evaluate("window.confirmResult"); v != false {
+	if v, _ := page.EvaluateContext(context.Background(), "window.confirmResult"); v != false {
 		t.Errorf("dismissed confirm = %#v", v)
 	}
 
@@ -647,7 +684,7 @@ func TestDialogs(t *testing.T) {
 	if err := <-clickDone; err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := page.Evaluate("window.promptResult"); v != "typed" {
+	if v, _ := page.EvaluateContext(context.Background(), "window.promptResult"); v != "typed" {
 		t.Errorf("accepted prompt = %#v", v)
 	}
 	off()
@@ -752,13 +789,13 @@ func TestTwoContextsOnOneClient(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if v, err := pageA.Evaluate("'A' + 1"); err != nil || v != "A1" {
+		if v, err := pageA.EvaluateContext(context.Background(), "'A' + 1"); err != nil || v != "A1" {
 			t.Errorf("pageA evaluate = %#v %v", v, err)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if v, err := pageB.Evaluate("'B' + 2"); err != nil || v != "B2" {
+		if v, err := pageB.EvaluateContext(context.Background(), "'B' + 2"); err != nil || v != "B2" {
 			t.Errorf("pageB evaluate = %#v %v", v, err)
 		}
 	}()
@@ -796,7 +833,7 @@ func TestTwoContextsOnOneClient(t *testing.T) {
 	if len(pagesA) != 0 {
 		t.Errorf("pages of closed A = %v", pagesA)
 	}
-	if _, err := pageB.Evaluate("'still ' + 'alive'"); err != nil {
+	if _, err := pageB.EvaluateContext(context.Background(), "'still ' + 'alive'"); err != nil {
 		t.Errorf("B after closing A: %v", err)
 	}
 	if err := ctxB.Close(); err != nil {
