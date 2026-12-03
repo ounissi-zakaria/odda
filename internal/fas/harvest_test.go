@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ounissi-zakaria/odda/internal/ast"
 )
 
 func keyNames(keys []key) []string {
@@ -227,6 +229,27 @@ func TestLinksHTMLAttributesAndInlineScript(t *testing.T) {
 	defer stub.mu.Unlock()
 	if len(stub.sources) != 2 || !strings.HasPrefix(stub.sources[0], "fetch(") || stub.sources[1] != "var x = 1;" {
 		t.Fatalf("seam sources = %q", stub.sources)
+	}
+}
+
+func TestInlineScriptsReachTheLinkSeamAsRawSpans(t *testing.T) {
+	stub := installSeam(t)
+	body := []byte(`<html><body>
+<script src="/app.js"></script>
+<script>fetch("https://api.example.com/v1/users?limit=10");</script>
+<script type="text/javascript" data-x="1">var x = "a\nb";</script>
+<script>var y = 1;
+var z = 2;</script>
+</body></html>`)
+	LinksFromBody("text/html", body)
+	var want []string
+	for _, span := range ast.ScriptSpans(body) {
+		want = append(want, string(body[span.Start:span.End]))
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if len(want) != 3 || !reflect.DeepEqual(stub.sources, want) {
+		t.Fatalf("seam sources = %q, want the script spans %q", stub.sources, want)
 	}
 }
 

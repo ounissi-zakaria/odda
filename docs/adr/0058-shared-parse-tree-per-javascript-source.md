@@ -25,6 +25,11 @@ knowledge of each other.
   garbage collector.
 - The same bundle served by several hosts, which the harvest revisits per
   host, is parsed once while it stays cached.
+- An HTML page's inline scripts reach the harvest as each `script` element's
+  text and the scanner as each script's span of the raw body: the same bytes,
+  so one tree — unless a script carries carriage returns, which the HTML
+  parser turns into line feeds before the harvest sees them. Such a page is
+  parsed once per pipeline.
 - Up to about 100 MB of trees stay resident between consumers where trees were
   previously freed as soon as used.
 - Rejected: handing the tree from one pipeline to the other inside a single
