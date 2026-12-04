@@ -164,12 +164,65 @@ function createBackend() {
   const pageIds = new WeakMap();
   const sessions = new Map();
   const dialogs = new Map();
+  const tombstones = [];
+  const TOMBSTONE_LIMIT = 512;
+  const dialogTombstones = [];
+  const DIALOG_TOMBSTONE_LIMIT = 256;
 
   const get = (map, id, what) => {
     const rec = map.get(id);
     if (!rec) throw new Error(`Unknown ${what} ${id}`);
     return rec;
   };
+
+  function forgetSession(id) {
+    const rec = sessions.get(id);
+    if (!rec) return;
+    sessions.delete(id);
+    for (const [event, listener] of rec.listeners) rec.session.removeListener(event, listener);
+    rec.listeners.clear();
+  }
+
+  function forgetPage(id) {
+    const rec = pages.get(id);
+    if (!rec || !rec.page) return;
+    const page = rec.page;
+    rec.closed = true;
+    rec.url = page.url();
+    pageIds.delete(page);
+    for (const [event, listener] of rec.listeners) page.removeListener(event, listener);
+    rec.listeners.clear();
+    page.removeListener('dialog', rec.dialogListener);
+    page.removeListener('close', rec.closeListener);
+    rec.page = null;
+    rec.pendingDialogs = [];
+    for (const [did, d] of dialogs) if (d.page === id) dialogs.delete(did);
+    for (const sid of sessions.keys()) if (sessions.get(sid).page === id) forgetSession(sid);
+    tombstones.push(id);
+    if (tombstones.length > TOMBSTONE_LIMIT) {
+      const old = tombstones.shift();
+      if (pages.get(old)?.page === null) pages.delete(old);
+    }
+  }
+
+  function forgetDialog(id) {
+    const rec = dialogs.get(id);
+    if (!rec || rec.handled) return;
+    rec.handled = true;
+    rec.dialog = null;
+    dialogTombstones.push(id);
+    if (dialogTombstones.length > DIALOG_TOMBSTONE_LIMIT) {
+      const old = dialogTombstones.shift();
+      if (dialogs.get(old)?.handled) dialogs.delete(old);
+    }
+  }
+
+  function forgetContext(id) {
+    contexts.delete(id);
+    for (const pid of pages.keys()) if (pages.get(pid).contextId === id) forgetPage(pid);
+    for (const sid of sessions.keys()) if (sessions.get(sid).contextId === id) forgetSession(sid);
+    for (const [did, d] of dialogs) if (d.contextId === id) dialogs.delete(did);
+  }
 
   function registerPage(page, contextId) {
     let id = pageIds.get(page);
@@ -179,29 +232,36 @@ function createBackend() {
     pageIds.set(page, id);
     pages.set(id, rec);
     // See ADR-0022.
-    page.on('dialog', (dialog) => {
+    rec.dialogListener = (dialog) => {
       const did = 'd' + (++nextDialog);
-      dialogs.set(did, { dialog, contextId });
+      dialogs.set(did, { dialog, contextId, page: id, handled: false });
       const info = { id: did, type: dialog.type(), message: dialog.message(), defaultValue: dialog.defaultValue() };
       if (rec.dialogSubscribed) emit('pageDialog', { page: id, ...info });
       else rec.pendingDialogs.push(info);
-    });
-    page.on('close', () => {
+    };
+    rec.closeListener = () => {
       rec.closed = true;
       emit('pageClose', { page: id });
-    });
+      forgetPage(id);
+    };
+    page.on('dialog', rec.dialogListener);
+    page.on('close', rec.closeListener);
     return id;
   }
 
   const pageSummary = (id) => ({ page: id, closed: pages.get(id).closed });
 
-  function registerSession(session) {
+  function registerSession(session, contextId, page) {
     const id = ++nextId;
-    sessions.set(id, { session, listeners: new Map() });
+    sessions.set(id, { session, contextId, page, listeners: new Map() });
     return id;
   }
 
-  const page = (params) => get(pages, params.page, 'page').page;
+  const page = (params) => {
+    const rec = get(pages, params.page, 'page');
+    if (!rec.page) throw new Error('Target page, context or browser has been closed');
+    return rec.page;
+  };
   const browserContext = (params) => get(contexts, params.context, 'context').context;
 
   const ops = {
@@ -225,13 +285,14 @@ function createBackend() {
       const result = { context: id, pages: context.pages().map((p) => pageSummary(registerPage(p, id))) };
       context.on('page', (p) => emit('page', { context: id, ...pageSummary(registerPage(p, id)) }));
       context.on('close', () => {
-        for (const [did, d] of dialogs) if (d.contextId === id) dialogs.delete(did);
         emit('contextClose', { context: id });
+        forgetContext(id);
       });
       return result;
     },
     async contextClose(params) {
       await browserContext(params).close();
+      forgetContext(params.context);
       return {};
     },
     async contextNewPage(params) {
@@ -260,12 +321,12 @@ function createBackend() {
       return {};
     },
     async contextNewCDPSession(params) {
-      return { session: registerSession(await browserContext(params).newCDPSession(page(params))) };
+      return { session: registerSession(await browserContext(params).newCDPSession(page(params)), params.context, params.page) };
     },
     async browserNewCDPSession(params) {
       const browser = browserContext(params).browser();
       if (!browser) throw new Error('Browser is not available for this context');
-      return { session: registerSession(await browser.newBrowserCDPSession()) };
+      return { session: registerSession(await browser.newBrowserCDPSession(), params.context, 0) };
     },
     async cdpSend(params) {
       const result = await get(sessions, params.session, 'CDP session').session.send(params.method, params.params || {});
@@ -281,15 +342,20 @@ function createBackend() {
       return {};
     },
     async cdpDetach(params) {
-      await get(sessions, params.session, 'CDP session').session.detach();
+      const rec = get(sessions, params.session, 'CDP session');
+      forgetSession(params.session);
+      await rec.session.detach();
       return {};
     },
     async pageClose(params) {
-      await page(params).close();
+      const rec = get(pages, params.page, 'page');
+      if (!rec.page) return {};
+      await rec.page.close();
       return {};
     },
     async pageURL(params) {
-      return { url: page(params).url() };
+      const rec = get(pages, params.page, 'page');
+      return { url: rec.page ? rec.page.url() : rec.url };
     },
     async pageTitle(params) {
       return { title: await page(params).title() };
@@ -374,6 +440,7 @@ function createBackend() {
       const rec = get(pages, id, 'page');
       const event = params.event;
       if (event === 'close') return {};
+      if (!rec.page) return {};
       if (event === 'dialog') {
         rec.dialogSubscribed = true;
         for (const info of rec.pendingDialogs) emit('pageDialog', { page: id, ...info });
@@ -406,11 +473,17 @@ function createBackend() {
       return {};
     },
     async dialogAccept(params) {
-      await get(dialogs, params.dialog, 'dialog').dialog.accept(params.promptText || undefined);
+      const rec = get(dialogs, params.dialog, 'dialog');
+      if (rec.handled) throw new Error('Cannot accept dialog which is already handled!');
+      await rec.dialog.accept(params.promptText || undefined);
+      forgetDialog(params.dialog);
       return {};
     },
     async dialogDismiss(params) {
-      await get(dialogs, params.dialog, 'dialog').dialog.dismiss();
+      const rec = get(dialogs, params.dialog, 'dialog');
+      if (rec.handled) throw new Error('Cannot dismiss dialog which is already handled!');
+      await rec.dialog.dismiss();
+      forgetDialog(params.dialog);
       return {};
     },
   };
@@ -430,8 +503,12 @@ function createBackend() {
       );
       await Promise.allSettled(closing);
     },
-    contexts() {
-      return contexts.size;
+    stats() {
+      let live = 0;
+      for (const rec of pages.values()) if (rec.page) live++;
+      let pending = 0;
+      for (const rec of dialogs.values()) if (!rec.handled) pending++;
+      return { contexts: contexts.size, pages: live, sessions: sessions.size, dialogs: pending };
     },
   };
 }
