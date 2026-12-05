@@ -321,7 +321,7 @@ func (m *Manager) createInstance(browserID string) (*instance, error) {
 func (m *Manager) reopenInstance(browserID string) (*instance, error) {
 	profileDir := dynamic.RecordProfileDir(m.dataDir, browserID)
 	if info, err := os.Stat(profileDir); err != nil || !info.IsDir() {
-		return nil, errs.Browser("Browser %s not found.", browserID)
+		return nil, errs.Browser("Browser %s not found. Omit browser_id to open a fresh browser.", browserID)
 	}
 	if openElsewhere(profileDir) {
 		return nil, errs.Browser("Browser %s is open in another session.", browserID)

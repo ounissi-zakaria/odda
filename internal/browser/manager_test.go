@@ -231,7 +231,7 @@ func reflectStrings(a, b []string) bool {
 // See ADR-0032.
 func TestOpenBrowserErrors(t *testing.T) {
 	env := newEnv(t, config.Config{MaxBrowsers: 2, VNCBind: "127.0.0.1"}, true)
-	if got := env.openErr(t, "zzzzz"); got != "Browser zzzzz not found." {
+	if got := env.openErr(t, "zzzzz"); got != "Browser zzzzz not found. Omit browser_id to open a fresh browser." {
 		t.Fatalf("unknown id error = %q", got)
 	}
 	r := env.open(t, "")

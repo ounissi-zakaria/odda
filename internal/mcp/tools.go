@@ -113,7 +113,7 @@ func registerTools(s *mcp.Server, st *State) {
 	p := st.Proxy
 	r := st.Rules
 
-	add(s, "browser_open", "Open a browser: fresh, or reopen a closed record (same id, same profile).", func(in struct {
+	add(s, "browser_open", "Open a browser: no browser_id creates a fresh one; a supplied id reopens that closed record (same id, same profile).", func(in struct {
 		BrowserID *string `json:"browser_id,omitempty"`
 	}) (any, error) {
 		return b.OpenBrowser(in.BrowserID)

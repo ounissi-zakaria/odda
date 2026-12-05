@@ -422,7 +422,7 @@ func isDir(p string) bool {
 func TestOpenErrorsUnknownAndOpenBrowsers(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	if got := h.CallErr("browser_open", map[string]any{"browser_id": "zzzzz"}); got != "Browser zzzzz not found." {
+	if got := h.CallErr("browser_open", map[string]any{"browser_id": "zzzzz"}); got != "Browser zzzzz not found. Omit browser_id to open a fresh browser." {
 		t.Fatalf("err = %q", got)
 	}
 	bid, _ := h.OpenBrowser()
@@ -478,7 +478,7 @@ func TestLegacyDirsAreNotRecords(t *testing.T) {
 	if got := h.Call("browser_list", map[string]any{}); len(asList(got)) != 0 {
 		t.Fatalf("browser_list = %v", got)
 	}
-	if got := h.CallErr("browser_open", map[string]any{"browser_id": "abcde"}); got != "Browser abcde not found." {
+	if got := h.CallErr("browser_open", map[string]any{"browser_id": "abcde"}); got != "Browser abcde not found. Omit browser_id to open a fresh browser." {
 		t.Fatalf("err = %q", got)
 	}
 }
