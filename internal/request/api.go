@@ -1,6 +1,6 @@
 package request
 
-// See ADR-0019, ADR-0020.
+// See ADR-0019, ADR-0020, ADR-0061.
 
 import (
 	"encoding/json"
@@ -12,15 +12,19 @@ import (
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
 type SendOptions struct {
 	FixContentLength bool
 	Timeout          float64
 	Insecure         bool
+	WS               *ws.Registry
 }
 
 func Clone(w *flowstore.Writer, flowID, name string, force bool) (map[string]any, error) {
@@ -209,11 +213,15 @@ func recordMap(rec flowstore.Record, err error) (map[string]any, error) {
 }
 
 func writeResponse(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMeta, raw *RawResponse, start time.Time) (map[string]any, error) {
+	return writeResponseWithWS(w, flowID, rmeta, raw, start, false)
+}
+
+func writeResponseWithWS(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMeta, raw *RawResponse, start time.Time, isWS bool) (map[string]any, error) {
 	dur := durationMS(start)
 	rec, err := w.WriteResponse(flowstore.ResponseInput{
 		FlowID: flowID, Meta: rmeta, StatusCode: raw.StatusCode, Head: raw.HeadersBytes,
 		Body: httpx.DecodeContentEncoding(raw.BodyBytes, raw.ContentEncoding), HasBody: true,
-		ContentType: raw.ContentType, DurationMS: &dur,
+		ContentType: raw.ContentType, DurationMS: &dur, WS: isWS,
 	})
 	return recordMap(rec, err)
 }
@@ -223,11 +231,12 @@ func writeError(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMeta,
 	return recordMap(rec, err)
 }
 
-func sendLoaded(req *loadedRequest, deadline time.Time, insecure bool) (*RawResponse, error) {
+func sendLoaded(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool) (*RawResponse, *websocket.Conn, error) {
 	if req.isH2 {
-		return sendH2(req.meta.Host, req.meta.Port, req.meta.Scheme, req.parsed, deadline, insecure)
+		raw, err := sendH2(req.meta.Host, req.meta.Port, req.meta.Scheme, req.parsed, deadline, insecure)
+		return raw, nil, err
 	}
-	return sendH1(req.meta.Host, req.meta.Port, req.meta.Scheme, req.parsed.Method, req.bytes, deadline, insecure, len(req.parsed.Body) > 0, req.parsed.HasContentLength, req.parsed.HasTransferEncoding)
+	return sendH1(req, deadline, insecure, allowWSUpgrade)
 }
 
 func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, error) {
@@ -240,11 +249,21 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 		return nil, err
 	}
 	start := time.Now()
-	raw, sendErr := sendLoaded(req, start.Add(seconds(opts.Timeout)), opts.Insecure)
+	raw, wsConn, sendErr := sendLoaded(req, start.Add(seconds(opts.Timeout)), opts.Insecure, opts.WS != nil)
 	if sendErr != nil {
 		return writeError(w, pw[0].flowID, req.rmeta, errnoRepr(sendErr))
 	}
-	return writeResponse(w, pw[0].flowID, req.rmeta, raw, start)
+	rec, err := writeResponseWithWS(w, pw[0].flowID, req.rmeta, raw, start, wsConn != nil)
+	if err != nil {
+		if wsConn != nil {
+			wsConn.CloseNow()
+		}
+		return nil, err
+	}
+	if wsConn != nil {
+		opts.WS.AttachDirect(pw[0].flowID, directWSURL(req), wsConn)
+	}
+	return rec, nil
 }
 
 // See ADR-0019.

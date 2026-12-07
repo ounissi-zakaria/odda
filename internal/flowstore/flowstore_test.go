@@ -1,6 +1,8 @@
 package flowstore
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,5 +166,57 @@ func TestReadFlowRoundTrip(t *testing.T) {
 	}
 	if !ValidFlowID(id) || ValidFlowID("1a") {
 		t.Fatal("id validation")
+	}
+}
+
+func TestWriteWSMessageInjected(t *testing.T) {
+	w := newWriter(t)
+	id, err := w.AllocFlowID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteWSMessage(id, "client", "text", "browser", 1.5); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.WriteWSMessageInjected(id, "client", "text", "agent", 2.5); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(w.WSFilePath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("lines %q", string(data))
+	}
+	var passive, injected map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &passive); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &injected); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := passive["injected"]; ok {
+		t.Fatalf("passive line unexpectedly carries injected: %v", passive)
+	}
+	if injected["from"] != "client" || injected["opcode"] != "text" || injected["content"] != "agent" || injected["injected"] != true {
+		t.Fatalf("injected line %v", injected)
+	}
+}
+
+func TestLatin1Encode(t *testing.T) {
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	encoded, err := Latin1Encode(Latin1Decode(all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(encoded, all) {
+		t.Fatalf("round-trip mismatch")
+	}
+	if _, err := Latin1Encode("ok\u0100bad"); err == nil {
+		t.Fatal("expected error for code point > 0xFF")
 	}
 }

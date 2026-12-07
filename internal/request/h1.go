@@ -1,6 +1,6 @@
 package request
 
-// See ADR-0019, ADR-0020.
+// See ADR-0019, ADR-0020, ADR-0061.
 
 import (
 	"bufio"
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
@@ -134,9 +136,13 @@ func readOneResponse(br *bufio.Reader, method string, deadline time.Time) (*RawR
 		return nil, false, headerReadError(headersBytes, err)
 	}
 	h := parseResponseHead(headersBytes)
-	raw := &RawResponse{StatusCode: h.status, HeadersBytes: headersBytes, ContentType: h.contentType, ContentEncoding: h.contentEncoding}
+	raw := &RawResponse{
+		StatusCode: h.status, HeadersBytes: headersBytes,
+		ContentType: h.contentType, ContentEncoding: h.contentEncoding,
+		Upgrade: h.upgrade, WSExtensions: h.wsExtensions, WSProtocol: h.wsProtocol,
+	}
 	framed := true
-	if h.status == 204 || h.status == 304 || strings.ToUpper(method) == "HEAD" {
+	if h.status == 101 || h.status == 204 || h.status == 304 || strings.ToUpper(method) == "HEAD" {
 		return raw, true, nil
 	}
 	switch {
@@ -179,19 +185,39 @@ func writeErr(err error) error {
 	return errors.New(errnoRepr(err))
 }
 
-func sendH1(host string, port int, scheme, method string, requestBytes []byte, deadline time.Time, insecure bool, hasBody, hasContentLength, hasTransferEncoding bool) (*RawResponse, error) {
-	conn, err := openH1(host, port, scheme, deadline, insecure)
+func sendH1(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool) (*RawResponse, *websocket.Conn, error) {
+	conn, err := openH1(req.meta.Host, req.meta.Port, req.meta.Scheme, deadline, insecure)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer conn.Close()
-	if _, err := conn.Write(requestBytes); err != nil {
-		return nil, writeErr(err)
+	keepOpen := false
+	defer func() {
+		if !keepOpen {
+			conn.Close()
+		}
+	}()
+	if _, err := conn.Write(req.bytes); err != nil {
+		return nil, nil, writeErr(err)
 	}
-	if hasBody && !hasContentLength && !hasTransferEncoding {
+	if isBareBody(req.parsed) {
 		closeWrite(conn)
 	}
-	return readOneResponseConn(conn, method, deadline)
+	_ = conn.SetReadDeadline(deadline)
+	br := bufio.NewReaderSize(conn, readChunk)
+	raw, _, err := readOneResponse(br, req.parsed.Method, deadline)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return nil, nil, err
+	}
+	if allowWSUpgrade && isWSUpgrade(raw) {
+		wsConn, uerr := upgradeConnToWebSocket(conn, br, raw)
+		if uerr != nil {
+			return nil, nil, uerr
+		}
+		keepOpen = true
+		return raw, wsConn, nil
+	}
+	return raw, nil, nil
 }
 
 type pipelineItem struct {

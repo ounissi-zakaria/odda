@@ -27,6 +27,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/proxyscript"
 	"github.com/ounissi-zakaria/odda/internal/testfix"
+	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
 func addrOf(t *testing.T, rawURL string) string {
@@ -1117,5 +1118,89 @@ func TestNonASCIIHeaderValuesCrossTheWireIntact(t *testing.T) {
 	}
 	if req := rig.readFile(rig.lastRecord().ID, "request"); !strings.Contains(req, "X-Note: h?llo w?rld\r\n") {
 		t.Fatalf("capture must ASCII-replace like the Python files: %q", req)
+	}
+}
+
+func TestWebSocketRegistryInjectBypassHooksAndClose(t *testing.T) {
+	srv := startWSServer(t, true)
+	chain := &observingChain{}
+	dataDir := t.TempDir()
+	w := flowstore.NewWriter(dataDir)
+	w.Init()
+	reg := ws.New(w)
+	t.Cleanup(reg.Close)
+	p, err := New(Options{Capture: flowstore.NewCapture(w), Chain: chain, CARoot: t.TempDir(), WS: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.Close() })
+	browserProxy, err := p.Listen("abcde")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := wsDial(t, browserProxy, srv.URL+"?marker=inject-test")
+	defer conn.CloseNow()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for range 2 {
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var list []map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list = reg.List()
+		if len(list) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(list) != 1 || list[0]["kind"] != ws.KindProxied || list[0]["browser_id"] != "abcde" {
+		t.Fatalf("list %v", list)
+	}
+	flowID := list[0]["flow_id"].(string)
+
+	if _, err := reg.Send(ctx, flowID, "text", []byte("injected-msg")); err != nil {
+		t.Fatal(err)
+	}
+	typ, data, err := conn.Read(ctx)
+	if err != nil || typ != websocket.MessageText || string(data) != "injected-msg" {
+		t.Fatalf("echo %v %q %v", typ, data, err)
+	}
+
+	if _, err := reg.CloseSocket(ctx, flowID, 4002, "cut"); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.List()) != 0 {
+		t.Fatalf("expected empty list after close, got %v", reg.List())
+	}
+	_, _, readErr := conn.Read(ctx)
+	if websocket.CloseStatus(readErr) != 4002 {
+		t.Fatalf("browser saw close status %v (%v)", websocket.CloseStatus(readErr), readErr)
+	}
+
+	lines := waitSidecar(t, dataDir, flowID)
+	var sawInjected bool
+	for _, l := range lines {
+		if l["from"] == "client" && l["content"] == "injected-msg" && l["injected"] == true {
+			sawInjected = true
+		}
+	}
+	if !sawInjected {
+		t.Fatalf("missing injected sidecar line: %v", lines)
+	}
+	last := lines[len(lines)-1]
+	if last["type"] != "close" || last["code"] != float64(4002) || last["reason"] != "cut" || last["closed_by_client"] != true {
+		t.Fatalf("close line %v", last)
+	}
+
+	chain.mu.Lock()
+	defer chain.mu.Unlock()
+	for _, m := range chain.seen {
+		if m.From == "client" && m.Content == "injected-msg" {
+			t.Fatalf("websocket_message hook unexpectedly fired on injected message: %+v", m)
+		}
 	}
 }

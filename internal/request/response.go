@@ -41,6 +41,12 @@ func parseResponseHead(data []byte) responseHead {
 			h.transferEncoding = strings.ToLower(value)
 		case "content-encoding":
 			h.contentEncoding = strings.ToLower(value)
+		case "upgrade":
+			h.upgrade = value
+		case "sec-websocket-extensions":
+			h.wsExtensions = value
+		case "sec-websocket-protocol":
+			h.wsProtocol = value
 		}
 	}
 	return h

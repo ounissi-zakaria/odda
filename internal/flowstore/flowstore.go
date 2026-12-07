@@ -19,7 +19,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
-// See ADR-0050, ADR-0034, ADR-0041, ADR-0045.
+// See ADR-0050, ADR-0034, ADR-0041, ADR-0045, ADR-0061.
 
 var mimeToExt = map[string]string{
 	"application/json": ".json", "application/javascript": ".js", "text/javascript": ".js",
@@ -331,16 +331,39 @@ func (w *Writer) SetObserver(obs func(Record, *Captured)) {
 	w.observer = obs
 }
 
+func (w *Writer) WSFilePath(flowID string) string {
+	return filepath.Join(w.flowsDir, flowID, "ws.jsonl")
+}
+
 func (w *Writer) WriteWSMessage(flowID, direction, opcode, content string, ts float64) error {
 	return w.appendSidecar(flowID, pyjson.Obj{{Key: "from", Value: direction}, {Key: "opcode", Value: opcode}, {Key: "content", Value: content}, {Key: "ts", Value: ts}})
 }
 
+func (w *Writer) WriteWSMessageInjected(flowID, direction, opcode, content string, ts float64) error {
+	return w.appendSidecar(flowID, pyjson.Obj{{Key: "from", Value: direction}, {Key: "opcode", Value: opcode}, {Key: "content", Value: content}, {Key: "ts", Value: ts}, {Key: "injected", Value: true}})
+}
+
 func (w *Writer) WriteWSClose(flowID string, code *int, reason *string, closedByClient bool) error {
-	err := w.appendSidecar(flowID, pyjson.Obj{{Key: "type", Value: "close"}, {Key: "code", Value: intValue(code)}, {Key: "reason", Value: strValue(reason)}, {Key: "closed_by_client", Value: closedByClient}})
+	line, err := pyjson.MarshalLine(pyjson.Obj{{Key: "type", Value: "close"}, {Key: "code", Value: intValue(code)}, {Key: "reason", Value: strValue(reason)}, {Key: "closed_by_client", Value: closedByClient}})
 	if err != nil {
 		return err
 	}
-	return os.Chmod(filepath.Join(w.flowsDir, flowID, "ws.jsonl"), readOnlyMode)
+	path := w.WSFilePath(flowID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(line)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return os.Chmod(path, readOnlyMode)
 }
 
 func (w *Writer) appendSidecar(flowID string, obj pyjson.Obj) error {
@@ -366,6 +389,17 @@ func Latin1Decode(b []byte) string {
 		sb.WriteRune(rune(c))
 	}
 	return sb.String()
+}
+
+func Latin1Encode(s string) ([]byte, error) {
+	out := make([]byte, 0, len(s))
+	for _, r := range s {
+		if r > 0xff {
+			return nil, fmt.Errorf("binary content must be latin-1 (U+0000..U+00FF); found U+%04X", r)
+		}
+		out = append(out, byte(r))
+	}
+	return out, nil
 }
 
 func UTF8Replace(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }

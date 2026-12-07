@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0050, ADR-0041.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0050, ADR-0041, ADR-0061.
 package proxy
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 	"github.com/ounissi-zakaria/odda/internal/proxyscript"
+	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
 const flipNote = "open connections were closed so the new path applies immediately; in-flight requests on them are aborted"
@@ -22,6 +23,7 @@ const flipNote = "open connections were closed so the new path applies immediate
 type Options struct {
 	Capture *flowstore.Capture
 	Chain   Chain
+	WS      *ws.Registry
 	CARoot  string
 	Log     *log.Logger
 }

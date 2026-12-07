@@ -18,15 +18,17 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/request"
 	"github.com/ounissi-zakaria/odda/internal/rules"
 	"github.com/ounissi-zakaria/odda/internal/scanner"
+	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0034, ADR-0036, ADR-0042.
+// See ADR-0034, ADR-0036, ADR-0042, ADR-0061.
 
 type State struct {
 	Config   config.Config
 	DataDir  string
 	CfgHome  string
 	Writer   *flowstore.Writer
+	WS       *ws.Registry
 	Proxy    *proxy.Proxy
 	Scripts  *proxyscript.Manager
 	Driver   *driver.Client
@@ -45,9 +47,10 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 	st := &State{Config: cfg, DataDir: dataDir, CfgHome: cfgHome, ctx: ctx, cancel: cancel}
 	st.Writer = flowstore.NewWriter(dataDir)
 	st.Writer.Init()
+	st.WS = ws.New(st.Writer)
 	st.Scripts = proxyscript.NewManager()
 	var err error
-	st.Proxy, err = proxy.New(proxy.Options{Capture: flowstore.NewCapture(st.Writer), Chain: st.Scripts, CARoot: filepath.Join(cfgHome, "ca")})
+	st.Proxy, err = proxy.New(proxy.Options{Capture: flowstore.NewCapture(st.Writer), Chain: st.Scripts, WS: st.WS, CARoot: filepath.Join(cfgHome, "ca")})
 	if err != nil {
 		cancel()
 		return nil, err
@@ -96,6 +99,7 @@ func (s *State) Close() {
 	s.Writer.SetObserver(nil)
 	s.Browsers.CloseAll()
 	s.Proxy.Close()
+	s.WS.Close()
 	s.FAS.Close()
 	s.Driver.Close()
 }

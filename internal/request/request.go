@@ -1,6 +1,6 @@
 package request
 
-// See ADR-0019, ADR-0020, ADR-0021.
+// See ADR-0019, ADR-0020, ADR-0021, ADR-0061.
 
 import (
 	"errors"
@@ -69,6 +69,9 @@ type RawResponse struct {
 	BodyBytes       []byte
 	ContentType     string
 	ContentEncoding string
+	Upgrade         string
+	WSExtensions    string
+	WSProtocol      string
 }
 
 type StreamError struct{ Msg string }
@@ -111,6 +114,9 @@ type responseHead struct {
 	hasContentLength bool
 	transferEncoding string
 	contentEncoding  string
+	upgrade          string
+	wsExtensions     string
+	wsProtocol       string
 }
 
 func asciiReplace(b []byte) string {

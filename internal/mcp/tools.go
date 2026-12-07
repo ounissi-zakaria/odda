@@ -16,9 +16,10 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"github.com/ounissi-zakaria/odda/internal/request"
 	"github.com/ounissi-zakaria/odda/internal/rules"
+	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0019, ADR-0020, ADR-0027.
+// See ADR-0019, ADR-0020, ADR-0027, ADR-0061.
 
 const (
 	multiNameMinNames = 2
@@ -383,7 +384,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
 	})
-	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow; names (two or\nmore) → one connection, in order (HTTP/1.1 sequential\nkeep-alive, or pipelining for send-all-then-read-all; HTTP/2\nconcurrent streams); repeat >= 2 with one name → N concurrent\ncopies. Errors are recorded as error flows, not tool errors.\nRequests dial direct from this machine, never through odda's\nproxy.\n", func(in struct {
+	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow (an HTTP/1.1 101\nWebSocket upgrade stays open as a live WebSocket under that\nflow id); names (two or more) → one connection, in order\n(HTTP/1.1 sequential keep-alive, or pipelining for\nsend-all-then-read-all; HTTP/2 concurrent streams); repeat >= 2\nwith one name → N concurrent copies. Errors are recorded as\nerror flows, not tool errors. Requests dial direct from this\nmachine, never through odda's proxy.\n", func(in struct {
 		Name             *string   `json:"name,omitempty"`
 		Names            *[]string `json:"names,omitempty"`
 		Repeat           *int      `json:"repeat,omitempty"`
@@ -396,7 +397,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flag(in.Insecure)}
+		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flag(in.Insecure), WS: st.WS}
 		if in.Repeat != nil && in.Names != nil {
 			return nil, toolError("repeat is single-name only; use repeat with one name, or names (multi-name) without repeat (the combo is ambiguous)")
 		}
@@ -414,6 +415,36 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		rec, err := request.Send(st.Writer, *in.Name, opts)
 		return map[string]any{"result": rec}, err
+	})
+	add(s, "ws_list", "List WebSockets currently open in this session (proxied and direct).", func(struct{}) (any, error) {
+		return st.WS.List(), nil
+	})
+	addCtx(s, &mcp.Tool{Name: "ws_send", Description: "Send one client-to-server WebSocket message on an open flow_id without waiting for replies.\n\nopcode defaults to 'text' (UTF-8); for 'binary', inline content is latin-1-escaped (matching ws.jsonl) and file sends raw bytes.\n"}, func(ctx context.Context, in struct {
+		FlowID  string  `json:"flow_id"`
+		Content *string `json:"content,omitempty"`
+		File    *string `json:"file,omitempty"`
+		Opcode  *string `json:"opcode,omitempty"`
+	}) (any, error) {
+		opcode := "text"
+		if in.Opcode != nil {
+			opcode = *in.Opcode
+		}
+		payload, err := ws.DecodePayload(opcode, in.Content, in.File)
+		if err != nil {
+			return nil, err
+		}
+		return st.WS.Send(ctx, in.FlowID, opcode, payload)
+	})
+	addCtx(s, &mcp.Tool{Name: "ws_close", Description: "Close an open WebSocket by flow_id (default code 1000, empty reason) and seal its ws.jsonl sidecar."}, func(ctx context.Context, in struct {
+		FlowID string  `json:"flow_id"`
+		Code   *int    `json:"code,omitempty"`
+		Reason *string `json:"reason,omitempty"`
+	}) (any, error) {
+		code := 1000
+		if in.Code != nil {
+			code = *in.Code
+		}
+		return st.WS.CloseSocket(ctx, in.FlowID, code, str(in.Reason))
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {

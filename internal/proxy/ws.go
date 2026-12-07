@@ -1,4 +1,4 @@
-// See ADR-0041.
+// See ADR-0041, ADR-0061.
 package proxy
 
 import (
@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
@@ -250,7 +251,8 @@ func (cc *clientConn) handleWebSocket(ex *exchange.Exchange, w clientWriter) {
 		t.close()
 		return
 	}
-	cc.relayWebSocket(ex, clientWS, server)
+	displayURL := &url.URL{Scheme: u.Scheme, Host: authorityOf(req), Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery}
+	cc.relayWebSocket(ex, clientWS, server, displayURL.String())
 	t.close()
 }
 
@@ -261,17 +263,46 @@ func wsOpcode(t websocket.MessageType) string {
 	return "text"
 }
 
-func (cc *clientConn) relayWebSocket(ex *exchange.Exchange, client, server *websocket.Conn) {
+func (cc *clientConn) relayWebSocket(ex *exchange.Exchange, client, server *websocket.Conn, wsURL string) {
 	client.SetReadLimit(-1)
 	server.SetReadLimit(-1)
-	var once sync.Once
+	var closeMu sync.Mutex
+	var closed bool
 	var wg sync.WaitGroup
+	if cc.p.opts.WS != nil {
+		unregister := cc.p.opts.WS.RegisterProxied(ex.FlowID, wsURL, ex.BrowserID, server, func(code websocket.StatusCode, reason string) error {
+			closeMu.Lock()
+			if closed {
+				closeMu.Unlock()
+				return errs.Param("WebSocket flow %s is already closed", ex.FlowID)
+			}
+			closed = true
+			c := int(code)
+			rs := reason
+			if err := cc.p.opts.Capture.WSClose(ex.FlowID, &c, &rs, true); err != nil {
+				cc.p.logf("capture websocket close failed: %v", err)
+			}
+			closeMu.Unlock()
+			go func() {
+				_ = client.Close(code, reason)
+			}()
+			_ = server.Close(code, reason)
+			return nil
+		})
+		defer unregister()
+	}
 	pump := func(src, dst *websocket.Conn, from string) {
 		defer wg.Done()
 		for {
 			typ, data, err := src.Read(cc.ctx)
 			if err != nil {
-				once.Do(func() { cc.closeWebSocket(ex, err, from, dst) })
+				closeMu.Lock()
+				alreadyClosed := closed
+				closed = true
+				closeMu.Unlock()
+				if !alreadyClosed {
+					cc.closeWebSocket(ex, err, from, dst)
+				}
 				return
 			}
 			msg := exchange.WSMessage{From: from, Opcode: wsOpcode(typ)}
@@ -280,9 +311,15 @@ func (cc *clientConn) relayWebSocket(ex *exchange.Exchange, client, server *webs
 			} else {
 				msg.Content = flowstore.UTF8Replace(data)
 			}
+			closeMu.Lock()
+			if closed {
+				closeMu.Unlock()
+				return
+			}
 			if err := cc.p.opts.Capture.WSMessage(ex.FlowID, msg.From, msg.Opcode, msg.Content); err != nil {
 				cc.p.logf("capture websocket message failed: %v", err)
 			}
+			closeMu.Unlock()
 			if chain := cc.p.opts.Chain; chain != nil {
 				if err := chain.WSMessage(ex, msg); err != nil {
 					cc.p.logf("websocket_message hook failed: %v", err)
@@ -293,7 +330,13 @@ func (cc *clientConn) relayWebSocket(ex *exchange.Exchange, client, server *webs
 				dstTyp = websocket.MessageText
 			}
 			if err := dst.Write(cc.ctx, dstTyp, data); err != nil {
-				once.Do(func() { cc.closeWebSocket(ex, err, from, dst) })
+				closeMu.Lock()
+				alreadyClosed := closed
+				closed = true
+				closeMu.Unlock()
+				if !alreadyClosed {
+					cc.closeWebSocket(ex, err, from, dst)
+				}
 				return
 			}
 		}

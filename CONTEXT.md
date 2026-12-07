@@ -23,7 +23,7 @@ The machine-global state root of odda: `~/.config/odda`, unless the `ODDA_CONFIG
 _Avoid_: config dir, odda home, global dir
 
 **Flow**:
-One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. A 101 WebSocket handshake is a Flow too: its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
+One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. A 101 WebSocket handshake is a Flow too — whether proxied or opened directly by single-name `request_send` — its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
 _Avoid_: transaction, request/response pair, capture entry, traffic entry
 
 **Object**:
@@ -31,7 +31,7 @@ The one stored copy of byte-identical captured content. Flows reference Objects 
 _Avoid_: blob, saved body, content-addressed file
 
 **WebSocket sidecar**:
-The per-socket message log `flows/<id>/ws.jsonl` inside a Flow directory: one line per captured WebSocket message — direction (`from`: `client`|`server`), payload type (`opcode`: `text`|`binary`), the decoded `content`, and a `ts` — ending in one close record (`type: close`, with `code`, `reason`, `closed_by_client`). Text frames store raw UTF-8; binary frames are latin-1-escaped, a bijective byte↔code-point mapping: every byte round-trips via `content.encode("latin-1")`, and ASCII embedded in binary payloads stays grep-able like every other stored byte. Appended live while the socket streams, sealed read-only at close; uncapped, like HTTP bodies. Messages ride no index line, so the scanner never sees them (the ADR-0034 hook fires on index appends only).
+The per-socket message log `flows/<id>/ws.jsonl` inside a Flow directory: one line per WebSocket message — direction (`from`: `client`|`server`), payload type (`opcode`: `text`|`binary`), the decoded `content`, a `ts`, and `"injected": true` on messages sent via `ws_send` (omitted on passive browser/server traffic) — ending in one close record (`type: close`, with `code`, `reason`, `closed_by_client`). Text frames store raw UTF-8; binary frames are latin-1-escaped, a bijective byte↔code-point mapping: every byte round-trips via `content.encode("latin-1")`, and ASCII embedded in binary payloads stays grep-able like every other stored byte. Appended live while the socket streams, sealed read-only at close; uncapped, like HTTP bodies. Messages ride no index line, so the scanner never sees them (the ADR-0034 hook fires on index appends only).
 _Avoid_: ws log, message stream, socket dump
 
 ## Browser sessions
@@ -133,6 +133,12 @@ _Avoid_: H2 source, frame input, pseudo-header source
 **Line terminator**:
 The byte sequence ending a header line in the request file, stored in `meta.json` (`line_terminator`, default `\r\n`) and set at `request_new` time. The block terminator (header/body separator) is always two line terminators. Only honored for frame-source (HTTP/2) request files; ignored on HTTP/1.1 (wire-faithful — the file is the wire bytes, no re-framing). Lets an agent put a literal CRLF inside a pseudo-header value (e.g. a `:path` of `/foo\r\nX-Evil: yes` for H2→H1 downgrade smuggling) by setting the line terminator to `\n`: the parser splits on `\n` / `\n\n`, never on `\r\n`, so the CRLF inside the value is preserved into the H2 frame. The agent's constraint is that no value contains the terminator.
 _Avoid_: separator, delimiter, line separator, framing byte
+
+## WebSockets
+
+**Live WebSocket**:
+A currently open WebSocket connection tracked by this MCP session — either `proxied` (relayed through odda's proxy from a Browser or the ambient `proxy_url` listener) or `direct` (opened by single-name `request_send` receiving a `101` WebSocket upgrade). Addressed by its handshake Flow's `flow_id`, discoverable via `ws_list`, and targeted by `ws_send` and `ws_close` (as distinct from historical WebSocket Flows in `flows.jsonl`, which may already be closed or from an earlier session). Lives until the peer closes it, `ws_close` tears it down, or the MCP session exits.
+_Avoid_: active socket, open ws, ws session, ws handle
 
 ## Dialogs
 
