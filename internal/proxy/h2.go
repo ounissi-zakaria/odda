@@ -24,8 +24,7 @@ var errH2StreamFinished = errors.New("http/2 stream finished by the peer before 
 type h2Origin struct {
 	p         *Proxy
 	up        *upstream
-	host      string
-	port      int
+	target    originTarget
 	addr_     string
 	mu        sync.Mutex
 	first     net.Conn
@@ -80,14 +79,14 @@ func (o *h2Origin) connect(ctx context.Context) (*h2ClientConn, *h1Origin, error
 	alpn := o.firstALPN
 	o.first, o.firstALPN = nil, ""
 	if tconn == nil {
-		t, a, err := tlsDial(ctx, o.up, o.host, o.port, true)
+		t, a, err := tlsDial(ctx, o.up, o.target, true)
 		if err != nil {
 			return nil, nil, &dialError{err: err}
 		}
 		tconn, alpn = t, a
 	}
 	if alpn != "h2" {
-		h1 := newH1Origin(o.p, o.up, nil, o.host, o.port, true)
+		h1 := newH1Origin(o.p, o.up, nil, o.target, true)
 		h1.conn.Store(connRef{tconn})
 		h1.br = bufio.NewReader(tconn)
 		return nil, h1, nil

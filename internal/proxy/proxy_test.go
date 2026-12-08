@@ -4,6 +4,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
@@ -11,9 +12,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +24,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.org/x/net/http2"
 
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/exchange"
@@ -1202,5 +1206,292 @@ func TestWebSocketRegistryInjectBypassHooksAndClose(t *testing.T) {
 		if m.From == "client" && m.Content == "injected-msg" {
 			t.Fatalf("websocket_message hook unexpectedly fired on injected message: %+v", m)
 		}
+	}
+}
+
+func startSNIRequiringServer(t *testing.T, wantSNI string, h http.Handler) (*httptest.Server, *atomic.Value) {
+	t.Helper()
+	var saw atomic.Value
+	ca, err := loadAuthority(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.leafFor(wantSNI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewUnstartedServer(h)
+	s.EnableHTTP2 = true
+	s.TLS = &tls.Config{
+		NextProtos: []string{"h2", "http/1.1"},
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			saw.Store(hello.ServerName)
+			if hello.ServerName != wantSNI {
+				return nil, fmt.Errorf("unexpected SNI %q, want %q", hello.ServerName, wantSNI)
+			}
+			return cert, nil
+		},
+	}
+	s.StartTLS()
+	t.Cleanup(s.Close)
+	return s, &saw
+}
+
+func connectTLSTunnel(t *testing.T, proxyURL, target, sni string, protos ...string) *tls.Conn {
+	t.Helper()
+	raw, br := connectTunnel(t, proxyURL, target)
+	inner := tls.Client(&bufferedConn{Conn: raw, r: br}, &tls.Config{
+		InsecureSkipVerify: true,
+		ServerName:         sni,
+		NextProtos:         protos,
+	})
+	if err := inner.Handshake(); err != nil {
+		t.Fatalf("TLS handshake failed: %v", err)
+	}
+	return inner
+}
+
+type requestFuncChain struct {
+	fn func(*exchange.Exchange) error
+}
+
+func (c requestFuncChain) Request(ex *exchange.Exchange) error                    { return c.fn(ex) }
+func (c requestFuncChain) Response(*exchange.Exchange) error                      { return nil }
+func (c requestFuncChain) WSMessage(*exchange.Exchange, exchange.WSMessage) error { return nil }
+
+func TestConnectIPUsesClientSNIForOriginAndCapture(t *testing.T) {
+	const wantSNI = "sni.example.test"
+	srv, sawSNI := startSNIRequiringServer(t, wantSNI, echoHandler{})
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	target := "127.0.0.1:" + strconv.Itoa(port)
+	rig := newRig(t, nil)
+
+	for _, proto := range []string{"http/1.1", "h2"} {
+		t.Run(proto, func(t *testing.T) {
+			sawSNI.Store("")
+			inner := connectTLSTunnel(t, rig.p.URL(), target, wantSNI, proto)
+			if err := inner.ConnectionState().PeerCertificates[0].VerifyHostname(wantSNI); err != nil {
+				t.Fatalf("leaf cert does not match %q: %v", wantSNI, err)
+			}
+			if got, _ := sawSNI.Load().(string); got != wantSNI {
+				t.Fatalf("origin saw SNI %q, want %q", got, wantSNI)
+			}
+			if proto == "http/1.1" {
+				if _, err := io.WriteString(inner, "GET /via-ip-h1 HTTP/1.1\r\nHost: "+wantSNI+"\r\nConnection: close\r\n\r\n"); err != nil {
+					t.Fatal(err)
+				}
+				resp, err := http.ReadResponse(bufio.NewReader(inner), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					t.Fatalf("status %d %q", resp.StatusCode, body)
+				}
+				if got := decodeEcho(t, string(body))["host"]; got != wantSNI {
+					t.Fatalf("origin saw Host %v, want %q", got, wantSNI)
+				}
+			} else {
+				tr := &http2.Transport{}
+				cc, err := tr.NewClientConn(inner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req, _ := http.NewRequest(http.MethodGet, "https://"+wantSNI+":"+strconv.Itoa(port)+"/via-ip-h2", nil)
+				resp, err := cc.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != 200 {
+					t.Fatalf("status %d %q", resp.StatusCode, body)
+				}
+				if got, _ := decodeEcho(t, string(body))["host"].(string); !strings.HasPrefix(got, wantSNI) {
+					t.Fatalf("origin saw authority %q, want prefix %q", got, wantSNI)
+				}
+			}
+			rec := rig.lastRecord()
+			if rec.Scheme != "https" || rec.Host != wantSNI || rec.Port != port || rec.StatusCode == nil || *rec.StatusCode != 200 {
+				t.Fatalf("record %+v", rec)
+			}
+		})
+	}
+}
+
+func TestConnectIPPlainHTTPUsesHostHeaderForCapture(t *testing.T) {
+	const wantHost = "vhost.example.test"
+	srv := startPlainServer(t, echoHandler{})
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	target := "127.0.0.1:" + strconv.Itoa(port)
+	rig := newRig(t, nil)
+
+	raw, br := connectTunnel(t, rig.p.URL(), target)
+	if _, err := io.WriteString(raw, "GET /plain-ip HTTP/1.1\r\nHost: "+wantHost+"\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d %q", resp.StatusCode, body)
+	}
+	if got := decodeEcho(t, string(body))["host"]; got != wantHost {
+		t.Fatalf("origin saw Host %v, want %q", got, wantHost)
+	}
+	rec := rig.lastRecord()
+	if rec.Scheme != "http" || rec.Host != wantHost || rec.Port != port || rec.StatusCode == nil || *rec.StatusCode != 200 {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+func TestConnectIPWebSocketUsesSNIAndDialsIP(t *testing.T) {
+	const wantSNI = "ws-sni.example.test"
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		c.Write(r.Context(), websocket.MessageText, []byte("hello-sni-ws"))
+	})
+	srv, sawSNI := startSNIRequiringServer(t, wantSNI, h)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	target := "127.0.0.1:" + strconv.Itoa(port)
+	rig := newRig(t, nil)
+
+	inner := connectTLSTunnel(t, rig.p.URL(), target, wantSNI, "http/1.1")
+	wsReq := "GET /ws HTTP/1.1\r\nHost: " + wantSNI + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := io.WriteString(inner, wsReq); err != nil {
+		t.Fatal(err)
+	}
+	ibr := bufio.NewReader(inner)
+	if head, err := readHeadBytes(ibr); err != nil || !strings.HasPrefix(string(head), "HTTP/1.1 101 ") {
+		t.Fatalf("WS upgrade answered %q (%v)", head, err)
+	}
+	op, payload := readWSFrame(ibr)
+	if op != 1 || string(payload) != "hello-sni-ws" {
+		t.Fatalf("WS frame op=%d payload=%q", op, payload)
+	}
+	inner.Close()
+	if got, _ := sawSNI.Load().(string); got != wantSNI {
+		t.Fatalf("origin saw SNI %q, want %q", got, wantSNI)
+	}
+	recs := waitRecords(t, rig, 1)
+	rec := recs[len(recs)-1]
+	if rec.Scheme != "https" || rec.Host != wantSNI || rec.Port != port || !rec.WS {
+		t.Fatalf("record %+v", rec)
+	}
+}
+
+func TestConnectIPReconnectPreservesSNI(t *testing.T) {
+	const wantSNI = "reconnect-sni.example.test"
+	var handshakes atomic.Int32
+	ca, err := loadAuthority(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ca.leafFor(wantSNI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		fmt.Fprintf(hj, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(r.URL.Path), r.URL.Path)
+		hj.Close()
+	}))
+	srv.TLS = &tls.Config{
+		NextProtos: []string{"http/1.1"},
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.ServerName != wantSNI {
+				return nil, fmt.Errorf("unexpected SNI %q", hello.ServerName)
+			}
+			handshakes.Add(1)
+			return cert, nil
+		},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	target := "127.0.0.1:" + strconv.Itoa(port)
+	rig := newRig(t, nil)
+
+	inner := connectTLSTunnel(t, rig.p.URL(), target, wantSNI, "http/1.1")
+	ibr := bufio.NewReader(inner)
+	for _, path := range []string{"/first", "/second"} {
+		if _, err := io.WriteString(inner, "GET "+path+" HTTP/1.1\r\nHost: "+wantSNI+"\r\nConnection: keep-alive\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(ibr, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(body) != path {
+			t.Fatalf("%s: %d %q", path, resp.StatusCode, body)
+		}
+	}
+	if n := handshakes.Load(); n < 2 {
+		t.Fatalf("expected reconnect handshake with SNI, got %d handshakes", n)
+	}
+}
+
+func TestConnectIPHookRewriteHostDoesNotReuseTunnelOrigin(t *testing.T) {
+	const wantSNI = "orig-sni.example.test"
+	origSrv, _ := startSNIRequiringServer(t, wantSNI, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "origin")
+	}))
+	altSrv := startTLSH1Server(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "rewritten")
+	}))
+	origPort := origSrv.Listener.Addr().(*net.TCPAddr).Port
+	altPort := altSrv.Listener.Addr().(*net.TCPAddr).Port
+	chain := requestFuncChain{fn: func(ex *exchange.Exchange) error {
+		ex.Request.Host = "127.0.0.1"
+		ex.Request.Port = altPort
+		return nil
+	}}
+	rig := newRig(t, chain)
+
+	inner := connectTLSTunnel(t, rig.p.URL(), "127.0.0.1:"+strconv.Itoa(origPort), wantSNI, "http/1.1")
+	if _, err := io.WriteString(inner, "GET /reroute HTTP/1.1\r\nHost: "+wantSNI+"\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(inner), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "rewritten" {
+		t.Fatalf("got %d %q, want 200 \"rewritten\"", resp.StatusCode, body)
+	}
+	rec := rig.lastRecord()
+	if rec.Host != wantSNI || rec.Port != origPort {
+		t.Fatalf("capture should stay pristine (%s:%d), got %+v", wantSNI, origPort, rec)
+	}
+}
+
+func TestConnectIPClientDropMidClientHelloWritesNoFlow(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	rig := newRig(t, nil)
+
+	raw, _ := connectTunnel(t, rig.p.URL(), "127.0.0.1:"+strconv.Itoa(port))
+	if _, err := raw.Write([]byte{0x16, 0x03, 0x01, 0x00, 0x40, 0x01}); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	time.Sleep(150 * time.Millisecond)
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("truncated ClientHello wrote flows: %+v", recs)
 	}
 }

@@ -28,6 +28,7 @@ const wsCompression = websocket.CompressionNoContextTakeover
 
 type wsTransport struct {
 	up         *upstream
+	target     originTarget
 	resp       *httpx.Response
 	err        error
 	serverAddr string
@@ -39,7 +40,15 @@ func (t *wsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme == "https" && port == 80 {
 		port = 443
 	}
-	conn, err := dialTarget(req.Context(), t.up, host, port)
+	dialHost := t.target.dialHost
+	if dialHost == "" {
+		dialHost = host
+	}
+	sniHost := t.target.sni()
+	if sniHost == "" {
+		sniHost = host
+	}
+	conn, err := dialTarget(req.Context(), t.up, dialHost, port)
 	if err != nil {
 		t.err = err
 		return nil, err
@@ -47,7 +56,7 @@ func (t *wsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.conn = conn
 	t.serverAddr = conn.RemoteAddr().String()
 	if req.URL.Scheme == "https" {
-		tconn, _, err := tlsHandshake(req.Context(), conn, host, false)
+		tconn, _, err := tlsHandshake(req.Context(), conn, sniHost, false)
 		if err != nil {
 			t.err = err
 			t.close()
@@ -176,9 +185,9 @@ func wsForwardHeaders(req *httpx.Request) http.Header {
 	return hdr
 }
 
-func (cc *clientConn) handleWebSocket(ex *exchange.Exchange, w clientWriter) {
+func (cc *clientConn) handleWebSocket(ex *exchange.Exchange, w clientWriter, target originTarget) {
 	req := ex.Request
-	t := &wsTransport{up: cc.p.upstream()}
+	t := &wsTransport{up: cc.p.upstream(), target: target}
 	u := &url.URL{Scheme: "ws", Host: net.JoinHostPort(req.Host, strconv.Itoa(req.Port))}
 	if req.Scheme == "https" {
 		u.Scheme = "wss"

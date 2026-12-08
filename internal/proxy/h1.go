@@ -28,21 +28,20 @@ type originConn interface {
 }
 
 type h1Origin struct {
-	p     *Proxy
-	up    *upstream
-	via   *upstream
-	host  string
-	port  int
-	tls   bool
-	mu    sync.Mutex
-	conn  atomic.Value
-	br    *bufio.Reader
-	addr_ string
-	idle  chan bool
+	p      *Proxy
+	up     *upstream
+	via    *upstream
+	target originTarget
+	tls    bool
+	mu     sync.Mutex
+	conn   atomic.Value
+	br     *bufio.Reader
+	addr_  string
+	idle   chan bool
 }
 
-func newH1Origin(p *Proxy, up, via *upstream, host string, port int, useTLS bool) *h1Origin {
-	return &h1Origin{p: p, up: up, via: via, host: host, port: port, tls: useTLS, addr_: net.JoinHostPort(host, strconv.Itoa(port))}
+func newH1Origin(p *Proxy, up, via *upstream, t originTarget, useTLS bool) *h1Origin {
+	return &h1Origin{p: p, up: up, via: via, target: t, tls: useTLS, addr_: t.dialAddr()}
 }
 
 func (o *h1Origin) addr() string { return o.addr_ }
@@ -85,9 +84,9 @@ func (o *h1Origin) dial(ctx context.Context) error {
 	case o.via != nil:
 		conn, err = o.via.dialProxy(ctx)
 	case o.tls:
-		conn, _, err = tlsDial(ctx, o.up, o.host, o.port, false)
+		conn, _, err = tlsDial(ctx, o.up, o.target, false)
 	default:
-		conn, err = dialTarget(ctx, o.up, o.host, o.port)
+		conn, err = dialTarget(ctx, o.up, o.target.dialHost, o.target.port)
 	}
 	if err != nil {
 		return err
@@ -192,12 +191,12 @@ func (o *h1Origin) raw() (net.Conn, *bufio.Reader) {
 	return conn, o.br
 }
 
-func tlsDial(ctx context.Context, up *upstream, host string, port int, allowH2 bool) (net.Conn, string, error) {
-	conn, err := dialTarget(ctx, up, host, port)
+func tlsDial(ctx context.Context, up *upstream, t originTarget, allowH2 bool) (net.Conn, string, error) {
+	conn, err := dialTarget(ctx, up, t.dialHost, t.port)
 	if err != nil {
 		return nil, "", err
 	}
-	tconn, alpn, err := tlsHandshake(ctx, conn, host, allowH2)
+	tconn, alpn, err := tlsHandshake(ctx, conn, t.sni(), allowH2)
 	if err != nil {
 		conn.Close()
 		return nil, "", err

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -34,24 +35,65 @@ type dialError struct{ err error }
 func (e *dialError) Error() string { return e.err.Error() }
 func (e *dialError) Unwrap() error { return e.err }
 
+type originTarget struct {
+	scheme   string
+	dialHost string
+	sniHost  string
+	port     int
+}
+
+func (t originTarget) dialAddr() string {
+	return net.JoinHostPort(t.dialHost, strconv.Itoa(t.port))
+}
+
+func (t originTarget) sni() string {
+	if t.sniHost != "" {
+		return t.sniHost
+	}
+	return t.dialHost
+}
+
+func (t originTarget) poolKey() string {
+	key := t.scheme + "://" + t.dialAddr()
+	if t.scheme == "https" && t.sni() != t.dialHost {
+		key += "|" + t.sni()
+	}
+	return key
+}
+
+type tunnelInfo struct {
+	captureHost string
+	target      originTarget
+	active      bool
+}
+
+func isIPLiteral(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
+}
+
+func (t tunnelInfo) requestHost(candidate string) string {
+	if isIPLiteral(t.captureHost) && candidate != "" {
+		return candidate
+	}
+	return t.captureHost
+}
+
 type clientConn struct {
-	p            *Proxy
-	listener     *listener
-	browserID    *string
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex
-	conn         net.Conn
-	br           *bufio.Reader
-	pool         map[string]originConn
-	tunnelHost   string
-	tunnelPort   int
-	tunnelScheme string
-	tunnel       bool
-	noProbe      bool
-	closed       bool
-	dialMu       sync.Mutex
-	pushback     []byte
+	p         *Proxy
+	listener  *listener
+	browserID *string
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	conn      net.Conn
+	br        *bufio.Reader
+	pool      map[string]originConn
+	tunnel    tunnelInfo
+	noProbe   bool
+	closed    bool
+	dialMu    sync.Mutex
+	pushback  []byte
 }
 
 func (p *Proxy) track(c net.Conn, l *listener) *clientConn {
@@ -165,8 +207,9 @@ func (cc *clientConn) readRequest() (*httpx.Request, bool) {
 		return nil, false
 	}
 	req.Body = body
-	if cc.tunnel && req.Method != "CONNECT" {
-		req.Host, req.Port = cc.tunnelHost, cc.tunnelPort
+	if cc.tunnel.active && req.Method != "CONNECT" {
+		req.Host = cc.tunnel.requestHost(req.Host)
+		req.Port = cc.tunnel.target.port
 	}
 	req.Headers.Remove("Proxy-Authorization")
 	if req.Method != "CONNECT" && !strings.HasPrefix(req.Target, "/") {
@@ -248,8 +291,8 @@ func (cc *clientConn) runHook(name string, fn func(Chain) error) {
 
 func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 	scheme := req.Scheme
-	if cc.tunnel {
-		scheme = cc.tunnelScheme
+	if cc.tunnel.active {
+		scheme = cc.tunnel.target.scheme
 	} else if scheme == "" {
 		scheme = "http"
 	} else if scheme == "ws" {
@@ -265,6 +308,7 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 		}
 	}
 	req.Scheme, req.Port = scheme, port
+	origScheme, origHost, origPort := req.Scheme, req.Host, req.Port
 	ex := &exchange.Exchange{
 		ID:         cc.p.next.Add(1),
 		Request:    req,
@@ -285,13 +329,17 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 		return cc.fail(w, ex, req, ex.Err)
 	}
 	if ex.Response == nil {
-		origin, err := cc.originFor(req, scheme)
+		target := originTarget{scheme: req.Scheme, dialHost: req.Host, sniHost: req.Host, port: req.Port}
+		if cc.tunnel.active && req.Host == origHost && req.Port == origPort && req.Scheme == origScheme {
+			target = cc.tunnel.target
+		}
+		origin, err := cc.originFor(target)
 		if err != nil {
 			return cc.fail(w, ex, req, err)
 		}
 		ex.ServerAddr = origin.addr()
 		if ex.WS {
-			cc.handleWebSocket(ex, w)
+			cc.handleWebSocket(ex, w, target)
 			return false
 		}
 		if isUpgrade(req) {
@@ -377,8 +425,8 @@ func (cc *clientConn) setOrigin(key string, o originConn) bool {
 	return true
 }
 
-func (cc *clientConn) originFor(req *httpx.Request, scheme string) (originConn, error) {
-	key := scheme + "://" + net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+func (cc *clientConn) originFor(t originTarget) (originConn, error) {
+	key := t.poolKey()
 	cc.dialMu.Lock()
 	defer cc.dialMu.Unlock()
 	cc.mu.Lock()
@@ -387,7 +435,7 @@ func (cc *clientConn) originFor(req *httpx.Request, scheme string) (originConn, 
 	if o != nil && !o.dead() {
 		return o, nil
 	}
-	o, err := cc.dialOrigin(scheme, req.Host, req.Port)
+	o, err := cc.dialOrigin(t)
 	if err != nil {
 		if errors.Is(err, errClientGone) {
 			return nil, err
@@ -400,34 +448,34 @@ func (cc *clientConn) originFor(req *httpx.Request, scheme string) (originConn, 
 	return o, nil
 }
 
-func (cc *clientConn) dialOrigin(scheme, host string, port int) (originConn, error) {
+func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
 	up := cc.p.upstream()
-	if scheme == "http" {
+	if t.scheme == "http" {
 		via := up
-		o := newH1Origin(cc.p, up, via, host, port, false)
+		o := newH1Origin(cc.p, up, via, t, false)
 		return o, cc.watch(func(ctx context.Context) error { return o.dial(ctx) })
 	}
 	var tconn net.Conn
 	var alpn string
 	err := cc.watch(func(ctx context.Context) error {
-		t, a, err := tlsDial(ctx, up, host, port, true)
-		tconn, alpn = t, a
+		tc, a, err := tlsDial(ctx, up, t, true)
+		tconn, alpn = tc, a
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cc.originOverTLS(tconn, alpn, host, port), nil
+	return cc.originOverTLS(tconn, alpn, t), nil
 }
 
-func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, host string, port int) originConn {
+func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, t originTarget) originConn {
 	if alpn != "h2" {
-		o := newH1Origin(cc.p, cc.p.upstream(), nil, host, port, true)
+		o := newH1Origin(cc.p, cc.p.upstream(), nil, t, true)
 		o.conn.Store(connRef{tconn})
 		o.br = bufio.NewReader(tconn)
 		return o
 	}
-	return &h2Origin{p: cc.p, up: cc.p.upstream(), host: host, port: port, addr_: net.JoinHostPort(host, strconv.Itoa(port)), first: tconn, firstALPN: alpn}
+	return &h2Origin{p: cc.p, up: cc.p.upstream(), target: t, addr_: t.dialAddr(), first: tconn, firstALPN: alpn}
 }
 
 func (cc *clientConn) handleConnect(req *httpx.Request) {
@@ -459,31 +507,50 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		return
 	}
 	if err := cc.writeRaw([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+		conn.Close()
 		return
 	}
 	first, err := cc.br.Peek(3)
 	if err != nil || len(first) < 3 {
+		conn.Close()
 		return
 	}
 	if !startsLikeTLSRecord(first) {
-		origin := newH1Origin(cc.p, up, nil, host, port, false)
+		ot := originTarget{scheme: "http", dialHost: host, port: port}
+		origin := newH1Origin(cc.p, up, nil, ot, false)
 		origin.conn.Store(connRef{conn})
 		origin.br = bufio.NewReader(conn)
-		if !cc.setOrigin("http://"+target, origin) {
+		if !cc.setOrigin(ot.poolKey(), origin) {
 			return
 		}
-		cc.tunnelHost, cc.tunnelPort, cc.tunnelScheme, cc.tunnel = host, port, "http", true
+		cc.tunnel = tunnelInfo{captureHost: host, target: ot, active: true}
 		cc.serveH1()
 		return
 	}
+	sni, err := cc.peekClientHelloSNI()
+	if err != nil {
+		conn.Close()
+		return
+	}
+	captureHost := host
+	if isIPLiteral(host) && sni != "" {
+		captureHost = sni
+		req.Host = sni
+	}
+	sniHost := host
+	if sni != "" {
+		sniHost = sni
+	}
+	ot := originTarget{scheme: "https", dialHost: host, sniHost: sniHost, port: port}
 	var tconn net.Conn
 	var alpn string
 	err = cc.watch(func(ctx context.Context) error {
-		t, a, err := tlsHandshake(ctx, conn, host, true)
+		t, a, err := tlsHandshake(ctx, conn, sniHost, true)
 		tconn, alpn = t, a
 		return err
 	})
 	if err != nil {
+		conn.Close()
 		if errors.Is(err, errClientGone) {
 			return
 		}
@@ -491,21 +558,64 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		cc.p.recordConnectError(req, cc.browserID, msg)
 		return
 	}
-	origin := cc.originOverTLS(tconn, alpn, host, port)
-	if !cc.setOrigin("https://"+target, origin) {
+	origin := cc.originOverTLS(tconn, alpn, ot)
+	if !cc.setOrigin(ot.poolKey(), origin) {
 		return
 	}
-	clientTLS, err := cc.mitmHandshake(host, alpn == "h2")
+	clientTLS, err := cc.mitmHandshake(sniHost, alpn == "h2")
 	if err != nil {
 		return
 	}
-	cc.tunnelHost, cc.tunnelPort, cc.tunnelScheme, cc.tunnel = host, port, "https", true
+	cc.tunnel = tunnelInfo{captureHost: captureHost, target: ot, active: true}
 	if clientTLS.ConnectionState().NegotiatedProtocol == "h2" {
 		cc.noProbe = true
 		serveH2(cc, clientTLS)
 		return
 	}
 	cc.serveH1()
+}
+
+var errStopPeek = errors.New("stop clienthello peek")
+
+type peekConn struct {
+	r   io.Reader
+	raw net.Conn
+}
+
+func (c peekConn) Read(p []byte) (int, error)         { return c.r.Read(p) }
+func (c peekConn) Write([]byte) (int, error)          { return 0, errStopPeek }
+func (c peekConn) Close() error                       { return nil }
+func (c peekConn) LocalAddr() net.Addr                { return c.raw.LocalAddr() }
+func (c peekConn) RemoteAddr() net.Addr               { return c.raw.RemoteAddr() }
+func (c peekConn) SetDeadline(t time.Time) error      { return c.raw.SetDeadline(t) }
+func (c peekConn) SetReadDeadline(t time.Time) error  { return c.raw.SetReadDeadline(t) }
+func (c peekConn) SetWriteDeadline(t time.Time) error { return nil }
+
+func (cc *clientConn) peekClientHelloSNI() (string, error) {
+	raw := cc.rawConn()
+	if raw == nil {
+		return "", errClientGone
+	}
+	var buf bytes.Buffer
+	var sni string
+	var gotHello bool
+	raw.SetReadDeadline(time.Now().Add(handshakeTimeout))
+	err := tls.Server(peekConn{r: io.TeeReader(cc.br, &buf), raw: raw}, &tls.Config{
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			gotHello = true
+			sni = hello.ServerName
+			return nil, errStopPeek
+		},
+	}).HandshakeContext(cc.ctx)
+	raw.SetDeadline(time.Time{})
+	if buf.Len() > 0 {
+		cc.br = bufio.NewReader(io.MultiReader(bytes.NewReader(buf.Bytes()), cc.br))
+		_, _ = cc.br.Peek(1)
+	}
+	if !gotHello {
+		return "", err
+	}
+	return sni, nil
 }
 
 func startsLikeTLSRecord(d []byte) bool {
