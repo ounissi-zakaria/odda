@@ -29,8 +29,20 @@ type dialogEntry struct {
 type probeHandle struct{ done chan struct{} }
 
 type logpoint struct {
-	id, cdpID, url, expr string
-	line, col            int
+	id, cdpID, url, expr, when string
+	line, col                  int
+	includeStack               bool
+}
+
+type recordStore struct {
+	records []emittedRecord
+	byID    map[string]int
+}
+
+type emittedRecord struct {
+	docID   string
+	pageURL string
+	data    map[string]any
 }
 
 type displayHandle interface {
@@ -55,11 +67,13 @@ type instance struct {
 	nextTabID            int
 	tabs                 map[int]Page
 	cdpSessions          map[int]CDPSession
-	scriptMaps           map[int]map[string]string
+	scriptMaps           map[int]map[string]dynamic.ScriptInfo
 	coverageRecording    map[int]bool
 	coverageAccumulators map[int]*dynamic.Accumulator
 	logpoints            map[int][]logpoint
 	logpointCounter      int
+	wrapHistory          map[int]*recordStore
+	logpointHistory      map[int]*recordStore
 	snapshotBaselines    map[int]map[int]string
 	browserCDP           CDPSession
 	extensionID          string
@@ -71,9 +85,10 @@ func newInstance(browserID string, ctx Context, disp displayHandle, proxyURL, da
 	in := &instance{
 		browserID: browserID, ctx: ctx, display: disp, proxyURL: proxyURL, dataDir: dataDir,
 		nextTabID: 1, lastUsed: time.Now(),
-		tabs: map[int]Page{}, cdpSessions: map[int]CDPSession{}, scriptMaps: map[int]map[string]string{},
+		tabs: map[int]Page{}, cdpSessions: map[int]CDPSession{}, scriptMaps: map[int]map[string]dynamic.ScriptInfo{},
 		coverageRecording: map[int]bool{}, coverageAccumulators: map[int]*dynamic.Accumulator{},
-		logpoints: map[int][]logpoint{}, snapshotBaselines: map[int]map[int]string{},
+		logpoints: map[int][]logpoint{}, wrapHistory: map[int]*recordStore{},
+		logpointHistory: map[int]*recordStore{}, snapshotBaselines: map[int]map[int]string{},
 		dialogs: map[int]*dialogEntry{}, dialogWaiters: map[int][]chan struct{}{},
 	}
 	ctx.OnPage(in.onContextPage)
@@ -110,7 +125,7 @@ func (in *instance) claimPage(page Page) int {
 	tabID := in.nextTabID
 	in.nextTabID++
 	in.tabs[tabID] = page
-	in.scriptMaps[tabID] = map[string]string{}
+	in.scriptMaps[tabID] = map[string]dynamic.ScriptInfo{}
 	page.On("framenavigated", func(params map[string]any) { in.onFrameNavigated(tabID, params) })
 	page.On("close", func(map[string]any) { in.onPageClose(tabID) })
 	page.On("dialog", func(params map[string]any) { in.onDialogOpen(tabID, params) })
@@ -141,6 +156,8 @@ func (in *instance) onPageClose(tabID int) {
 	delete(in.coverageAccumulators, tabID)
 	delete(in.snapshotBaselines, tabID)
 	delete(in.logpoints, tabID)
+	delete(in.wrapHistory, tabID)
+	delete(in.logpointHistory, tabID)
 	in.mu.Unlock()
 	if cdp != nil {
 		go func() { _ = cdp.Detach() }()
@@ -156,15 +173,24 @@ func (in *instance) setupCDPSession(tabID int, page Page) {
 	in.mu.Lock()
 	scriptMap := in.scriptMaps[tabID]
 	if scriptMap == nil {
-		scriptMap = map[string]string{}
+		scriptMap = map[string]dynamic.ScriptInfo{}
 		in.scriptMaps[tabID] = scriptMap
 	}
 	in.mu.Unlock()
 	cdp.On("Debugger.scriptParsed", func(ev map[string]any) {
 		id, _ := ev["scriptId"].(string)
 		url, _ := ev["url"].(string)
+		info := dynamic.ScriptInfo{
+			ScriptID:    id,
+			URL:         url,
+			StartLine:   toInt(ev["startLine"]),
+			StartColumn: toInt(ev["startColumn"]),
+			EndLine:     toInt(ev["endLine"]),
+			EndColumn:   toInt(ev["endColumn"]),
+			Length:      toInt(ev["length"]),
+		}
 		in.mu.Lock()
-		scriptMap[id] = url
+		scriptMap[id] = info
 		in.mu.Unlock()
 	})
 	if _, err := cdp.Send("Debugger.enable", map[string]any{}); err != nil {
@@ -176,10 +202,22 @@ func (in *instance) setupCDPSession(tabID int, page Page) {
 	in.mu.Unlock()
 }
 
-func (in *instance) scriptMapSnapshot(tabID int) map[string]string {
+func toInt(v any) int {
+	switch x := v.(type) {
+	case int:
+		return x
+	case int64:
+		return int(x)
+	case float64:
+		return int(x)
+	}
+	return 0
+}
+
+func (in *instance) scriptMapSnapshot(tabID int) map[string]dynamic.ScriptInfo {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	snapshot := map[string]string{}
+	snapshot := map[string]dynamic.ScriptInfo{}
 	for k, v := range in.scriptMaps[tabID] {
 		snapshot[k] = v
 	}
@@ -533,6 +571,7 @@ func (in *instance) navigate(tabID int, url string, timeout time.Duration, waitU
 	if err != nil {
 		return nil, err
 	}
+	in.drainDynamicBeforeNavigate(tabID)
 	convert := func(exc error) error {
 		msg := exc.Error()
 		if isTimeoutError(exc) {
@@ -847,7 +886,9 @@ func (in *instance) close() error {
 	in.cdpSessions = map[int]CDPSession{}
 	in.tabs = map[int]Page{}
 	in.dialogs = map[int]*dialogEntry{}
-	in.scriptMaps = map[int]map[string]string{}
+	in.scriptMaps = map[int]map[string]dynamic.ScriptInfo{}
+	in.wrapHistory = map[int]*recordStore{}
+	in.logpointHistory = map[int]*recordStore{}
 	ctx := in.ctx
 	in.mu.Unlock()
 	for _, cdp := range sessions {

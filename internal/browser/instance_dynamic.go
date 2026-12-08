@@ -1,12 +1,60 @@
 package browser
 
 import (
+	"context"
+	"encoding/json"
 	"sort"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
+)
+
+const maxHistoryRecords = 5000
+
+type DumpOptions struct {
+	Filter         string
+	Limit          int
+	Tail           int
+	Offset         int
+	AllNavigations bool
+	Summary        bool
+}
+
+type recordSpec struct {
+	windowVar    string
+	filterKey    string
+	summaryKey   string
+	storageKey   string
+	resetKind    string
+	clearExpr    string
+	includeStats bool
+	storeMap     func(*instance) map[int]*recordStore
+}
+
+var (
+	wrapRecordSpec = recordSpec{
+		windowVar:    "__oddaWrap",
+		filterKey:    "wrap",
+		summaryKey:   "by_wrap",
+		storageKey:   "__odda_hist_wrap",
+		resetKind:    "wrap",
+		clearExpr:    "window.__oddaWrap = []; window.__oddaWrapByID = {}; if (window.__oddaResetHist) window.__oddaResetHist('wrap')",
+		includeStats: true,
+		storeMap:     func(in *instance) map[int]*recordStore { return in.wrapHistory },
+	}
+	logpointRecordSpec = recordSpec{
+		windowVar:  "__oddaLogpoint",
+		filterKey:  "logpoint",
+		summaryKey: "by_logpoint",
+		storageKey: "__odda_hist_lp",
+		resetKind:  "lp",
+		clearExpr:  "window.__oddaLogpoint = []; if (window.__oddaResetHist) window.__oddaResetHist('lp')",
+		storeMap:   func(in *instance) map[int]*recordStore { return in.logpointHistory },
+	}
 )
 
 func sortInts(s []int) { sort.Ints(s) }
@@ -61,9 +109,8 @@ func (in *instance) listEventListeners(tabID int) ([]map[string]any, error) {
 			typ, _ := lm["type"].(string)
 			var scriptURL any
 			if id, ok := lm["scriptId"].(string); ok {
-				scriptURL, ok = scriptMap[id]
-				if !ok {
-					scriptURL = nil
+				if info, exists := scriptMap[id]; exists {
+					scriptURL = info.URL
 				}
 			}
 			listeners = append(listeners, map[string]any{
@@ -181,6 +228,75 @@ func (in *instance) cookiesSet(cookies []map[string]any) (map[string]any, error)
 }
 
 // See ADR-0005.
+func (in *instance) drainDynamicBeforeNavigate(tabID int) {
+	in.drainCoverageBeforeNavigate(tabID)
+	in.drainPageRecordsBeforeNavigate(tabID)
+}
+
+func (in *instance) hasActiveInstrumentation(tabID int) bool {
+	in.mu.Lock()
+	hasLP := len(in.logpoints[tabID]) > 0
+	in.mu.Unlock()
+	if hasLP {
+		return true
+	}
+	return len(dynamic.ListWraps(in.dataDir, in.browserID)) > 0
+}
+
+func (in *instance) drainPageRecordsBeforeNavigate(tabID int) {
+	if !in.hasActiveInstrumentation(tabID) {
+		return
+	}
+	v, err := in.evalJS(tabID, "(() => { var w = Array.isArray(window.__oddaWrap) ? window.__oddaWrap : []; var l = Array.isArray(window.__oddaLogpoint) ? window.__oddaLogpoint : []; if (!w.length && !l.length) return null; return {doc_id: typeof window.__oddaDocID === 'string' ? window.__oddaDocID : '', page_url: location.href, wrap: w, logpoint: l}; })()", 2*time.Second)
+	if err != nil || v == nil {
+		return
+	}
+	m, ok := normalize(v).(map[string]any)
+	if !ok {
+		return
+	}
+	docID, _ := m["doc_id"].(string)
+	pageURL, _ := m["page_url"].(string)
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if wraps, ok := m["wrap"].([]any); ok {
+		for _, item := range wraps {
+			if rec, ok := item.(map[string]any); ok {
+				in.appendRecordLocked(in.wrapHistory, tabID, docID, pageURL, rec)
+			}
+		}
+	}
+	if lps, ok := m["logpoint"].([]any); ok {
+		for _, item := range lps {
+			if rec, ok := item.(map[string]any); ok {
+				in.appendRecordLocked(in.logpointHistory, tabID, docID, pageURL, rec)
+			}
+		}
+	}
+}
+
+// See ADR-0005.
+func (in *instance) drainCoverageBeforeNavigate(tabID int) {
+	in.mu.Lock()
+	recording, acc := in.coverageRecording[tabID], in.coverageAccumulators[tabID]
+	cdp := in.cdpSessions[tabID]
+	in.mu.Unlock()
+	if !recording || acc == nil || cdp == nil {
+		return
+	}
+	delta, err := dynamic.TakePreciseCoverage(cdp, in.scriptMapSnapshot(tabID))
+	if err != nil || delta == nil {
+		return
+	}
+	delta.CacheExecutedSources(cdp)
+	in.mu.Lock()
+	if cur := in.coverageAccumulators[tabID]; cur != nil {
+		cur.Merge(delta)
+	}
+	in.mu.Unlock()
+}
+
+// See ADR-0005.
 func (in *instance) coverageStart(tabID int) (map[string]any, error) {
 	if _, err := in.requireReadyTab(tabID); err != nil {
 		return nil, err
@@ -206,7 +322,7 @@ func (in *instance) coverageStart(tabID int) (map[string]any, error) {
 }
 
 // See ADR-0005.
-func (in *instance) coverageSnapshot(tabID int) (map[string]any, error) {
+func (in *instance) coverageSnapshot(tabID int, opts dynamic.CoverageOptions) (map[string]any, error) {
 	if _, err := in.requireReadyTab(tabID); err != nil {
 		return nil, err
 	}
@@ -224,14 +340,24 @@ func (in *instance) coverageSnapshot(tabID int) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var snapshot *dynamic.Accumulator
+	in.mu.Lock()
 	if acc != nil {
-		acc.MergeDelta(delta)
+		acc.Merge(delta)
+		if !opts.Delta {
+			snapshot = dynamic.NewAccumulator()
+			snapshot.Merge(acc)
+		}
 	}
-	return delta, nil
+	in.mu.Unlock()
+	if opts.Delta || snapshot == nil {
+		return delta.Format(cdp, opts), nil
+	}
+	return snapshot.Format(cdp, opts), nil
 }
 
 // See ADR-0005.
-func (in *instance) coverageStop(tabID int) (map[string]any, error) {
+func (in *instance) coverageStop(tabID int, opts dynamic.CoverageOptions) (map[string]any, error) {
 	if _, err := in.requireReadyTab(tabID); err != nil {
 		return nil, err
 	}
@@ -253,65 +379,278 @@ func (in *instance) coverageStop(tabID int) (map[string]any, error) {
 	if acc == nil {
 		acc = dynamic.NewAccumulator()
 	}
-	acc.MergeDelta(delta)
+	acc.Merge(delta)
+	formatted := acc.Format(cdp, opts)
 	if err := dynamic.Stop(cdp); err != nil {
 		return nil, err
 	}
 	in.mu.Lock()
 	delete(in.coverageRecording, tabID)
 	in.mu.Unlock()
-	return acc.FormatAccumulated(), nil
+	return formatted, nil
 }
 
-func (in *instance) evalRows(tabID int, expr string) []any {
+func (in *instance) appendRecordLocked(stores map[int]*recordStore, tabID int, docID, pageURL string, data map[string]any) {
+	st := stores[tabID]
+	if st == nil {
+		st = &recordStore{byID: map[string]int{}}
+		stores[tabID] = st
+	}
+	recID, _ := data["_id"].(string)
+	clean := cloneRecord(data, "", false)
+	if recID != "" {
+		if idx, exists := st.byID[recID]; exists && idx >= 0 && idx < len(st.records) {
+			st.records[idx].data = clean
+			if pageURL != "" {
+				st.records[idx].pageURL = pageURL
+			}
+			return
+		}
+	}
+	st.records = append(st.records, emittedRecord{docID: docID, pageURL: pageURL, data: clean})
+	if len(st.records) > maxHistoryRecords {
+		drop := len(st.records) - maxHistoryRecords
+		st.records = st.records[drop:]
+		for k, idx := range st.byID {
+			if idx < drop {
+				delete(st.byID, k)
+			} else {
+				st.byID[k] = idx - drop
+			}
+		}
+	}
+	if recID != "" {
+		st.byID[recID] = len(st.records) - 1
+	}
+}
+
+func (in *instance) evalRows(tabID int, expr string) ([]any, error) {
 	result, err := in.evalJS(tabID, expr, 0)
-	if err != nil || result == nil {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, nil
 	}
 	rows, _ := normalize(result).([]any)
+	return rows, nil
+}
+
+func cloneRecord(src map[string]any, pageURL string, includePageURL bool) map[string]any {
+	dst := make(map[string]any, len(src)+1)
+	for k, v := range src {
+		if k == "_id" {
+			continue
+		}
+		dst[k] = v
+	}
+	if includePageURL && pageURL != "" {
+		dst["page_url"] = pageURL
+	}
+	return dst
+}
+
+func sliceRows(rows []map[string]any, opts DumpOptions) []map[string]any {
+	if opts.Offset > 0 {
+		if opts.Offset >= len(rows) {
+			return []map[string]any{}
+		}
+		rows = rows[opts.Offset:]
+	}
+	if opts.Tail > 0 && opts.Tail < len(rows) {
+		rows = rows[len(rows)-opts.Tail:]
+	}
+	if opts.Limit > 0 && opts.Limit < len(rows) {
+		rows = rows[:opts.Limit]
+	}
 	return rows
 }
 
-// See ADR-0004.
-func (in *instance) wrapDump(tabID int, name string) ([]map[string]any, error) {
+func (in *instance) readWrapStatus(tabID int) map[string]any {
+	v, err := in.evalJS(tabID, "typeof window.__oddaWrapStatus === 'object' && window.__oddaWrapStatus ? window.__oddaWrapStatus : {}", 2*time.Second)
+	if err != nil {
+		return map[string]any{}
+	}
+	m, _ := normalize(v).(map[string]any)
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
+}
+
+func (in *instance) liveAttachWrap(name, script string) map[string]any {
+	in.mu.Lock()
+	tabIDs := make([]int, 0, len(in.tabs))
+	for tid, p := range in.tabs {
+		if p != nil && !p.IsClosed() && in.dialogs[tid] == nil {
+			tabIDs = append(tabIDs, tid)
+		}
+	}
+	in.mu.Unlock()
+	sort.Ints(tabIDs)
+	statuses := map[string]any{}
+	for _, tid := range tabIDs {
+		page, err := in.requireReadyTab(tid)
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		v, evalErr := page.EvaluateContext(ctx, "(() => { if (typeof window.__oddaWrapRetry !== 'function') return null; "+script+"\nreturn (window.__oddaWrapStatus && window.__oddaWrapStatus["+pyjson.Repr(name)+"]) || null; })()")
+		cancel()
+		if evalErr != nil || v == nil {
+			continue
+		}
+		if st, ok := normalize(v).(map[string]any); ok {
+			statuses[strconv.Itoa(tid)] = st
+		}
+	}
+	return statuses
+}
+
+func (in *instance) mergeSessionStorageHistory(tabID int, spec recordSpec) {
+	v, err := in.evalJS(tabID, "(() => { try { if (window.__oddaFlushHist) window.__oddaFlushHist(); return window.sessionStorage.getItem("+pyjson.Repr(spec.storageKey)+") || ''; } catch (e) { return ''; } })()", 2*time.Second)
+	if err != nil || v == nil {
+		return
+	}
+	raw, _ := v.(string)
+	if raw == "" {
+		return
+	}
+	var items []struct {
+		DocID   string         `json:"doc_id"`
+		PageURL string         `json:"page_url"`
+		Data    map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	stores := spec.storeMap(in)
+	for _, item := range items {
+		if item.Data == nil {
+			continue
+		}
+		data := normalize(item.Data).(map[string]any)
+		in.appendRecordLocked(stores, tabID, item.DocID, item.PageURL, data)
+	}
+}
+
+func (in *instance) mergeCurrentPageHistory(tabID int, spec recordSpec, liveRows []any) {
+	if len(liveRows) == 0 {
+		return
+	}
+	docID := ""
+	pageURL := ""
+	if v, err := in.evalJS(tabID, "({doc_id: typeof window.__oddaDocID === 'string' ? window.__oddaDocID : '', page_url: location.href})", 2*time.Second); err == nil && v != nil {
+		if m, ok := normalize(v).(map[string]any); ok {
+			docID, _ = m["doc_id"].(string)
+			pageURL, _ = m["page_url"].(string)
+		}
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	stores := spec.storeMap(in)
+	for _, r := range liveRows {
+		if row, ok := r.(map[string]any); ok {
+			in.appendRecordLocked(stores, tabID, docID, pageURL, row)
+		}
+	}
+}
+
+func (in *instance) dumpRecords(tabID int, spec recordSpec, opts DumpOptions) (any, error) {
 	if _, err := in.requireTab(tabID); err != nil {
+		return nil, err
+	}
+	liveRows, err := in.evalRows(tabID, "typeof window."+spec.windowVar+" === 'undefined' ? [] : window."+spec.windowVar)
+	if err != nil {
 		return nil, err
 	}
 	out := []map[string]any{}
-	for _, r := range in.evalRows(tabID, "typeof window.__oddaWrap === 'undefined' ? [] : window.__oddaWrap") {
-		row, ok := r.(map[string]any)
-		if !ok {
-			continue
+	if opts.AllNavigations {
+		in.mergeSessionStorageHistory(tabID, spec)
+		in.mergeCurrentPageHistory(tabID, spec, liveRows)
+		in.mu.Lock()
+		var snapshot []emittedRecord
+		if st := spec.storeMap(in)[tabID]; st != nil {
+			snapshot = append(snapshot, st.records...)
 		}
-		if name != "" {
-			w, _ := row["wrap"].(string)
-			if w != name {
+		in.mu.Unlock()
+		for _, rec := range snapshot {
+			if opts.Filter != "" {
+				key, _ := rec.data[spec.filterKey].(string)
+				if key != opts.Filter {
+					continue
+				}
+			}
+			out = append(out, cloneRecord(rec.data, rec.pageURL, true))
+		}
+	} else {
+		for _, r := range liveRows {
+			row, ok := r.(map[string]any)
+			if !ok {
 				continue
 			}
+			if opts.Filter != "" {
+				key, _ := row[spec.filterKey].(string)
+				if key != opts.Filter {
+					continue
+				}
+			}
+			out = append(out, cloneRecord(row, "", false))
 		}
-		out = append(out, row)
 	}
-	return out, nil
+	if opts.Summary {
+		byKey := map[string]int{}
+		for _, r := range out {
+			k, _ := r[spec.filterKey].(string)
+			byKey[k]++
+		}
+		res := map[string]any{
+			"total":         len(out),
+			spec.summaryKey: byKey,
+		}
+		if spec.includeStats {
+			res["status"] = in.readWrapStatus(tabID)
+		}
+		return res, nil
+	}
+	return sliceRows(out, opts), nil
 }
 
-// See ADR-0004.
-func (in *instance) wrapClear(tabID int) (map[string]any, error) {
+func (in *instance) clearRecords(tabID int, spec recordSpec) (map[string]any, error) {
 	if _, err := in.requireTab(tabID); err != nil {
 		return nil, err
 	}
-	prev, _ := in.evalJS(tabID, "typeof window.__oddaWrap === 'undefined' ? 0 : window.__oddaWrap.length", 0)
-	if _, err := in.evalJS(tabID, "window.__oddaWrap = []", 0); err != nil {
+	prev, _ := in.evalJS(tabID, "typeof window."+spec.windowVar+" === 'undefined' ? 0 : window."+spec.windowVar+".length", 0)
+	if _, err := in.evalJS(tabID, spec.clearExpr, 0); err != nil {
 		return nil, err
 	}
 	count := 0
 	if n, ok := normalize(prev).(int); ok {
 		count = n
 	}
+	in.mu.Lock()
+	if st := spec.storeMap(in)[tabID]; st != nil && len(st.records) > count {
+		count = len(st.records)
+	}
+	delete(spec.storeMap(in), tabID)
+	in.mu.Unlock()
 	return map[string]any{"status": "cleared", "count": count}, nil
 }
 
 // See ADR-0004.
-func (in *instance) logpointAdd(tabID int, url string, line, col int, expr string) (map[string]any, error) {
+func (in *instance) wrapDump(tabID int, opts DumpOptions) (any, error) {
+	return in.dumpRecords(tabID, wrapRecordSpec, opts)
+}
+
+// See ADR-0004.
+func (in *instance) wrapClear(tabID int) (map[string]any, error) {
+	return in.clearRecords(tabID, wrapRecordSpec)
+}
+
+// See ADR-0004.
+func (in *instance) logpointAdd(tabID int, opts dynamic.LogpointAddOptions) (map[string]any, error) {
 	if _, err := in.requireTab(tabID); err != nil {
 		return nil, err
 	}
@@ -322,21 +661,23 @@ func (in *instance) logpointAdd(tabID int, url string, line, col int, expr strin
 	in.mu.Lock()
 	registry := in.logpoints[tabID]
 	for _, lp := range registry {
-		if lp.url == url && lp.line == line && lp.col == col {
+		if lp.url == opts.URL && lp.line == opts.Line && lp.col == opts.Col {
 			in.mu.Unlock()
-			return nil, errs.Browser("A logpoint already exists at %s:%d:%d (id=%s); remove it first.", url, line, col, lp.id)
+			return nil, errs.Browser("A logpoint already exists at %s:%d:%d (id=%s); remove it first.", opts.URL, opts.Line, opts.Col, lp.id)
 		}
 	}
 	in.logpointCounter++
 	lpID := "lp-" + strconv.Itoa(in.logpointCounter)
 	in.mu.Unlock()
-	result, err := dynamic.Add(cdp, lpID, url, line, col, expr, in.scriptMapSnapshot(tabID))
+	result, err := dynamic.Add(cdp, lpID, opts, in.scriptMapSnapshot(tabID))
 	if err != nil {
 		return nil, err
 	}
 	cdpID, _ := result["cdp_id"].(string)
 	in.mu.Lock()
-	in.logpoints[tabID] = append(in.logpoints[tabID], logpoint{id: lpID, cdpID: cdpID, url: url, line: line, col: col, expr: expr})
+	in.logpoints[tabID] = append(in.logpoints[tabID], logpoint{
+		id: lpID, cdpID: cdpID, url: opts.URL, line: opts.Line, col: opts.Col, expr: opts.Expr, when: opts.When, includeStack: opts.IncludeStack,
+	})
 	in.mu.Unlock()
 	return result, nil
 }
@@ -349,38 +690,22 @@ func (in *instance) logpointList(tabID int) ([]map[string]any, error) {
 	defer in.mu.Unlock()
 	out := []map[string]any{}
 	for _, lp := range in.logpoints[tabID] {
-		out = append(out, map[string]any{"id": lp.id, "url": lp.url, "line": lp.line, "col": lp.col, "expr": lp.expr})
+		row := map[string]any{"id": lp.id, "url": lp.url, "line": lp.line, "col": lp.col, "expr": lp.expr}
+		if strings.TrimSpace(lp.when) != "" {
+			row["when"] = lp.when
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }
 
 // See ADR-0004.
-func (in *instance) logpointDump(tabID int) ([]map[string]any, error) {
-	if _, err := in.requireTab(tabID); err != nil {
-		return nil, err
-	}
-	out := []map[string]any{}
-	for _, r := range in.evalRows(tabID, "typeof window.__oddaLogpoint === 'undefined' ? [] : window.__oddaLogpoint") {
-		if row, ok := r.(map[string]any); ok {
-			out = append(out, row)
-		}
-	}
-	return out, nil
+func (in *instance) logpointDump(tabID int, opts DumpOptions) (any, error) {
+	return in.dumpRecords(tabID, logpointRecordSpec, opts)
 }
 
 func (in *instance) logpointClear(tabID int) (map[string]any, error) {
-	if _, err := in.requireTab(tabID); err != nil {
-		return nil, err
-	}
-	prev, _ := in.evalJS(tabID, "typeof window.__oddaLogpoint === 'undefined' ? 0 : window.__oddaLogpoint.length", 0)
-	if _, err := in.evalJS(tabID, "window.__oddaLogpoint = []", 0); err != nil {
-		return nil, err
-	}
-	count := 0
-	if n, ok := normalize(prev).(int); ok {
-		count = n
-	}
-	return map[string]any{"status": "cleared", "count": count}, nil
+	return in.clearRecords(tabID, logpointRecordSpec)
 }
 
 func (in *instance) logpointRemove(tabID int, lpID string) (map[string]any, error) {
@@ -419,4 +744,25 @@ func (in *instance) logpointRemove(tabID int, lpID string) (map[string]any, erro
 	in.logpoints[tabID] = kept
 	in.mu.Unlock()
 	return map[string]any{"status": "removed", "id": lpID}, nil
+}
+
+func (in *instance) scriptsList(tabID int, urlFilter string, includeInternal bool) ([]map[string]any, error) {
+	if _, err := in.requireTab(tabID); err != nil {
+		return nil, err
+	}
+	if _, err := in.getCDPSession(tabID); err != nil {
+		return nil, err
+	}
+	return dynamic.ListLoadedScripts(in.scriptMapSnapshot(tabID), urlFilter, includeInternal), nil
+}
+
+func (in *instance) scriptSearch(tabID int, opts dynamic.ScriptSearchOptions) ([]map[string]any, error) {
+	if _, err := in.requireTab(tabID); err != nil {
+		return nil, err
+	}
+	cdp, err := in.getCDPSession(tabID)
+	if err != nil {
+		return nil, err
+	}
+	return dynamic.SearchScripts(cdp, in.scriptMapSnapshot(tabID), opts)
 }

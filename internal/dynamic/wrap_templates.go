@@ -1,405 +1,224 @@
 package dynamic
 
-const helpersJS = `if (!window.__oddaSerialize) {
-  window.__oddaSerialize = function(v, depth, seen) {
-    if (v === null) return null;
-    if (v === undefined) return undefined;
-    var t = typeof v;
-    if (t === 'function') {
-      try {
-        var src = String(v);
-        if (src.length > 1000) src = src.substring(0, 1000) + '...';
-        return {type: 'function', name: v.name || null, source: src};
-      } catch (e) {
-        return {type: 'function', name: v.name || null};
-      }
-    }
-    if (t === 'string') {
-      if (v.length > 10000) return {type: 'string', truncated: true, length: v.length, preview: v.substring(0, 10000)};
-      return v;
-    }
-    if (t === 'number' || t === 'boolean' || t === 'bigint') return v;
-    if (t === 'symbol') return {type: 'symbol', description: v.description || null};
-    if (t !== 'object') return String(v);
-    if (seen.has(v)) return {type: 'object', truncated: true, cycle: true};
-    if (depth > 5) return {type: 'object', truncated: true, depth: true};
-    var ns = new Set(seen);
-    ns.add(v);
-    if (Array.isArray(v)) {
-      if (v.length > 100) return {type: 'array', truncated: true, length: v.length};
-      var arr = [];
-      for (var i = 0; i < v.length; i++) arr.push(window.__oddaSerialize(v[i], depth + 1, ns));
-      return arr;
-    }
-    try { if (v instanceof Node) return {type: 'node', name: v.nodeName || null, tag: v.tagName || null}; } catch (e) {}
-    var keys;
-    try { keys = Object.keys(v); } catch (e) { return {type: 'object', truncated: true, error: String(e)}; }
-    if (keys.length > 50) return {type: 'object', truncated: true, keys: keys.slice(0, 50)};
-    var obj = {};
-    for (var ki = 0; ki < keys.length; ki++) {
-      var k = keys[ki];
-      try {
-        // Use getOwnPropertyDescriptor to avoid triggering wrapped
-        // accessors (e.g. document.cookie) during serialization.
-        var d = Object.getOwnPropertyDescriptor(v, k);
-        if (d && !('value' in d)) { obj[k] = {type: 'accessor'}; continue; }
-        var cv = d ? d.value : v[k];
-        obj[k] = window.__oddaSerialize(cv, depth + 1, ns);
-      } catch (e) { obj[k] = {type: 'error', message: String(e)}; }
-    }
-    return obj;
-  };
-}
-if (!window.__oddaStack) {
-  window.__oddaStack = function() {
-    var err = new Error();
-    var stack = err.stack || '';
-    var lines = stack.split('\n');
-    var frames = [];
-    for (var i = 0; i < lines.length; i++) {
-      var line = lines[i].trim();
-      if (line.indexOf('at ') !== 0) continue;
-      line = line.substring(3);
-      var m;
-      m = line.match(/^(.+?)\s*\((.+?):(\d+):(\d+)\)$/);
-      if (m) { frames.push({fn: m[1], url: m[2], line: parseInt(m[3], 10), col: parseInt(m[4], 10)}); continue; }
-      m = line.match(/^(.+?):(\d+):(\d+)$/);
-      if (m) { frames.push({fn: null, url: m[1], line: parseInt(m[2], 10), col: parseInt(m[3], 10)}); continue; }
-      m = line.match(/^(.+?)\s*\(native\)$/);
-      if (m) { frames.push({fn: m[1], url: null, line: null, col: null}); continue; }
-      m = line.match(/^(.+?)\s*\((.+?)\)$/);
-      if (m) { frames.push({fn: m[1], url: null, line: null, col: null}); continue; }
-      frames.push({fn: null, url: null, line: null, col: null});
-    }
-    return frames.filter(function(f) { return !f.url || f.url.indexOf('chrome-extension://') !== 0; });
-  };
-}
-// Records aggregate to the top frame's __oddaWrap when accessible
-// (same-origin iframes), so ` + "`" + `wrap_dump` + "`" + ` reading the main frame
-// sees records from all same-origin frames. Cross-origin iframes
-// can't reach window.top, so they keep their own __oddaWrap (the
-// wrap still runs there; the agent reads those records by evaluating
-// in the iframe's context).
-if (!window.__oddaWrapPush) {
-  window.__oddaWrapPush = function(rec) {
-    try {
-      var top = window.top;
-      if (top !== window && top.__oddaWrapPush) {
-        top.__oddaWrapPush(rec);
-        return;
-      }
-    } catch (e) { /* cross-origin: fall through to local */ }
-    if (!window.__oddaWrap) window.__oddaWrap = [];
-    window.__oddaWrap.push(rec);
-  };
-}
-if (!window.__oddaWrap) window.__oddaWrap = [];
-// Chain arming (shared by call and access wraps): __oddaWrapArm first
-// retries the whole owner expression (bracket-safe — the pre-arming
-// fast path when the owner already exists); when it cannot resolve, it
-// walks the dotted path and installs __oddaWrapWatch observers on
-// every level — the first missing segment and each resolved prefix
-// level, so replacing any of them re-arms — retrying on every write.
-// Only plain identifier segments are watchable (a bracket segment
-// cannot be split on dots, and a global let/const never passes
-// through a watchable property). Watchers are invisible to wrap_dump:
-// only the final target records. __oddaWrapMark is the install-once
-// registry: a (target, prop) pair may carry several wraps, but each
-// wrap name installs on it exactly once per page load, so re-arming
-// never stacks recording layers.
-if (!window.__oddaWrapWatch) {
-  window.__oddaWrapWatch = function(obj, prop, cb) {
-    var reg = window.__oddaWrapWatchers;
-    if (!reg) { reg = new WeakMap(); window.__oddaWrapWatchers = reg; }
-    var slot = reg.get(obj);
-    if (!slot) { slot = {}; reg.set(obj, slot); }
-    var st = slot[prop];
-    if (st && st.pair) {
-      var cur = null;
-      try { cur = Object.getOwnPropertyDescriptor(obj, prop); } catch (e) { cur = null; }
-      if (!cur || cur.get !== st.pair.get || cur.set !== st.pair.set) {
-        // The watcher was redefined away (e.g. a top-level declaration
-        // DEFINES the global property, clobbering the accessor):
-        // reinstall from the current descriptor.
-        delete slot[prop];
-        st = null;
-      }
-    }
-    if (st) { if (st.cbs.indexOf(cb) === -1) st.cbs.push(cb); return true; }
-    var desc = null;
-    try { desc = Object.getOwnPropertyDescriptor(obj, prop); } catch (e) { desc = null; }
-    st = {cbs: [cb]};
-    slot[prop] = st;
-    var read, write, enumerable, configurable, preArmed = false;
-    if (desc && (desc.get || desc.set)) {
-      read = desc.get;
-      write = desc.set;
-      enumerable = desc.enumerable;
-      configurable = desc.configurable;
-    } else {
-      if (desc && (desc.writable === false || desc.configurable === false)) { delete slot[prop]; return false; }
-      if (!desc && !Object.isExtensible(obj)) { delete slot[prop]; return false; }
-      enumerable = desc ? desc.enumerable : false;
-      configurable = true;
-      preArmed = !desc;
-      // Per-receiver storage, like the wrap templates: a write through
-      // an inheriting receiver shadows instead of mutating the base.
-      var initial = desc ? desc.value : undefined;
-      var store = new WeakMap();
-      read = function() { return store.has(this) ? store.get(this) : initial; };
-      write = function(v) { store.set(this, v); };
-    }
-    var d = {enumerable: enumerable, configurable: configurable};
-    if (read) d.get = function() { return read.call(this); };
-    if (write) d.set = function(v) {
-      write.call(this, v);
-      if (preArmed && this === obj) {
-        preArmed = false;
-        try { Object.defineProperty(obj, prop, {get: d.get, set: d.set, enumerable: true, configurable: true}); } catch (e) {}
-      }
-      var cbs = st.cbs.slice();
-      for (var i = 0; i < cbs.length; i++) { try { cbs[i](); } catch (e) {} }
-    };
-    try { Object.defineProperty(obj, prop, d); } catch (e) { delete slot[prop]; return false; }
-    st.pair = d;
-    return true;
-  };
-}
-if (!window.__oddaWrapRetry) {
-  window.__oddaWrapRetry = function(go) {
-    // Top-level var/function declarations DEFINE (not set) the global
-    // property — the engine's defineProperty is not interceptable from
-    // JS — silently replacing pre-armed pairs and watchers. go() runs
-    // once synchronously (document_start), then again on a bounded
-    // tick schedule after load so declared targets still get wrapped;
-    // assignment-defined targets are caught immediately by the
-    // pre-armed setter.
-    var delays = [0, 50, 200, 800, 2500, 6000];
-    var i = 0;
-    go();
-    function tick() {
-      go();
-      i += 1;
-      if (i < delays.length) setTimeout(tick, delays[i] - delays[i - 1]);
-    }
-    setTimeout(tick, delays[0]);
-  };
-}
-if (!window.__oddaWrapMark) {
-  window.__oddaWrapMark = function(obj, prop, name) {
-    var reg = window.__oddaWrapInstalled;
-    if (!reg) { reg = new WeakMap(); window.__oddaWrapInstalled = reg; }
-    var slot = reg.get(obj);
-    if (!slot) { slot = {}; reg.set(obj, slot); }
-    var set = slot[prop];
-    if (!set) { set = {}; slot[prop] = set; }
-    if (set[name]) return false;
-    set[name] = true;
-    return true;
-  };
-}
-if (!window.__oddaWrapArm) {
-  window.__oddaWrapArm = function(ownerExpr, install) {
-    var IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-    var segs = ownerExpr.split('.');
-    function tryArm() {
-      var whole, threw = false;
-      try { whole = (0, eval)(ownerExpr); } catch (e) { threw = true; }
-      if (!threw) {
-        if (whole !== null && whole !== undefined) {
-          var wt = typeof whole;
-          if (wt === 'object' || wt === 'function') { try { install(whole); } catch (e) {} return; }
-          // The owner resolves to a primitive: silently nothing (the
-          // pre-arming behavior).
-          if (wt !== 'undefined') return;
-        }
-        // undefined/null: a level the page has not populated yet — arm.
-      }
-      for (var s = 0; s < segs.length; s++) {
-        if (!IDENT.test(segs[s])) return;
-      }
-      var prefixVals = [];
-      for (var i = 0; i < segs.length; i++) {
-        var v;
-        try { v = (0, eval)(segs.slice(0, i + 1).join('.')); } catch (e) { break; }
-        if (v === null || v === undefined) break;
-        var t = typeof v;
-        if (t !== 'object' && t !== 'function') break;
-        prefixVals.push(v);
-      }
-      var depth = prefixVals.length;
-      // Watch every level: the first missing segment (index depth) and
-      // each resolved prefix level, so replacing any of them re-arms.
-      // Level 0 lives on globalThis.
-      for (var j = 0; j <= depth; j++) {
-        var parent = j === 0 ? globalThis : prefixVals[j - 1];
-        window.__oddaWrapWatch(parent, segs[j], tryArm);
-      }
-    }
-    tryArm();
-  };
-}
-`
-
 const callWrapperTemplate = `(() => {
 // odda-wrap $METADATA$
-$HELPERS$
   var __oddaWrapName = $NAME_JSON$;
-  var __oddaExpr = $EXPR_JSON$;
-  var lastDot = __oddaExpr.lastIndexOf('.');
-  var prop, ownerExpr;
-  if (lastDot === -1) { prop = __oddaExpr; ownerExpr = null; }
-  else {
-    prop = __oddaExpr.substring(lastDot + 1);
-    ownerExpr = __oddaExpr.substring(0, lastDot);
-  }
+  var __oddaOwnerExpr = $OWNER_JSON$;
+  var __oddaProp = $PROP_JSON$;
+  var __oddaThisOpts = {compactFunctions: true, maxDepth: 2, maxKeys: 20};
   var install = function(owner) {
     if (!owner) return;
     var original;
-    try { original = owner[prop]; } catch (e) { return; }
-    // Our wrapper is outermost (or stored by the converting pair):
-    // installed, nothing to do on a re-check.
-    if (original && original.__oddaWrapName === __oddaWrapName) return;
-    // Another wrap layers above ours: contribute once, never stack.
-    if (original && original.__oddaWrapName) {
-      window.__oddaWrapMark(owner, prop, __oddaWrapName);
+    try { original = owner[__oddaProp]; } catch (e) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', String(e));
       return;
     }
-    // Claim the name once. Reaching here with it already claimed means
-    // the slot went raw again — the page redefined it (a top-level
-    // declaration clobbered the pair) — so reinstall.
-    window.__oddaWrapMark(owner, prop, __oddaWrapName);
+    if (original && original.__oddaWrapName === __oddaWrapName) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+      return;
+    }
+    if (original && original.__oddaWrapName) {
+      window.__oddaWrapMark(owner, __oddaProp, __oddaWrapName);
+      window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+      return;
+    }
+    window.__oddaWrapMark(owner, __oddaProp, __oddaWrapName);
     var wrapFn = function(f) {
       var wrapped = function() {
         var args = Array.prototype.slice.call(arguments);
+        var isCtor = !!new.target;
         var ret;
-        try { ret = f.apply(this, args); }
-        catch (e) {
+        try {
+          if (isCtor) {
+            ret = Reflect.construct(f, args, new.target === wrapped ? f : new.target);
+          } else {
+            ret = f.apply(this, args);
+          }
+        } catch (e) {
           try {
-            window.__oddaWrapPush({
+            var errRec = {
               wrap: __oddaWrapName,
               type: 'call',
-              this: window.__oddaSerialize(this, 0, new Set()),
+              ts: Date.now(),
+              this: isCtor ? null : window.__oddaSerialize(this, 0, new Set(), __oddaThisOpts),
               args: args.map(function(a) { return window.__oddaSerialize(a, 0, new Set()); }),
               ret: null,
               error: String(e),
               stack: window.__oddaStack()
-            });
+            };
+            if (isCtor) errRec.constructed = true;
+            window.__oddaWrapPush(errRec);
           } catch (recErr) {}
           throw e;
         }
         try {
-          window.__oddaWrapPush({
+          var isPromise = ret && (typeof ret === 'object' || typeof ret === 'function') && typeof ret.then === 'function';
+          var recId = isPromise ? window.__oddaNextWrapID() : null;
+          var rec = {
             wrap: __oddaWrapName,
             type: 'call',
-            this: window.__oddaSerialize(this, 0, new Set()),
+            ts: Date.now(),
+            this: isCtor ? null : window.__oddaSerialize(this, 0, new Set(), __oddaThisOpts),
             args: args.map(function(a) { return window.__oddaSerialize(a, 0, new Set()); }),
-            ret: window.__oddaSerialize(ret, 0, new Set()),
+            ret: isPromise ? {type: 'promise', state: 'pending'} : window.__oddaSerialize(ret, 0, new Set()),
             stack: window.__oddaStack()
-          });
+          };
+          if (isCtor) rec.constructed = true;
+          if (recId) rec._id = recId;
+          window.__oddaWrapPush(rec);
+          if (isPromise) {
+            try {
+              ret.then(
+                function(val) {
+                  try {
+                    window.__oddaWrapSettle(recId, {type: 'promise', state: 'fulfilled', value: window.__oddaSerialize(val, 0, new Set())});
+                  } catch (se) {}
+                },
+                function(err) {
+                  try {
+                    window.__oddaWrapSettle(recId, {type: 'promise', state: 'rejected', error: String(err)});
+                  } catch (se) {}
+                }
+              );
+            } catch (pe) {}
+          }
         } catch (recErr) {}
         return ret;
       };
+      try { if (f.prototype) wrapped.prototype = f.prototype; } catch (e) {}
+      try { Object.setPrototypeOf(wrapped, f); } catch (e) {}
       try { Object.defineProperty(wrapped, 'name', {value: f.name, configurable: true}); } catch (e) {}
       try { wrapped.toString = function() { return f.toString(); }; } catch (e) {}
       try { wrapped.__oddaWrapName = __oddaWrapName; } catch (e) {}
       return wrapped;
     };
     if (typeof original === 'function') {
-      owner[prop] = wrapFn(original);
+      try {
+        owner[__oddaProp] = wrapFn(original);
+        if (owner[__oddaProp] && owner[__oddaProp].__oddaWrapName === __oddaWrapName) {
+          window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+          return;
+        }
+      } catch (e) {}
+      try {
+        var curDesc = Object.getOwnPropertyDescriptor(owner, __oddaProp);
+        if (curDesc && curDesc.configurable) {
+          Object.defineProperty(owner, __oddaProp, {value: wrapFn(original), writable: true, enumerable: curDesc.enumerable, configurable: true});
+          window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+          return;
+        }
+      } catch (e) {}
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'property is non-writable or non-configurable');
       return;
     }
-    // Function not defined yet (or a non-function value in the slot):
-    // pre-arm a converting pair — functions written later are stored
-    // wrapped, other values pass through. Accessor-held non-functions
-    // and pinned slots have no value path to convert.
     var desc = null;
-    try { desc = Object.getOwnPropertyDescriptor(owner, prop); } catch (e) { desc = null; }
-    if (desc && (desc.get || desc.set)) return;
-    if (desc && (desc.writable === false || desc.configurable === false)) return;
-    if (!desc && !Object.isExtensible(owner)) return;
+    try { desc = Object.getOwnPropertyDescriptor(owner, __oddaProp); } catch (e) { desc = null; }
+    if (desc && (desc.get || desc.set)) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'property is an accessor holding a non-function');
+      return;
+    }
+    if (desc && (desc.writable === false || desc.configurable === false)) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'property is non-writable or non-configurable');
+      return;
+    }
+    if (!desc && !Object.isExtensible(owner)) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'owner object is not extensible');
+      return;
+    }
     var backing = new WeakMap();
     var initial = desc ? desc.value : undefined;
     var preArmed = !desc;
     var d = {enumerable: desc ? desc.enumerable : false, configurable: true};
     d.get = function() { return backing.has(this) ? backing.get(this) : initial; };
     d.set = function(v) {
-      // Self-assignment (fn = fn) must not wrap the wrapper.
-      if (typeof v === 'function' && v.__oddaWrapName !== __oddaWrapName) v = wrapFn(v);
+      if (typeof v === 'function' && v.__oddaWrapName !== __oddaWrapName) {
+        v = wrapFn(v);
+        window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+      }
       backing.set(this, v);
       if (preArmed && this === owner) {
         preArmed = false;
-        try { Object.defineProperty(owner, prop, {get: d.get, set: d.set, enumerable: true, configurable: true}); } catch (e) {}
+        try { Object.defineProperty(owner, __oddaProp, {get: d.get, set: d.set, enumerable: true, configurable: true}); } catch (e) {}
       }
     };
-    try { Object.defineProperty(owner, prop, d); } catch (e) {}
+    try {
+      Object.defineProperty(owner, __oddaProp, d);
+      window.__oddaSetWrapStatus(__oddaWrapName, 'armed', 'waiting for function assignment');
+    } catch (e) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', String(e));
+    }
   };
   window.__oddaWrapRetry(function() {
-    if (ownerExpr === null) install(globalThis);
-    else window.__oddaWrapArm(ownerExpr, install);
+    if (!__oddaOwnerExpr) install(globalThis);
+    else window.__oddaWrapArm(__oddaOwnerExpr, install, __oddaWrapName);
   });
 })();
 `
 
 const accessWrapperTemplate = `(() => {
 // odda-wrap $METADATA$
-$HELPERS$
   var __oddaWrapName = $NAME_JSON$;
-  var __oddaExpr = $EXPR_JSON$;
-  var lastDot = __oddaExpr.lastIndexOf('.');
-  if (lastDot === -1) return;
-  var prop = __oddaExpr.substring(lastDot + 1);
-  var ownerExpr = __oddaExpr.substring(0, lastDot);
+  var __oddaOwnerExpr = $OWNER_JSON$;
+  var __oddaProp = $PROP_JSON$;
+  var __oddaThisOpts = {compactFunctions: true, maxDepth: 2, maxKeys: 20};
   var install = function(owner) {
     if (!owner) return;
     var descOwner = owner;
     var desc = null;
     while (descOwner) {
-      try { desc = Object.getOwnPropertyDescriptor(descOwner, prop); } catch (e) { desc = null; }
+      try { desc = Object.getOwnPropertyDescriptor(descOwner, __oddaProp); } catch (e) { desc = null; }
       if (desc) break;
       try { descOwner = Object.getPrototypeOf(descOwner); } catch (e) { descOwner = null; }
     }
-    // Already installed: our recording accessor is in place — nothing
-    // to do on a re-check.
     if (desc && ((desc.get && desc.get.__oddaWrapName === __oddaWrapName) ||
-                 (desc.set && desc.set.__oddaWrapName === __oddaWrapName))) return;
+                 (desc.set && desc.set.__oddaWrapName === __oddaWrapName))) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+      return;
+    }
     var installTarget, enumerable, configurable;
     var innerGet, innerSet;
     var preArmed = false;
     if (desc && (desc.get || desc.set)) {
-      // Accessor: wrap the getter/setter where they live, so every
-      // object sharing them records. (A non-configurable accessor is
-      // pinned too — the defineProperty below throws into its catch
-      // and the property stays unwrapped.)
+      if (desc.configurable === false) {
+        window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'accessor property is non-configurable');
+        return;
+      }
       installTarget = descOwner;
       enumerable = desc.enumerable;
       configurable = desc.configurable;
       innerGet = desc.get;
       innerSet = desc.set;
     } else {
-      // Data slot or not-yet-defined: install a recording accessor pair
-      // on the owner. Pinned slots and non-extensible owners have no
-      // interception point — leave them unwrapped.
-      if (desc && desc.writable === false) return;
-      if (desc && descOwner === owner && desc.configurable === false) return;
-      try { if (!Object.isExtensible(owner)) return; } catch (e) { return; }
+      if (desc && desc.writable === false) {
+        window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'property is non-writable');
+        return;
+      }
+      if (desc && descOwner === owner && desc.configurable === false) {
+        window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'property is non-configurable');
+        return;
+      }
+      try {
+        if (!Object.isExtensible(owner)) {
+          window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', 'owner object is frozen or non-extensible');
+          return;
+        }
+      } catch (e) {
+        window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', String(e));
+        return;
+      }
       installTarget = owner;
       enumerable = desc ? desc.enumerable : false;
-      // configurable: true matches an assignment-created property (the
-      // page keeps its delete/defineProperty rights); pinned slots
-      // returned above.
       configurable = true;
       preArmed = !desc;
       var initial;
       if (desc) {
         try {
-          initial = descOwner === owner ? desc.value : owner[prop];
-        } catch (e) { return; }
+          initial = descOwner === owner ? desc.value : owner[__oddaProp];
+        } catch (e) {
+          window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', String(e));
+          return;
+        }
       }
-      // Values are stored per receiver, so a wrap placed on a prototype
-      // keeps instances isolated — an assignment would have created an
-      // own property on the writing receiver — and receivers that never
-      // wrote keep seeing the slot's original value.
       var store = new WeakMap();
       innerGet = function() { return store.has(this) ? store.get(this) : initial; };
       innerSet = function(v) { store.set(this, v); };
@@ -415,7 +234,9 @@ $HELPERS$
           window.__oddaWrapPush({
             wrap: __oddaWrapName,
             type: 'access',
-            this: window.__oddaSerialize(this, 0, new Set()),
+            op: 'get',
+            ts: Date.now(),
+            this: window.__oddaSerialize(this, 0, new Set(), __oddaThisOpts),
             args: [],
             ret: window.__oddaSerialize(val, 0, new Set()),
             stack: window.__oddaStack()
@@ -431,22 +252,19 @@ $HELPERS$
           window.__oddaWrapPush({
             wrap: __oddaWrapName,
             type: 'access',
-            this: window.__oddaSerialize(this, 0, new Set()),
+            op: 'set',
+            ts: Date.now(),
+            this: window.__oddaSerialize(this, 0, new Set(), __oddaThisOpts),
             args: [window.__oddaSerialize(v, 0, new Set())],
             ret: null,
             stack: window.__oddaStack()
           });
         } catch (e) {}
         var ret = innerSet.call(this, v);
-        // A pre-armed pair starts non-enumerable so Object.keys shows no
-        // phantom key before the page writes; the owner's first write
-        // flips it enumerable, like an assignment-created property.
-        // (Writes through other receivers — an inherited pre-armed slot
-        // — leave the owner's descriptor alone.)
         if (preArmed && this === owner) {
           preArmed = false;
           try {
-            Object.defineProperty(owner, prop, {
+            Object.defineProperty(owner, __oddaProp, {
               get: newDesc.get,
               set: newDesc.set,
               enumerable: true,
@@ -458,18 +276,21 @@ $HELPERS$
       };
       try { newDesc.set.__oddaWrapName = __oddaWrapName; } catch (e) {}
     }
-    // Claim the wrap name once. Reaching the defineProperty with the
-    // name already claimed means the slot went raw again — the page
-    // redefined it (a top-level declaration DEFINES the property,
-    // clobbering a pre-armed pair) — so reinstall; but if another
-    // wrap's accessor is layered here, ours still runs beneath it and
-    // stacking another layer would double-record.
-    if (!window.__oddaWrapMark(installTarget, prop, __oddaWrapName) &&
-        desc && (desc.get || desc.set)) return;
-    try { Object.defineProperty(installTarget, prop, newDesc); } catch (e) {}
+    if (!window.__oddaWrapMark(installTarget, __oddaProp, __oddaWrapName) &&
+        desc && (desc.get || desc.set)) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+      return;
+    }
+    try {
+      Object.defineProperty(installTarget, __oddaProp, newDesc);
+      window.__oddaSetWrapStatus(__oddaWrapName, 'wrapped');
+    } catch (e) {
+      window.__oddaSetWrapStatus(__oddaWrapName, 'unwrappable', String(e));
+    }
   };
   window.__oddaWrapRetry(function() {
-    window.__oddaWrapArm(ownerExpr, install);
+    if (!__oddaOwnerExpr) install(globalThis);
+    else window.__oddaWrapArm(__oddaOwnerExpr, install, __oddaWrapName);
   });
 })();
 `

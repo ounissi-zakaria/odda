@@ -123,3 +123,57 @@ func TestCoveragePerTabAndSurvivesNavigation(t *testing.T) {
 		t.Fatalf("stop counts = %v (navigation max %v)", brFixtureCounts(t, r), navMax)
 	}
 }
+
+func TestCoverageFilteringLinesDeltaAndPreNavDrain(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	fx := testfix.FixtureSite(t, []string{"coverage.html", "index.html"}, "")
+	covURL := fx.Base() + "/coverage.html"
+	idxURL := fx.Base() + "/index.html"
+	bid, tid := h.OpenBrowser(covURL)
+	h.WaitFor(bid, tid, "typeof window.__oddaCoverageFixture === 'function'")
+
+	h.Call("coverage_start", map[string]any{"browser_id": bid, "tab_id": tid})
+	h.Eval(bid, tid, "String(window.__oddaCoverageFixture(true))")
+
+	snap := asMap(h.Call("coverage_snapshot", map[string]any{"browser_id": bid, "tab_id": tid, "only_executed": true, "with_lines": true}))
+	for _, s := range asList(snap["scripts"]) {
+		u := asStr(asMap(s)["url"])
+		if u == "" || strings.HasPrefix(u, "chrome-extension://") {
+			t.Fatalf("default coverage must exclude internal scripts: %q", u)
+		}
+	}
+	var hasLines bool
+	for _, s := range asList(snap["scripts"]) {
+		if !strings.Contains(asStr(asMap(s)["url"]), "coverage.html") {
+			continue
+		}
+		for _, f := range asList(asMap(s)["functions"]) {
+			for _, rg := range asList(asMap(f)["ranges"]) {
+				m := asMap(rg)
+				if asFloat(m["count"]) == 0 {
+					t.Fatalf("only_executed must exclude zero-count ranges: %v", m)
+				}
+				if _, ok := m["start_line"]; ok && asStr(m["snippet"]) != "" {
+					hasLines = true
+				}
+			}
+		}
+	}
+	if !hasLines {
+		t.Fatalf("with_lines must attach start_line and snippet: %v", snap)
+	}
+
+	h.Eval(bid, tid, "String(window.__oddaCoverageFixture(false))")
+	h.Navigate(bid, tid, idxURL)
+	stop := asMap(h.Call("coverage_stop", map[string]any{"browser_id": bid, "tab_id": tid, "summary": true, "url_filter": "coverage.html"}))
+	scripts := asList(stop["scripts"])
+	if len(scripts) == 0 {
+		t.Fatalf("pre-nav drain must preserve coverage.html across navigate: %v", stop)
+	}
+	sum := asMap(scripts[0])
+	execFns := asList(sum["executed_functions"])
+	if !(asFloat(sum["functions_executed"]) >= 1) || len(execFns) == 0 || !(asFloat(asMap(execFns[0])["count"]) >= 2) {
+		t.Fatalf("summary = %v", sum)
+	}
+}

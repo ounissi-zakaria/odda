@@ -177,11 +177,17 @@ func (f *fakePage) EvaluateContext(ctx context.Context, expression string) (any,
 		}
 		return 0, nil
 	}
-	if expression == "window.__oddaWrap = []" {
+	if strings.HasPrefix(expression, "window.__oddaWrap = []") {
 		f.mu.Lock()
 		f.window["__oddaWrap"] = []any{}
 		f.mu.Unlock()
 		return nil, nil
+	}
+	if expression == "typeof window.__oddaDocID === 'string' ? window.__oddaDocID : ''" {
+		if id, ok := win["__oddaDocID"].(string); ok {
+			return id, nil
+		}
+		return "", nil
 	}
 	if expression == "typeof window.__oddaLogpoint === 'undefined' ? [] : window.__oddaLogpoint" {
 		return win["__oddaLogpoint"], nil
@@ -192,7 +198,7 @@ func (f *fakePage) EvaluateContext(ctx context.Context, expression string) (any,
 		}
 		return 0, nil
 	}
-	if expression == "window.__oddaLogpoint = []" {
+	if strings.HasPrefix(expression, "window.__oddaLogpoint = []") {
 		f.mu.Lock()
 		f.window["__oddaLogpoint"] = []any{}
 		f.mu.Unlock()

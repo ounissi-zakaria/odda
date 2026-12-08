@@ -749,7 +749,7 @@ func TestCoverageLifecycle(t *testing.T) {
 	env, bid, page := openPage(t)
 	inst := env.instance(bid)
 	cdp := env.waitForCDP(inst, 1)
-	_, err := env.m.CoverageSnapshot(bid, 1)
+	_, err := env.m.CoverageSnapshot(bid, 1, dynamic.CoverageOptions{})
 	env.mustErr(t, "Tab 1 is not recording coverage.", err)
 	raw := map[string]any{"result": []any{
 		map[string]any{"scriptId": "1", "url": "http://h/coverage.html", "functions": []any{
@@ -760,6 +760,9 @@ func TestCoverageLifecycle(t *testing.T) {
 		}},
 		map[string]any{"scriptId": "9", "functions": []any{
 			map[string]any{"functionName": "g", "ranges": []any{map[string]any{"startOffset": float64(0), "endOffset": float64(4), "count": float64(2)}}},
+		}},
+		map[string]any{"scriptId": "10", "url": "chrome-extension://ext/content.js", "functions": []any{
+			map[string]any{"functionName": "internal", "ranges": []any{map[string]any{"startOffset": float64(0), "endOffset": float64(4), "count": float64(1)}}},
 		}},
 	}}
 	cdp.emit("Debugger.scriptParsed", map[string]any{"scriptId": "9", "url": "http://h/inline.js"})
@@ -777,7 +780,7 @@ func TestCoverageLifecycle(t *testing.T) {
 	if !reflectStrings(cdp.calls(), []string{"Debugger.enable", "Profiler.enable", "Profiler.start", "Profiler.startPreciseCoverage"}) {
 		t.Fatalf("cdp calls = %v", cdp.calls())
 	}
-	snap, err := env.m.CoverageSnapshot(bid, 1)
+	snap, err := env.m.CoverageSnapshot(bid, 1, dynamic.CoverageOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,7 +793,7 @@ func TestCoverageLifecycle(t *testing.T) {
 		t.Fatalf("ranges = %v", ranges)
 	}
 	page.emit("framenavigated", map[string]any{"url": "http://h/coverage.html", "parentFrame": nil})
-	stop, err := env.m.CoverageStop(bid, 1)
+	stop, err := env.m.CoverageStop(bid, 1, dynamic.CoverageOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -798,7 +801,7 @@ func TestCoverageLifecycle(t *testing.T) {
 	if fn["ranges"].([]any)[0].(map[string]any)["count"] != 2 {
 		t.Fatalf("counts must accumulate across the window: %v", stop)
 	}
-	_, err = env.m.CoverageStop(bid, 1)
+	_, err = env.m.CoverageStop(bid, 1, dynamic.CoverageOptions{})
 	env.mustErr(t, "Tab 1 is not recording coverage.", err)
 	if calls := cdp.calls(); !reflectStrings(calls[len(calls)-3:], []string{"Profiler.stopPreciseCoverage", "Profiler.stop", "Profiler.disable"}) {
 		t.Fatalf("cdp calls = %v", calls)
@@ -813,7 +816,7 @@ func TestLogpoints(t *testing.T) {
 	page.mu.Lock()
 	page.window["__oddaLogpoint"] = []any{map[string]any{"logpoint": "lp-1", "value": "hello world"}}
 	page.mu.Unlock()
-	r, err := env.m.LogpointAdd(bid, 1, "http://h/logpoint.js", 2, 0, "greeting")
+	r, err := env.m.LogpointAdd(bid, 1, dynamic.LogpointAddOptions{URL: "http://h/logpoint.js", Line: 2, Col: 0, Expr: "greeting"})
 	if err != nil || r["status"] != "planted" || r["id"] != "lp-1" || r["cdp_id"] != "" || r["line"] != 2 || r["col"] != 0 || r["expr"] != "greeting" {
 		t.Fatalf("logpoint_add = %v %v", r, err)
 	}
@@ -824,7 +827,7 @@ func TestLogpoints(t *testing.T) {
 	if params["url"] != "http://h/logpoint.js" || params["lineNumber"] != 2 || params["columnNumber"] != 0 || !strings.HasPrefix(params["condition"].(string), "(function(){\n  var __oddaMeta = {\"logpoint\": \"lp-1\", \"url\": \"http://h/logpoint.js\", \"line\": 2, \"col\": 0};\n") {
 		t.Fatalf("setBreakpointByUrl params = %v", params)
 	}
-	_, err = env.m.LogpointAdd(bid, 1, "http://h/logpoint.js", 2, 0, "other")
+	_, err = env.m.LogpointAdd(bid, 1, dynamic.LogpointAddOptions{URL: "http://h/logpoint.js", Line: 2, Col: 0, Expr: "other"})
 	env.mustErr(t, "A logpoint already exists at http://h/logpoint.js:2:0 (id=lp-1); remove it first.", err)
 	cdp.emit("Debugger.scriptParsed", map[string]any{"scriptId": "5", "url": "http://h/logpoint.js"})
 	cdp.mu.Lock()
@@ -832,7 +835,7 @@ func TestLogpoints(t *testing.T) {
 		"Debugger.setBreakpointByUrl": func(map[string]any) (map[string]any, error) { return map[string]any{"breakpointId": "1:2:0:0"}, nil },
 	}
 	cdp.mu.Unlock()
-	r, err = env.m.LogpointAdd(bid, 1, "logpoint.js", 1, 0, "noSuchLocal")
+	r, err = env.m.LogpointAdd(bid, 1, dynamic.LogpointAddOptions{URL: "http://h/logpoint.js", Line: 1, Col: 0, Expr: "noSuchLocal"})
 	if err != nil || r["cdp_id"] != "1:2:0:0" || r["id"] != "lp-2" {
 		t.Fatalf("second logpoint = %v %v", r, err)
 	}
@@ -840,10 +843,11 @@ func TestLogpoints(t *testing.T) {
 		t.Fatalf("a loaded script must silence the warning: %v", r)
 	}
 	list, _ := env.m.LogpointList(bid, 1)
-	if len(list) != 2 || list[1]["id"] != "lp-2" || list[1]["url"] != "logpoint.js" || list[1]["line"] != 1 || list[1]["col"] != 0 || list[1]["expr"] != "noSuchLocal" || len(list[1]) != 5 {
+	if len(list) != 2 || list[1]["id"] != "lp-2" || list[1]["url"] != "http://h/logpoint.js" || list[1]["line"] != 1 || list[1]["col"] != 0 || list[1]["expr"] != "noSuchLocal" || len(list[1]) != 5 {
 		t.Fatalf("logpoint_list = %v", list)
 	}
-	dump, _ := env.m.LogpointDump(bid, 1)
+	rawDump, _ := env.m.LogpointDump(bid, 1, DumpOptions{})
+	dump := rawDump.([]map[string]any)
 	if len(dump) != 1 || dump[0]["value"] != "hello world" {
 		t.Fatalf("logpoint_dump = %v", dump)
 	}
@@ -878,7 +882,7 @@ func TestLogpoints(t *testing.T) {
 func TestWrapsAndUserscripts(t *testing.T) {
 	env, bid, page := openPage(t)
 	r, err := env.m.WrapCallsAdd(bid, "jp", "JSON.parse")
-	if err != nil || r["name"] != "jp" || r["type"] != "call" || r["expr"] != "JSON.parse" || r["userscript_name"] != "__odda-wrap__jp" || r["extension_id"] != "ext-2" || r["size"].(int) <= 0 {
+	if err != nil || r["name"] != "jp" || r["type"] != "call" || r["expr"] != "JSON.parse" || r["size"].(int) <= 0 {
 		t.Fatalf("wrap_calls_add = %v %v", r, err)
 	}
 	script, err := os.ReadFile(filepath.Join(dynamic.UserscriptsDir(env.dataDir, bid), "__odda-wrap__jp", "script.js"))
@@ -890,7 +894,7 @@ func TestWrapsAndUserscripts(t *testing.T) {
 		t.Fatalf("content.js = %q", content)
 	}
 	r, err = env.m.WrapAccessAdd(bid, "ih", "HTMLElement.prototype.innerHTML")
-	if err != nil || r["type"] != "access" || r["extension_id"] != "ext-3" {
+	if err != nil || r["type"] != "access" {
 		t.Fatalf("wrap_access_add = %v %v", r, err)
 	}
 	browserCDP := env.drv.lastContext().browserCDP
@@ -910,11 +914,13 @@ func TestWrapsAndUserscripts(t *testing.T) {
 		map[string]any{"wrap": "ih", "type": "access", "args": []any{}, "ret": map[string]any{"type": "function"}},
 	}
 	page.mu.Unlock()
-	dump, _ := env.m.WrapDump(bid, 1, nil)
+	rawDump, _ := env.m.WrapDump(bid, 1, DumpOptions{})
+	dump := rawDump.([]map[string]any)
 	if len(dump) != 2 || dump[0]["args"].([]any)[0] != 1 {
 		t.Fatalf("wrap_dump = %v", dump)
 	}
-	dump, _ = env.m.WrapDump(bid, 1, strPtr("ih"))
+	rawDump, _ = env.m.WrapDump(bid, 1, DumpOptions{Filter: "ih"})
+	dump = rawDump.([]map[string]any)
 	if len(dump) != 1 || dump[0]["wrap"] != "ih" {
 		t.Fatalf("wrap_dump filtered = %v", dump)
 	}
@@ -922,8 +928,8 @@ func TestWrapsAndUserscripts(t *testing.T) {
 	if cleared["status"] != "cleared" || cleared["count"] != 2 {
 		t.Fatalf("wrap_clear = %v", cleared)
 	}
-	if dump, _ = env.m.WrapDump(bid, 1, nil); len(dump) != 0 {
-		t.Fatalf("wrap_dump after clear = %v", dump)
+	if rawDump, _ = env.m.WrapDump(bid, 1, DumpOptions{}); len(rawDump.([]map[string]any)) != 0 {
+		t.Fatalf("wrap_dump after clear = %v", rawDump)
 	}
 	if cleared, _ = env.m.WrapClear(bid, 1); cleared["count"] != 0 {
 		t.Fatalf("wrap_clear on empty = %v", cleared)
@@ -931,19 +937,19 @@ func TestWrapsAndUserscripts(t *testing.T) {
 	page.mu.Lock()
 	page.window["__oddaWrap"] = "not a list"
 	page.mu.Unlock()
-	if dump, _ = env.m.WrapDump(bid, 1, nil); dump == nil || len(dump) != 0 {
-		t.Fatalf("non-list wrap state must read as empty: %v", dump)
+	if rawDump, _ = env.m.WrapDump(bid, 1, DumpOptions{}); len(rawDump.([]map[string]any)) != 0 {
+		t.Fatalf("non-list wrap state must read as empty: %v", rawDump)
 	}
 	delete(page.window, "__oddaWrap")
 	if cleared, _ = env.m.WrapClear(bid, 1); cleared["count"] != 0 {
 		t.Fatalf("undefined wrap state must read as 0: %v", cleared)
 	}
 	r, err = env.m.WrapRemove(bid, "jp")
-	if err != nil || r["name"] != "jp" || r["removed"] != true || r["extension_id"] != "ext-4" {
+	if err != nil || r["name"] != "jp" || r["removed"] != true {
 		t.Fatalf("wrap_remove = %v %v", r, err)
 	}
 	_, err = env.m.WrapRemove(bid, "no-such-wrap")
-	env.mustErr(t, "Userscript '__odda-wrap__no-such-wrap' not found", err)
+	env.mustErr(t, "Wrap 'no-such-wrap' not found", err)
 
 	other := env.open(t, "")["browser_id"].(string)
 	if list, _ := env.m.WrapList(other); len(list) != 0 {
@@ -960,11 +966,8 @@ func TestWrapsAndUserscripts(t *testing.T) {
 	names := map[string]bool{}
 	for _, s := range env.m.UserscriptList(bid) {
 		names[s["name"].(string)] = true
-		if s["name"] == "__odda-wrap__ih" && s["size"] != int64(int64(len(dynamic.GenerateAccessWrapper("ih", "HTMLElement.prototype.innerHTML")))) {
-			t.Fatalf("wrap size = %v", s)
-		}
 	}
-	if !names["helper"] || !names["__odda-wrap__ih"] || names["jp"] || len(env.m.UserscriptList(bid)) != 2 {
+	if !names["helper"] || names["__odda-wrap__ih"] || names["jp"] || len(env.m.UserscriptList(bid)) != 1 {
 		t.Fatalf("userscript_list = %v", env.m.UserscriptList(bid))
 	}
 	r, err = env.m.UserscriptRemove(bid, "helper")
@@ -973,7 +976,7 @@ func TestWrapsAndUserscripts(t *testing.T) {
 	}
 	_, err = env.m.UserscriptRemove(bid, "helper")
 	env.mustErr(t, "Userscript 'helper' not found", err)
-	if got := env.m.UserscriptList(strings.ToUpper(bid)); len(got) != 1 {
+	if got := env.m.UserscriptList(strings.ToUpper(bid)); len(got) != 0 {
 		t.Fatalf("userscript_list lower-cases the id: %v", got)
 	}
 }
@@ -1014,6 +1017,95 @@ func TestEventListeners(t *testing.T) {
 	cdp.mu.Unlock()
 	if params[1]["expression"] != "window" || params[1]["includeCommandLineAPI"] != true || params[3]["expression"] != "document" {
 		t.Fatalf("cdp params = %v", params)
+	}
+}
+
+func TestDynamicHistoryFreshnessPaginationAndPreNavDrain(t *testing.T) {
+	env, bid, page := openPage(t)
+	inst := env.instance(bid)
+	cdp := env.waitForCDP(inst, 1)
+
+	inst.mu.Lock()
+	inst.appendRecordLocked(inst.wrapHistory, 1, "doc-1", "http://h/login", map[string]any{
+		"_id": "r1", "wrap": "fetch", "type": "call", "ret": map[string]any{"type": "promise", "state": "fulfilled"},
+	})
+	inst.mu.Unlock()
+
+	page.mu.Lock()
+	page.window["__oddaDocID"] = "doc-2"
+	page.window["__oddaWrap"] = []any{
+		map[string]any{"_id": "r2", "wrap": "atob", "type": "call", "ret": "a"},
+		map[string]any{"_id": "r3", "wrap": "atob", "type": "call", "ret": "b"},
+	}
+	page.mu.Unlock()
+
+	all, err := env.m.WrapDump(bid, 1, DumpOptions{AllNavigations: true})
+	allRows := all.([]map[string]any)
+	if err != nil || len(allRows) != 3 || allRows[0]["page_url"] != "http://h/login" {
+		t.Fatalf("all_navigations wrap_dump = %v %v", all, err)
+	}
+
+	page.mu.Lock()
+	page.window["__oddaWrap"] = append(page.window["__oddaWrap"].([]any),
+		map[string]any{"_id": "r4", "wrap": "atob", "type": "call", "ret": "c"},
+	)
+	page.mu.Unlock()
+	cur, err := env.m.WrapDump(bid, 1, DumpOptions{})
+	if err != nil || len(cur.([]map[string]any)) != 3 || cur.([]map[string]any)[2]["ret"] != "c" {
+		t.Fatalf("default wrap_dump after all_navigations must stay fresh: %v %v", cur, err)
+	}
+	tailed, err := env.m.WrapDump(bid, 1, DumpOptions{Tail: 1})
+	if err != nil || len(tailed.([]map[string]any)) != 1 || tailed.([]map[string]any)[0]["ret"] != "c" {
+		t.Fatalf("tail wrap_dump = %v %v", tailed, err)
+	}
+	sum, err := env.m.WrapDump(bid, 1, DumpOptions{AllNavigations: true, Summary: true})
+	if err != nil || sum.(map[string]any)["total"] != 4 {
+		t.Fatalf("summary wrap_dump = %v %v", sum, err)
+	}
+
+	calls := 0
+	cdp.mu.Lock()
+	cdp.responses = map[string]func(map[string]any) (map[string]any, error){
+		"Debugger.getScriptSource": func(params map[string]any) (map[string]any, error) {
+			if params["scriptId"] == "1" {
+				return map[string]any{"scriptSource": "function fn1() { return 1; }"}, nil
+			}
+			return map[string]any{"scriptSource": "function fn2() { return 2; }"}, nil
+		},
+		"Profiler.takePreciseCoverage": func(map[string]any) (map[string]any, error) {
+			calls++
+			if calls == 1 {
+				return map[string]any{"result": []any{
+					map[string]any{"scriptId": "1", "url": "http://h/page1.js", "functions": []any{
+						map[string]any{"functionName": "fn1", "ranges": []any{map[string]any{"startOffset": float64(0), "endOffset": float64(28), "count": float64(1)}}},
+					}},
+				}}, nil
+			}
+			return map[string]any{"result": []any{
+				map[string]any{"scriptId": "2", "url": "http://h/page2.js", "functions": []any{
+					map[string]any{"functionName": "fn2", "ranges": []any{map[string]any{"startOffset": float64(0), "endOffset": float64(28), "count": float64(1)}}},
+				}},
+			}}, nil
+		},
+	}
+	cdp.mu.Unlock()
+	if _, err := env.m.CoverageStart(bid, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.m.Navigate(bid, 1, "http://h/page2", time.Second, "load"); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := env.m.CoverageStop(bid, 1, dynamic.CoverageOptions{WithLines: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripts := stop["scripts"].([]any)
+	if len(scripts) != 2 {
+		t.Fatalf("pre-navigation drain must preserve page1.js across navigate: %v", stop)
+	}
+	p1Range := scripts[0].(map[string]any)["functions"].([]any)[0].(map[string]any)["ranges"].([]any)[0].(map[string]any)
+	if p1Range["snippet"] == nil || p1Range["start_line"] != 0 {
+		t.Fatalf("pre-nav cached source must resolve lines/snippets after navigate: %v", p1Range)
 	}
 }
 

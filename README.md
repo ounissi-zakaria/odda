@@ -155,13 +155,13 @@ As flows land, odda harvests the target's own vocabulary — JSON keys, form and
 
 ### Observe JS in progress
 
-Three lenses, chosen by what you know:
+Three lenses, chosen by what you know, plus script discovery (`scripts_list`, `script_search`):
 
-- **Wrap** — wrap a named function or property; record each call/access with `this`, `args`, `ret`, and `stack`. Takes effect on the next navigation.
-- **Logpoint** — plant a non-pausing observation at a source `url` + `line` + `col`; the expression is evaluated in the paused frame's scope, so it reads locals by name.
-- **Coverage** — record which code blocks execute across one or more navigations; start, trigger behavior, snapshot or stop.
+- **Wrap** — wrap a named function, constructor, or property (`wrap_calls_add`, `wrap_access_add`); attaches live to open tabs and runs from `document_start` on future navigations. Records `this`, `args`, `ret` (including Promise settlement), `op` (`get`/`set`), `ts`, and `stack`.
+- **Logpoint** — plant a non-pausing observation at a source `url` + 0-based `line` + `col` (findable via `script_search`); evaluates `expr` in frame scope with optional `when` filter and `include_stack`.
+- **Coverage** — record which code blocks execute across navigations (`coverage_start`, `coverage_snapshot`, `coverage_stop`); filters out browser/extension noise by default, supports `delta`, `only_executed`, `url_filter`, `summary`, and `with_lines` (0-based line/col + snippets).
 
-Wrap and Logpoint records wipe on navigation — dump before navigating again.
+Wrap and Logpoint dumps scope to the current page load by default (`all_navigations: true` includes pre-redirect records; `summary`, `tail`, `limit`, and `offset` bound large traces).
 
 ### Craft raw HTTP
 

@@ -668,16 +668,16 @@ func (m *Manager) CoverageStart(browserID string, tabID int) (map[string]any, er
 }
 
 // See ADR-0005.
-func (m *Manager) CoverageSnapshot(browserID string, tabID int) (map[string]any, error) {
+func (m *Manager) CoverageSnapshot(browserID string, tabID int, opts dynamic.CoverageOptions) (map[string]any, error) {
 	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
-		return inst.coverageSnapshot(tabID)
+		return inst.coverageSnapshot(tabID, opts)
 	})
 }
 
 // See ADR-0005.
-func (m *Manager) CoverageStop(browserID string, tabID int) (map[string]any, error) {
+func (m *Manager) CoverageStop(browserID string, tabID int, opts dynamic.CoverageOptions) (map[string]any, error) {
 	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
-		return inst.coverageStop(tabID)
+		return inst.coverageStop(tabID, opts)
 	})
 }
 
@@ -731,13 +731,19 @@ func (m *Manager) withReload(inst *instance, result map[string]any, err error) (
 }
 
 // See ADR-0010.
-func (m *Manager) wrapAdd(browserID, name, expr string, install func(string, string, string, string) (map[string]any, error)) (map[string]any, error) {
+func (m *Manager) wrapAdd(browserID, name, expr string, install func(string, string, string, string) (map[string]any, string, error)) (map[string]any, error) {
 	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
-		result, err := install(m.dataDir, inst.browserID, name, expr)
+		result, script, err := install(m.dataDir, inst.browserID, name, expr)
 		if err != nil {
 			return nil, err
 		}
-		return m.withReload(inst, result, err)
+		if _, err := inst.reloadUserscriptExtension(); err != nil {
+			return nil, err
+		}
+		if live := inst.liveAttachWrap(name, script); len(live) > 0 {
+			result["live"] = live
+		}
+		return result, nil
 	})
 }
 
@@ -763,17 +769,16 @@ func (m *Manager) WrapRemove(browserID, name string) (map[string]any, error) {
 		if err != nil {
 			return nil, &errs.BrowserOperationError{Msg: err.Error()}
 		}
-		return m.withReload(inst, result, err)
+		if _, err := inst.reloadUserscriptExtension(); err != nil {
+			return nil, err
+		}
+		return result, nil
 	})
 }
 
-func (m *Manager) WrapDump(browserID string, tabID int, name *string) ([]map[string]any, error) {
-	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
-		filter := ""
-		if name != nil {
-			filter = *name
-		}
-		return inst.wrapDump(tabID, filter)
+func (m *Manager) WrapDump(browserID string, tabID int, opts DumpOptions) (any, error) {
+	return withInstance(m, browserID, func(inst *instance) (any, error) {
+		return inst.wrapDump(tabID, opts)
 	})
 }
 
@@ -784,9 +789,9 @@ func (m *Manager) WrapClear(browserID string, tabID int) (map[string]any, error)
 }
 
 // See ADR-0004.
-func (m *Manager) LogpointAdd(browserID string, tabID int, url string, line, col int, expr string) (map[string]any, error) {
+func (m *Manager) LogpointAdd(browserID string, tabID int, opts dynamic.LogpointAddOptions) (map[string]any, error) {
 	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
-		return inst.logpointAdd(tabID, url, line, col, expr)
+		return inst.logpointAdd(tabID, opts)
 	})
 }
 
@@ -802,14 +807,26 @@ func (m *Manager) LogpointRemove(browserID string, tabID int, lpID string) (map[
 	})
 }
 
-func (m *Manager) LogpointDump(browserID string, tabID int) ([]map[string]any, error) {
-	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
-		return inst.logpointDump(tabID)
+func (m *Manager) LogpointDump(browserID string, tabID int, opts DumpOptions) (any, error) {
+	return withInstance(m, browserID, func(inst *instance) (any, error) {
+		return inst.logpointDump(tabID, opts)
 	})
 }
 
 func (m *Manager) LogpointClear(browserID string, tabID int) (map[string]any, error) {
 	return withInstance(m, browserID, func(inst *instance) (map[string]any, error) {
 		return inst.logpointClear(tabID)
+	})
+}
+
+func (m *Manager) ScriptsList(browserID string, tabID int, urlFilter string, includeInternal bool) ([]map[string]any, error) {
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.scriptsList(tabID, urlFilter, includeInternal)
+	})
+}
+
+func (m *Manager) ScriptSearch(browserID string, tabID int, opts dynamic.ScriptSearchOptions) ([]map[string]any, error) {
+	return withInstance(m, browserID, func(inst *instance) ([]map[string]any, error) {
+		return inst.scriptSearch(tabID, opts)
 	})
 }

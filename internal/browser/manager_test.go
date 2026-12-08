@@ -570,15 +570,29 @@ func TestUnknownBrowserAndTabErrors(t *testing.T) {
 		"upload":    func(b string, tab int) error { _, err := env.m.PageUpload(b, tab, "e1", nil, time.Second); return err },
 		"listeners": func(b string, tab int) error { _, err := env.m.EventListeners(b, tab); return err },
 		"covstart":  func(b string, tab int) error { _, err := env.m.CoverageStart(b, tab); return err },
-		"covsnap":   func(b string, tab int) error { _, err := env.m.CoverageSnapshot(b, tab); return err },
-		"covstop":   func(b string, tab int) error { _, err := env.m.CoverageStop(b, tab); return err },
-		"wrapdump":  func(b string, tab int) error { _, err := env.m.WrapDump(b, tab, nil); return err },
+		"covsnap": func(b string, tab int) error {
+			_, err := env.m.CoverageSnapshot(b, tab, dynamic.CoverageOptions{})
+			return err
+		},
+		"covstop": func(b string, tab int) error {
+			_, err := env.m.CoverageStop(b, tab, dynamic.CoverageOptions{})
+			return err
+		},
+		"wrapdump":  func(b string, tab int) error { _, err := env.m.WrapDump(b, tab, DumpOptions{}); return err },
 		"wrapclear": func(b string, tab int) error { _, err := env.m.WrapClear(b, tab); return err },
-		"lpadd":     func(b string, tab int) error { _, err := env.m.LogpointAdd(b, tab, "x.js", 0, 0, "e"); return err },
-		"lplist":    func(b string, tab int) error { _, err := env.m.LogpointList(b, tab); return err },
-		"lpdump":    func(b string, tab int) error { _, err := env.m.LogpointDump(b, tab); return err },
-		"lpclear":   func(b string, tab int) error { _, err := env.m.LogpointClear(b, tab); return err },
-		"lpremove":  func(b string, tab int) error { _, err := env.m.LogpointRemove(b, tab, "lp-1"); return err },
+		"lpadd": func(b string, tab int) error {
+			_, err := env.m.LogpointAdd(b, tab, dynamic.LogpointAddOptions{URL: "x.js", Expr: "e"})
+			return err
+		},
+		"lplist":   func(b string, tab int) error { _, err := env.m.LogpointList(b, tab); return err },
+		"lpdump":   func(b string, tab int) error { _, err := env.m.LogpointDump(b, tab, DumpOptions{}); return err },
+		"lpclear":  func(b string, tab int) error { _, err := env.m.LogpointClear(b, tab); return err },
+		"lpremove": func(b string, tab int) error { _, err := env.m.LogpointRemove(b, tab, "lp-1"); return err },
+		"scripts":  func(b string, tab int) error { _, err := env.m.ScriptsList(b, tab, "", false); return err },
+		"ssearch": func(b string, tab int) error {
+			_, err := env.m.ScriptSearch(b, tab, dynamic.ScriptSearchOptions{Query: "x", MaxMatches: 10})
+			return err
+		},
 	} {
 		if err := call("zzzzz", 1); err == nil || err.Error() != "Browser zzzzz not found." {
 			t.Errorf("%s: unknown browser error = %v", name, err)

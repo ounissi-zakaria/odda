@@ -96,7 +96,7 @@ func ListScripts(dataDir, browserID string) []map[string]any {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), WrapUserscriptPrefix) {
 			continue
 		}
 		scriptFile := filepath.Join(d, entry.Name(), ScriptFilename)

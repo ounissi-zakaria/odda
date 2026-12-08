@@ -3,20 +3,15 @@ package dynamic
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/ounissi-zakaria/odda/internal/ast"
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
-)
-
-const (
-	maxDepth          = 5
-	maxArray          = 100
-	maxObjectKeys     = 50
-	maxString         = 10000
-	maxFunctionSource = 1000
 )
 
 func wrapUserscriptName(name string) string {
@@ -27,19 +22,27 @@ func wrapMetaPath(dataDir, browserID, userscriptName string) string {
 	return filepath.Join(UserscriptsDir(dataDir, browserID), userscriptName, wrapMetaFilename)
 }
 
-func buildWrapper(template, name, wrapType, expr string) string {
+func buildWrapper(template, name, wrapType, expr string) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", errs.Param("wrap name is empty")
+	}
+	target, err := ast.ParseTargetExpression(expr)
+	if err != nil {
+		return "", errs.Param("%s", err.Error())
+	}
 	metadata := dumps(pyjson.Obj{{Key: "name", Value: name}, {Key: "type", Value: wrapType}, {Key: "expr", Value: expr}})
 	out := strings.ReplaceAll(template, "$METADATA$", dumps(metadata))
 	out = strings.ReplaceAll(out, "$NAME_JSON$", dumps(name))
-	out = strings.ReplaceAll(out, "$EXPR_JSON$", dumps(expr))
-	return strings.ReplaceAll(out, "$HELPERS$", helpersJS)
+	out = strings.ReplaceAll(out, "$OWNER_JSON$", dumps(target.Owner))
+	out = strings.ReplaceAll(out, "$PROP_JSON$", dumps(target.Prop))
+	return out, nil
 }
 
-func GenerateCallWrapper(name, expr string) string {
+func GenerateCallWrapper(name, expr string) (string, error) {
 	return buildWrapper(callWrapperTemplate, name, "call", expr)
 }
 
-func GenerateAccessWrapper(name, expr string) string {
+func GenerateAccessWrapper(name, expr string) (string, error) {
 	return buildWrapper(accessWrapperTemplate, name, "access", expr)
 }
 
@@ -47,40 +50,51 @@ func writeMeta(dataDir, browserID, userscriptName string, meta pyjson.Obj) error
 	return os.WriteFile(wrapMetaPath(dataDir, browserID, userscriptName), []byte(dumps(meta)), 0o666)
 }
 
-func installWrap(dataDir, browserID, name, wrapType, expr string, generator func(string, string) string) (map[string]any, error) {
+func installWrap(dataDir, browserID, name, wrapType, expr string, generator func(string, string) (string, error)) (map[string]any, string, error) {
+	js, err := generator(name, expr)
+	if err != nil {
+		return nil, "", err
+	}
 	usName := wrapUserscriptName(name)
-	js := generator(name, expr)
+	_, existed := os.Stat(filepath.Join(UserscriptsDir(dataDir, browserID), usName))
 	result, err := Install(dataDir, browserID, usName, js)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	meta := pyjson.Obj{{Key: "name", Value: name}, {Key: "type", Value: wrapType}, {Key: "expr", Value: expr}}
 	if err := writeMeta(dataDir, browserID, usName, meta); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	result["name"] = name
-	result["type"] = wrapType
-	result["expr"] = expr
-	result["userscript_name"] = usName
-	return result, nil
+	out := map[string]any{
+		"name": name,
+		"type": wrapType,
+		"expr": expr,
+		"size": result["size"],
+	}
+	if existed == nil {
+		out["replaced"] = true
+	}
+	return out, js, nil
 }
 
-func InstallCall(dataDir, browserID, name, expr string) (map[string]any, error) {
+func InstallCall(dataDir, browserID, name, expr string) (map[string]any, string, error) {
 	return installWrap(dataDir, browserID, name, "call", expr, GenerateCallWrapper)
 }
 
-func InstallAccess(dataDir, browserID, name, expr string) (map[string]any, error) {
+func InstallAccess(dataDir, browserID, name, expr string) (map[string]any, string, error) {
 	return installWrap(dataDir, browserID, name, "access", expr, GenerateAccessWrapper)
 }
 
 func RemoveWrap(dataDir, browserID, name string) (map[string]any, error) {
 	usName := wrapUserscriptName(name)
-	result, err := Remove(dataDir, browserID, usName)
-	if err != nil {
+	scriptDir := filepath.Join(UserscriptsDir(dataDir, browserID), usName)
+	if _, err := os.Stat(scriptDir); err != nil {
+		return nil, fmt.Errorf("Wrap '%s' not found", name)
+	}
+	if _, err := Remove(dataDir, browserID, usName); err != nil {
 		return nil, err
 	}
-	result["name"] = name
-	return result, nil
+	return map[string]any{"name": name, "removed": true}, nil
 }
 
 func ListWraps(dataDir, browserID string) []map[string]any {

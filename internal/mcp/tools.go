@@ -11,7 +11,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ounissi-zakaria/odda/internal/browser"
 	"github.com/ounissi-zakaria/odda/internal/config"
+	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
@@ -476,46 +478,101 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 
 	add(s, "coverage_start", "Enable block-level coverage on the target tab.", func(in tabIn) (any, error) { return b.CoverageStart(in.BrowserID, in.TabID) })
-	add(s, "coverage_snapshot", "Read per-block hit counts on the target tab without stopping.", func(in tabIn) (any, error) { return b.CoverageSnapshot(in.BrowserID, in.TabID) })
-	add(s, "coverage_stop", "Take a final coverage snapshot and stop recording.", func(in tabIn) (any, error) { return b.CoverageStop(in.BrowserID, in.TabID) })
-	add(s, "wrap_calls_add", "Install a call wrap on a named function, even one defined later.", func(in struct {
+	add(s, "coverage_snapshot", "Read cumulative per-block hit counts on the target tab without stopping; browser-internal and extension scripts are excluded by default.", func(in struct {
+		BrowserID       string  `json:"browser_id"`
+		TabID           int     `json:"tab_id"`
+		URLFilter       *string `json:"url_filter,omitempty"`
+		OnlyExecuted    *bool   `json:"only_executed,omitempty"`
+		IncludeInternal *bool   `json:"include_internal,omitempty"`
+		Summary         *bool   `json:"summary,omitempty"`
+		WithLines       *bool   `json:"with_lines,omitempty"`
+		Delta           *bool   `json:"delta,omitempty"`
+	}) (any, error) {
+		return b.CoverageSnapshot(in.BrowserID, in.TabID, dynamic.CoverageOptions{
+			URLFilter:       str(in.URLFilter),
+			OnlyExecuted:    flag(in.OnlyExecuted),
+			IncludeInternal: flag(in.IncludeInternal),
+			Summary:         flag(in.Summary),
+			WithLines:       flag(in.WithLines),
+			Delta:           flag(in.Delta),
+		})
+	})
+	add(s, "coverage_stop", "Take a final cumulative coverage snapshot and stop recording; browser-internal and extension scripts are excluded by default.", func(in struct {
+		BrowserID       string  `json:"browser_id"`
+		TabID           int     `json:"tab_id"`
+		URLFilter       *string `json:"url_filter,omitempty"`
+		OnlyExecuted    *bool   `json:"only_executed,omitempty"`
+		IncludeInternal *bool   `json:"include_internal,omitempty"`
+		Summary         *bool   `json:"summary,omitempty"`
+		WithLines       *bool   `json:"with_lines,omitempty"`
+	}) (any, error) {
+		return b.CoverageStop(in.BrowserID, in.TabID, dynamic.CoverageOptions{
+			URLFilter:       str(in.URLFilter),
+			OnlyExecuted:    flag(in.OnlyExecuted),
+			IncludeInternal: flag(in.IncludeInternal),
+			Summary:         flag(in.Summary),
+			WithLines:       flag(in.WithLines),
+		})
+	})
+	add(s, "wrap_calls_add", "Install a call wrap on a named function or constructor; attaches live to open tabs and runs from document_start on future navigations.", func(in struct {
 		BrowserID string `json:"browser_id"`
 		Name      string `json:"name"`
 		Expr      string `json:"expr"`
 	}) (any, error) {
 		return b.WrapCallsAdd(in.BrowserID, in.Name, in.Expr)
 	})
-	add(s, "wrap_access_add", "Install an access wrap on a property (effective next navigation).\n\nAccessors, data slots, and properties the page defines later all\nrecord; frozen or pinned targets can't be wrapped.\n", func(in struct {
+	add(s, "wrap_access_add", "Install a property access wrap on an accessor, data slot, or bare global; attaches live to open tabs and runs from document_start on future navigations.", func(in struct {
 		BrowserID string `json:"browser_id"`
 		Name      string `json:"name"`
 		Expr      string `json:"expr"`
 	}) (any, error) {
 		return b.WrapAccessAdd(in.BrowserID, in.Name, in.Expr)
 	})
-	add(s, "wrap_list", "List installed wraps (name, type, expr) for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID) })
+	add(s, "wrap_list", "List installed wraps for the browser.", func(in browserIDIn) (any, error) { return b.WrapList(in.BrowserID) })
 	add(s, "wrap_remove", "Remove a wrap; it stops recording on future navigations.", func(in struct {
 		BrowserID string `json:"browser_id"`
 		Name      string `json:"name"`
 	}) (any, error) {
 		return b.WrapRemove(in.BrowserID, in.Name)
 	})
-	add(s, "wrap_dump", "Read the per-tab wrap record array.", func(in struct {
-		BrowserID string  `json:"browser_id"`
-		TabID     int     `json:"tab_id"`
-		Name      *string `json:"name,omitempty"`
+	add(s, "wrap_dump", "Read recorded wrap events for the tab, scoped to the current page load by default.", func(in struct {
+		BrowserID      string  `json:"browser_id"`
+		TabID          int     `json:"tab_id"`
+		Name           *string `json:"name,omitempty"`
+		Limit          *int    `json:"limit,omitempty"`
+		Tail           *int    `json:"tail,omitempty"`
+		Offset         *int    `json:"offset,omitempty"`
+		AllNavigations *bool   `json:"all_navigations,omitempty"`
+		Summary        *bool   `json:"summary,omitempty"`
 	}) (any, error) {
-		return b.WrapDump(in.BrowserID, in.TabID, in.Name)
+		return b.WrapDump(in.BrowserID, in.TabID, browser.DumpOptions{
+			Filter:         str(in.Name),
+			Limit:          intVal(in.Limit),
+			Tail:           intVal(in.Tail),
+			Offset:         intVal(in.Offset),
+			AllNavigations: flag(in.AllNavigations),
+			Summary:        flag(in.Summary),
+		})
 	})
-	add(s, "wrap_clear", "Zero the per-tab wrap record array without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
-	add(s, "logpoint_add", "Plant a non-pausing logpoint at a source location (0-based line/col). It stays planted across navigations; its records wipe on navigation.", func(in struct {
-		BrowserID string `json:"browser_id"`
-		TabID     int    `json:"tab_id"`
-		URL       string `json:"url"`
-		Line      int    `json:"line"`
-		Col       int    `json:"col"`
-		Expr      string `json:"expr"`
+	add(s, "wrap_clear", "Clear the tab's wrap records without navigating.", func(in tabIn) (any, error) { return b.WrapClear(in.BrowserID, in.TabID) })
+	add(s, "logpoint_add", "Plant a non-pausing logpoint at a 0-based line/col source location; persists across navigations.", func(in struct {
+		BrowserID    string  `json:"browser_id"`
+		TabID        int     `json:"tab_id"`
+		URL          string  `json:"url"`
+		Line         int     `json:"line"`
+		Col          int     `json:"col"`
+		Expr         string  `json:"expr"`
+		When         *string `json:"when,omitempty"`
+		IncludeStack *bool   `json:"include_stack,omitempty"`
 	}) (any, error) {
-		return b.LogpointAdd(in.BrowserID, in.TabID, in.URL, in.Line, in.Col, in.Expr)
+		return b.LogpointAdd(in.BrowserID, in.TabID, dynamic.LogpointAddOptions{
+			URL:          in.URL,
+			Line:         in.Line,
+			Col:          in.Col,
+			Expr:         in.Expr,
+			When:         str(in.When),
+			IncludeStack: flag(in.IncludeStack),
+		})
 	})
 	add(s, "logpoint_list", "List planted logpoints on the target tab.", func(in tabIn) (any, error) { return b.LogpointList(in.BrowserID, in.TabID) })
 	add(s, "logpoint_remove", "Remove a planted logpoint by its id.", func(in struct {
@@ -525,8 +582,51 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.LogpointRemove(in.BrowserID, in.TabID, in.LPID)
 	})
-	add(s, "logpoint_dump", "Read the per-tab logpoint record array.", func(in tabIn) (any, error) { return b.LogpointDump(in.BrowserID, in.TabID) })
-	add(s, "logpoint_clear", "Zero the per-tab logpoint record array without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
+	add(s, "logpoint_dump", "Read recorded logpoint events for the tab, scoped to the current page load by default.", func(in struct {
+		BrowserID      string  `json:"browser_id"`
+		TabID          int     `json:"tab_id"`
+		LPID           *string `json:"lp_id,omitempty"`
+		Limit          *int    `json:"limit,omitempty"`
+		Tail           *int    `json:"tail,omitempty"`
+		Offset         *int    `json:"offset,omitempty"`
+		AllNavigations *bool   `json:"all_navigations,omitempty"`
+		Summary        *bool   `json:"summary,omitempty"`
+	}) (any, error) {
+		return b.LogpointDump(in.BrowserID, in.TabID, browser.DumpOptions{
+			Filter:         str(in.LPID),
+			Limit:          intVal(in.Limit),
+			Tail:           intVal(in.Tail),
+			Offset:         intVal(in.Offset),
+			AllNavigations: flag(in.AllNavigations),
+			Summary:        flag(in.Summary),
+		})
+	})
+	add(s, "logpoint_clear", "Clear the tab's logpoint records without navigating.", func(in tabIn) (any, error) { return b.LogpointClear(in.BrowserID, in.TabID) })
+	add(s, "scripts_list", "List loaded JavaScript scripts on the target tab; browser-internal and extension scripts are excluded by default.", func(in struct {
+		BrowserID       string  `json:"browser_id"`
+		TabID           int     `json:"tab_id"`
+		URLFilter       *string `json:"url_filter,omitempty"`
+		IncludeInternal *bool   `json:"include_internal,omitempty"`
+	}) (any, error) {
+		return b.ScriptsList(in.BrowserID, in.TabID, str(in.URLFilter), flag(in.IncludeInternal))
+	})
+	add(s, "script_search", "Search loaded script sources on the target tab and return 0-based line/col matches with snippets.", func(in struct {
+		BrowserID       string  `json:"browser_id"`
+		TabID           int     `json:"tab_id"`
+		Query           string  `json:"query"`
+		URLFilter       *string `json:"url_filter,omitempty"`
+		Regex           *bool   `json:"regex,omitempty"`
+		IncludeInternal *bool   `json:"include_internal,omitempty"`
+		MaxMatches      *int    `json:"max_matches,omitempty"`
+	}) (any, error) {
+		return b.ScriptSearch(in.BrowserID, in.TabID, dynamic.ScriptSearchOptions{
+			Query:           in.Query,
+			URLFilter:       str(in.URLFilter),
+			Regex:           flag(in.Regex),
+			IncludeInternal: flag(in.IncludeInternal),
+			MaxMatches:      intVal(in.MaxMatches),
+		})
+	})
 	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the resource `skill://userscript/SKILL.md`.", func(in struct {
 		BrowserID string  `json:"browser_id"`
 		Name      string  `json:"name"`
@@ -726,6 +826,12 @@ func str(s *string) string {
 		return ""
 	}
 	return *s
+}
+func intVal(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
 }
 
 type toolError string

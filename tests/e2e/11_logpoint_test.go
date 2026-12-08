@@ -183,3 +183,72 @@ func TestLogpointWarningsErrorsAndTabSession(t *testing.T) {
 		t.Fatalf("logpoints must not survive tab close: %v", rows)
 	}
 }
+
+func TestLogpointSearchWhenStackBigIntAndAllNavigations(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	fx := testfix.FixtureSite(t, []string{"logpoint.html", "logpoint.js"}, "")
+	url := fx.Base() + "/logpoint.html"
+	bid, tid := h.OpenBrowser(url)
+	h.WaitFor(bid, tid, "typeof window.__oddaLogpointFixture === 'function'")
+
+	scripts := brRows(t, h.Call("scripts_list", map[string]any{"browser_id": bid, "tab_id": tid}))
+	foundJS := false
+	for _, s := range scripts {
+		if strings.HasSuffix(asStr(s["url"]), "/logpoint.js") {
+			foundJS = true
+		}
+		if strings.HasPrefix(asStr(s["url"]), "chrome-extension://") {
+			t.Fatalf("scripts_list must exclude extensions by default: %v", scripts)
+		}
+	}
+	if !foundJS {
+		t.Fatalf("scripts_list missing logpoint.js: %v", scripts)
+	}
+
+	matches := brRows(t, h.Call("script_search", map[string]any{"browser_id": bid, "tab_id": tid, "query": "return greeting"}))
+	if len(matches) != 1 {
+		t.Fatalf("script_search = %v", matches)
+	}
+	jsURL := asStr(matches[0]["url"])
+	line := asInt(matches[0]["line"])
+	col := asInt(matches[0]["col"])
+
+	if got := h.CallErr("logpoint_add", map[string]any{"browser_id": bid, "tab_id": tid, "url": jsURL, "line": line, "col": col, "expr": "a +"}); !strings.Contains(got, "invalid JavaScript expression") {
+		t.Fatalf("syntax error expr must fail at install time: %q", got)
+	}
+
+	r := asMap(h.Call("logpoint_add", map[string]any{
+		"browser_id": bid, "tab_id": tid, "url": jsURL, "line": line, "col": col,
+		"expr": "({ greeting, big: 9007199254740993123n })", "when": "name === 'target'", "include_stack": true,
+	}))
+	if len(asList(r["resolved_locations"])) == 0 {
+		t.Fatalf("expected resolved_locations: %v", r)
+	}
+	lpID := asStr(r["id"])
+
+	h.Eval(bid, tid, "window.__oddaLogpointFixture('skip')")
+	h.Eval(bid, tid, "window.__oddaLogpointFixture('target')")
+
+	rows := brRows(t, h.Call("logpoint_dump", map[string]any{"browser_id": bid, "tab_id": tid, "lp_id": lpID}))
+	if len(rows) != 1 {
+		t.Fatalf("when filter must record only target hit, got %v", rows)
+	}
+	val := asMap(rows[0]["value"])
+	if val["greeting"] != "hello target" || asMap(val["big"])["type"] != "bigint" {
+		t.Fatalf("record value = %v", val)
+	}
+	if len(asList(rows[0]["stack"])) == 0 {
+		t.Fatalf("include_stack must capture stack: %v", rows[0])
+	}
+
+	h.Navigate(bid, tid, url+"?reload=1")
+	h.WaitFor(bid, tid, "typeof window.__oddaLogpointFixture === 'function'")
+	if cur := h.Call("logpoint_dump", map[string]any{"browser_id": bid, "tab_id": tid}); len(asList(cur)) != 0 {
+		t.Fatalf("default dump must scope to current page: %v", cur)
+	}
+	all := brRows(t, h.Call("logpoint_dump", map[string]any{"browser_id": bid, "tab_id": tid, "all_navigations": true, "lp_id": lpID}))
+	if len(all) != 1 || asMap(all[0]["value"])["greeting"] != "hello target" {
+		t.Fatalf("all_navigations must retain pre-navigation logpoint hit: %v", all)
+	}
+}

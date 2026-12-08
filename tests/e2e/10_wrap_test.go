@@ -220,7 +220,7 @@ func TestWrapTruncationRemoveAndErrors(t *testing.T) {
 	if got := h.CallErr("wrap_list", map[string]any{"browser_id": "zzzzz"}); got != "Browser zzzzz not found." {
 		t.Fatalf("err = %q", got)
 	}
-	if got := h.CallErr("wrap_remove", map[string]any{"browser_id": bid, "name": "no-such-wrap"}); got != "Userscript '__odda-wrap__no-such-wrap' not found" {
+	if got := h.CallErr("wrap_remove", map[string]any{"browser_id": bid, "name": "no-such-wrap"}); got != "Wrap 'no-such-wrap' not found" {
 		t.Fatalf("err = %q", got)
 	}
 	// See ADR-0040, ADR-0010.
@@ -457,5 +457,103 @@ func TestWrapRecordsPageDeclaredGlobals(t *testing.T) {
 	}
 	if !brHas(dump("jsa"), []any{}, "alerted") || !brHas(dump("dv"), []any{float64(6)}, nil) || !brHas(dump("dv"), []any{}, float64(6)) {
 		t.Fatalf("declared globals: jsa=%v dv=%v", dump("jsa"), dump("dv"))
+	}
+}
+
+func TestWrapLiveAttachConstructorsPromisesBigIntAndPreRedirect(t *testing.T) {
+	t.Parallel()
+	body := `<!doctype html><html><body>
+		<div id="box" class="card"></div>
+		<script>
+			window.Tok = class Tok { constructor(v) { this.v = v; } static kind() { return "tok"; } };
+			window.Svc = {
+				async fetchVal(x) { return { doubled: x * 2 }; },
+				inspect(b, e, u, el) { return { ok: true, tag: el.tagName }; },
+				helper() { return 1; }
+			};
+			window.BareGlob = "init";
+			window.FrozenObj = Object.freeze({ x: 1 });
+		</script>
+	</body></html>`
+	h := Start(t)
+	fx := testfix.FixtureSite(t, nil, body)
+	url := fx.Base() + "/"
+	bid, tid := h.OpenBrowser(url)
+	h.WaitFor(bid, tid, "typeof window.Tok === 'function'")
+
+	if got := h.CallErr("wrap_calls_add", map[string]any{"browser_id": bid, "name": "bad", "expr": "1 + 2"}); !strings.Contains(got, "invalid wrap target") {
+		t.Fatalf("expected validation error, got %q", got)
+	}
+
+	r := asMap(h.Call("wrap_calls_add", map[string]any{"browser_id": bid, "name": "tok", "expr": "Tok"}))
+	if r["live"] == nil {
+		t.Fatalf("expected live attach status: %v", r)
+	}
+	h.Call("wrap_calls_add", map[string]any{"browser_id": bid, "name": "urlctor", "expr": "URL"})
+	h.Call("wrap_calls_add", map[string]any{"browser_id": bid, "name": "fval", "expr": "Svc.fetchVal"})
+	h.Call("wrap_calls_add", map[string]any{"browser_id": bid, "name": "insp", "expr": "Svc.inspect"})
+	h.Call("wrap_access_add", map[string]any{"browser_id": bid, "name": "bare", "expr": "BareGlob"})
+	fz := asMap(h.Call("wrap_access_add", map[string]any{"browser_id": bid, "name": "fz", "expr": "FrozenObj.x"}))
+	if fzLive := asMap(asMap(fz["live"])["1"]); fzLive["status"] != "unwrappable" {
+		t.Fatalf("frozen target must report unwrappable: %v", fz)
+	}
+
+	if got := h.Eval(bid, tid, "var t = new Tok(7n); String(t instanceof Tok) + ':' + Tok.kind() + ':' + new URL('https://example.test/p').pathname"); got != "true:tok:/p" {
+		t.Fatalf("constructor eval = %q", got)
+	}
+	if got := h.Eval(bid, tid, "await Svc.fetchVal(21)"); !strings.Contains(got, "42") {
+		t.Fatalf("async eval = %q", got)
+	}
+	h.Eval(bid, tid, "Svc.inspect(9007199254740993123n, new TypeError('boom'), new Uint8Array([0x68, 0x69]), document.getElementById('box'))")
+	h.Eval(bid, tid, "BareGlob = 'updated'; BareGlob")
+
+	rows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid}))
+	if len(rows) < 5 {
+		t.Fatalf("BigInt must not poison wrap_dump, got %d rows: %v", len(rows), rows)
+	}
+	inspRows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "insp"}))
+	if len(inspRows) != 1 {
+		t.Fatalf("inspRows = %v", inspRows)
+	}
+	args := asList(inspRows[0]["args"])
+	if asMap(args[0])["type"] != "bigint" || asMap(args[1])["type"] != "error" || asMap(args[2])["hex"] != "6869" || asMap(args[3])["selector"] != "div#box" {
+		t.Fatalf("serialized args = %v", args)
+	}
+	if _, hasSrc := asMap(asMap(inspRows[0]["this"])["helper"])["source"]; hasSrc {
+		t.Fatalf("this sibling methods must not include source: %v", inspRows[0]["this"])
+	}
+
+	fvalRows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "fval"}))
+	if len(fvalRows) != 1 || asMap(fvalRows[0]["ret"])["state"] != "fulfilled" {
+		t.Fatalf("promise settlement not recorded: %v", fvalRows)
+	}
+	bareRows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "name": "bare"}))
+	hasSet, hasGet := false, false
+	for _, b := range bareRows {
+		if b["op"] == "set" {
+			hasSet = true
+		}
+		if b["op"] == "get" {
+			hasGet = true
+		}
+	}
+	if !hasSet || !hasGet {
+		t.Fatalf("bare global access wrap op missing: %v", bareRows)
+	}
+
+	sum := asMap(h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "summary": true}))
+	if asFloat(sum["total"]) < 5 || asMap(asMap(sum["status"])["fz"])["status"] != "unwrappable" {
+		t.Fatalf("summary = %v", sum)
+	}
+	tailed := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "tail": 2}))
+	if len(tailed) != 2 {
+		t.Fatalf("tail = %v", tailed)
+	}
+
+	h.Navigate(bid, tid, url+"?next=1")
+	h.WaitFor(bid, tid, "typeof window.Tok === 'function'")
+	allRows := brRows(t, h.Call("wrap_dump", map[string]any{"browser_id": bid, "tab_id": tid, "all_navigations": true, "name": "insp"}))
+	if len(allRows) < 1 {
+		t.Fatalf("all_navigations must retain pre-navigation records: %v", allRows)
 	}
 }
