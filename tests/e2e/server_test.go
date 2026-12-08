@@ -21,13 +21,13 @@ func TestToolsListExposesTheFrozenSurface(t *testing.T) {
 	for _, tool := range res.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"browser_open", "browser_close", "browser_list", "tabs_list", "tabs_open", "tabs_close", "dialog_handle", "navigate", "eval", "wait_for", "screenshot", "page_snapshot", "page_find", "page_click", "page_fill", "page_hover", "page_upload", "event_listeners", "cookies_list", "cookies_clear", "cookies_set", "request_clone", "request_new", "request_send", "ws_list", "ws_send", "ws_close", "proxy_url", "proxy_upstream_set", "proxy_upstream_clear", "proxy_upstream_get", "coverage_start", "coverage_snapshot", "coverage_stop", "wrap_calls_add", "wrap_access_add", "wrap_list", "wrap_remove", "wrap_dump", "wrap_clear", "logpoint_add", "logpoint_list", "logpoint_remove", "logpoint_dump", "logpoint_clear", "userscript_install", "userscript_list", "userscript_remove", "proxy_script_install", "proxy_script_list", "proxy_script_remove", "rule_install", "rule_list", "rule_remove", "rule_disable", "rule_enable", "fas_guess"} {
+	for _, want := range []string{"browser_open", "browser_close", "browser_list", "tabs_list", "tabs_open", "tabs_close", "dialog_handle", "navigate", "eval", "wait_for", "screenshot", "page_snapshot", "page_find", "page_click", "page_fill", "page_hover", "page_upload", "event_listeners", "cookies_list", "cookies_clear", "cookies_set", "request_clone", "request_new", "request_send", "ws_list", "ws_send", "ws_close", "proxy_url", "config_get", "config_set", "coverage_start", "coverage_snapshot", "coverage_stop", "wrap_calls_add", "wrap_access_add", "wrap_list", "wrap_remove", "wrap_dump", "wrap_clear", "logpoint_add", "logpoint_list", "logpoint_remove", "logpoint_dump", "logpoint_clear", "userscript_install", "userscript_list", "userscript_remove", "proxy_script_install", "proxy_script_list", "proxy_script_remove", "rule_install", "rule_list", "rule_remove", "rule_disable", "rule_enable", "fas_guess"} {
 		if !names[want] {
 			t.Errorf("tool %s missing", want)
 		}
 	}
-	if len(res.Tools) != 57 {
-		t.Errorf("got %d tools, want 57", len(res.Tools))
+	if len(res.Tools) != 56 {
+		t.Errorf("got %d tools, want 56", len(res.Tools))
 	}
 }
 
@@ -80,6 +80,10 @@ func TestVersionAndProxyURLAreReadOnly(t *testing.T) {
 	url := h.Call("proxy_url", map[string]any{}).(string)
 	if !strings.HasPrefix(url, "http://127.0.0.1:") {
 		t.Fatalf("proxy_url %q", url)
+	}
+	cfg := asMap(h.Call("config_get", map[string]any{}))
+	if cfg["vnc_bind"] != "127.0.0.1" {
+		t.Fatalf("config_get %v", cfg)
 	}
 }
 

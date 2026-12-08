@@ -314,7 +314,6 @@ func (f *FAS) Guess(ctx context.Context, in GuessInput) (map[string]any, error) 
 		{Key: "wordlists", Value: stringList(in.Wordlists)},
 		{Key: "max_candidates", Value: in.MaxCandidates},
 		{Key: "insecure", Value: in.Insecure},
-		{Key: "proxy", Value: in.ProxyURL},
 		{Key: "delay_ms", Value: in.DelayMs},
 		{Key: "candidates_count", Value: len(pool)},
 		{Key: "requests_sent", Value: result.sent},

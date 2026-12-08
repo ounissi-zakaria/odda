@@ -1,6 +1,6 @@
 package e2e
 
-// See ADR-0018, ADR-0024, ADR-0041.
+// See ADR-0018, ADR-0041, ADR-0062, ADR-0063.
 
 import (
 	"io"

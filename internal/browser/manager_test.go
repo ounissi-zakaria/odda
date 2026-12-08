@@ -616,14 +616,15 @@ func TestUnknownBrowserAndTabErrors(t *testing.T) {
 	}
 }
 
-// See ADR-0042.
+// See ADR-0063.
 func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 	env := newEnv(t, config.Config{MaxBrowsers: 0, VNCBind: "127.0.0.1"}, false)
 	r := env.open(t, "")
 	bid := r["browser_id"].(string)
+	env.m.setStaleTimeout(120 * time.Millisecond)
 	reaperDone := make(chan struct{})
 	go func() {
-		env.m.RunStaleReaper(context.Background(), 120*time.Millisecond)
+		env.m.RunStaleReaper(context.Background())
 		close(reaperDone)
 	}()
 	deadline := time.Now().Add(3 * time.Second)
@@ -653,7 +654,8 @@ func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 	page2.mu.Lock()
 	page2.waitHook = func(fn string, timeout time.Duration) (any, error) { <-release; return "done", nil }
 	page2.mu.Unlock()
-	go env2.m.RunStaleReaper(context.Background(), 30*time.Millisecond)
+	env2.m.setStaleTimeout(30 * time.Millisecond)
+	go env2.m.RunStaleReaper(context.Background())
 	var wg sync.WaitGroup
 	wg.Add(1)
 	var got any
@@ -681,6 +683,63 @@ func TestStaleReaperClosesIdleBrowsersOnly(t *testing.T) {
 		t.Fatalf("browser must go stale once the call completes: %v", row)
 	}
 	env2.m.CloseAll()
+}
+
+func TestUpdateConfigTakesEffectLive(t *testing.T) {
+	env := newEnv(t, config.Config{MaxBrowsers: 1, VNCBind: "127.0.0.1"}, false)
+	bid := env.open(t, "")["browser_id"].(string)
+	if _, err := env.m.OpenBrowser(nil); err == nil {
+		t.Fatal("limit 1 allowed second open")
+	}
+	env.m.UpdateConfig(config.Config{MaxBrowsers: 2, VNCBind: "127.0.0.2"})
+	bid2 := env.open(t, "")["browser_id"].(string)
+	if env.m.OpenCount() != 2 || env.m.vncBind() != "127.0.0.2" {
+		t.Fatalf("open=%d vncBind=%q", env.m.OpenCount(), env.m.vncBind())
+	}
+	reaperDone := make(chan struct{})
+	go func() {
+		env.m.RunStaleReaper(context.Background())
+		close(reaperDone)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if env.m.OpenCount() != 2 {
+		t.Fatal("zero stale timeout reaped browsers")
+	}
+	env.m.setStaleTimeout(60 * time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if env.m.OpenCount() == 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if row1, row2 := findRow(env.m.ListBrowsers(), bid), findRow(env.m.ListBrowsers(), bid2); row1["state"] != "closed" || row2["state"] != "closed" {
+		t.Fatalf("live stale timeout did not reap: %v %v", row1, row2)
+	}
+	bid3 := env.open(t, "")["browser_id"].(string)
+	env.m.setStaleTimeout(0)
+	time.Sleep(120 * time.Millisecond)
+	if row := findRow(env.m.ListBrowsers(), bid3); row["state"] != "open" {
+		t.Fatalf("N -> 0 did not disable reaping: %v", row)
+	}
+	env.m.setStaleTimeout(10 * time.Second)
+	env.m.setStaleTimeout(50 * time.Millisecond)
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if row := findRow(env.m.ListBrowsers(), bid3); row["state"] == "closed" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if row := findRow(env.m.ListBrowsers(), bid3); row["state"] != "closed" {
+		t.Fatalf("N -> M did not reschedule reap: %v", row)
+	}
+	env.m.CloseAll()
+	select {
+	case <-reaperDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reaper did not exit")
+	}
 }
 
 func TestNormalize(t *testing.T) {

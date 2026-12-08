@@ -79,7 +79,7 @@ func (o *h2Origin) connect(ctx context.Context) (*h2ClientConn, *h1Origin, error
 	alpn := o.firstALPN
 	o.first, o.firstALPN = nil, ""
 	if tconn == nil {
-		t, a, err := tlsDial(ctx, o.up, o.target, true)
+		t, a, err := tlsDial(ctx, o.up, o.p.isInsecure(), o.target, true)
 		if err != nil {
 			return nil, nil, &dialError{err: err}
 		}

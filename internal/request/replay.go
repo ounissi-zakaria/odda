@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"net"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/chrometls"
+	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
@@ -79,10 +79,7 @@ func NewReplayClient(o ReplayOptions) *ReplayClient {
 	case u.Scheme != "http" && u.Scheme != "https":
 		c.proxyErr = errs.Param("unsupported proxy scheme: %s", u.Scheme)
 	default:
-		c.proxy = &upstreamProxy{tls: u.Scheme == "https", addr: canonicalAddr(u.Hostname(), u.Port(), u.Scheme)}
-		if u.User != nil {
-			c.proxy.auth = "Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.String()))
-		}
+		c.proxy = &upstreamProxy{tls: u.Scheme == "https", addr: canonicalAddr(u.Hostname(), u.Port(), u.Scheme), auth: config.UpstreamBasicAuth(u)}
 	}
 	return c
 }

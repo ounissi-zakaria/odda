@@ -1,22 +1,20 @@
-// See ADR-0012, ADR-0024.
+// See ADR-0012, ADR-0062, ADR-0063.
 package proxy
 
 import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"io"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
@@ -34,7 +32,6 @@ type upstream struct {
 	scheme     string
 	host       string
 	port       int
-	auth       string
 	authHeader string
 }
 
@@ -47,37 +44,30 @@ func (e *upstreamRejected) Error() string {
 	return fmt.Sprintf("upstream proxy rejected CONNECT with status %d", e.status)
 }
 
-func parseUpstream(rawURL, auth string) (*upstream, error) {
-	if strings.Contains(rawURL, "@") {
-		return nil, errs.Param("upstream URL must not embed credentials (user:pass@host) — pass them via the auth parameter as 'username:password'")
+func parseUpstream(rawURL string) (*upstream, error) {
+	if rawURL == "" {
+		return nil, nil
 	}
-	if !strings.Contains(rawURL, "://") {
-		return nil, errs.Param("upstream URL %s must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)", pyjson.Repr(rawURL))
+	u, err := config.ParseUpstream(rawURL)
+	if err != nil {
+		return nil, errs.Param("%s", err.Error())
 	}
-	scheme := strings.ToLower(strings.SplitN(rawURL, "://", 2)[0])
-	if scheme != "http" && scheme != "https" {
-		return nil, errs.Param("unsupported upstream proxy scheme %s: only http:// and https:// upstreams are supported (no SOCKS)", pyjson.Repr(scheme))
-	}
-	if auth != "" && !strings.Contains(auth, ":") {
-		return nil, errs.Param("auth must be 'username:password'")
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
-		return nil, errs.Param("invalid upstream proxy URL %s: %v", pyjson.Repr(rawURL), err)
-	}
+	scheme := strings.ToLower(u.Scheme)
 	def := 80
 	if scheme == "https" {
 		def = 443
 	}
 	host, port := httpx.SplitHostPort(u.Host, def)
-	up := &upstream{raw: rawURL, scheme: scheme, host: host, port: port, auth: auth}
-	if auth != "" {
-		up.authHeader = "Basic " + base64.StdEncoding.EncodeToString([]byte(auth))
-	}
-	return up, nil
+	return &upstream{
+		raw:        rawURL,
+		scheme:     scheme,
+		host:       host,
+		port:       port,
+		authHeader: config.UpstreamBasicAuth(u),
+	}, nil
 }
 
-func (u *upstream) dialProxy(ctx context.Context) (net.Conn, error) {
+func (u *upstream) dialProxy(ctx context.Context, insecure bool) (net.Conn, error) {
 	d := net.Dialer{Timeout: dialTimeout}
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(u.host, strconv.Itoa(u.port)))
 	if err != nil {
@@ -86,7 +76,7 @@ func (u *upstream) dialProxy(ctx context.Context) (net.Conn, error) {
 	if u.scheme != "https" {
 		return conn, nil
 	}
-	tconn := tls.Client(conn, &tls.Config{ServerName: sniName(u.host), InsecureSkipVerify: true, NextProtos: []string{"http/1.1"}})
+	tconn := tls.Client(conn, &tls.Config{ServerName: u.host, InsecureSkipVerify: insecure, NextProtos: []string{"http/1.1"}})
 	tconn.SetDeadline(time.Now().Add(handshakeTimeout))
 	if err := tconn.HandshakeContext(ctx); err != nil {
 		conn.Close()
@@ -96,12 +86,12 @@ func (u *upstream) dialProxy(ctx context.Context) (net.Conn, error) {
 	return tconn, nil
 }
 
-func dialTarget(ctx context.Context, up *upstream, host string, port int) (net.Conn, error) {
+func dialTarget(ctx context.Context, up *upstream, insecure bool, host string, port int) (net.Conn, error) {
 	if up == nil {
 		d := net.Dialer{Timeout: dialTimeout}
 		return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 	}
-	conn, err := up.dialProxy(ctx)
+	conn, err := up.dialProxy(ctx, insecure)
 	if err != nil {
 		return nil, err
 	}
@@ -141,13 +131,6 @@ type bufferedConn struct {
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
-
-func sniName(host string) string {
-	if net.ParseIP(host) != nil {
-		return ""
-	}
-	return host
-}
 
 func connectFailure(err error, host string, port int) string {
 	var rejected *upstreamRejected

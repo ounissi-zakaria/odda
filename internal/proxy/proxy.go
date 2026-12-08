@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0050, ADR-0041, ADR-0061.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0061, ADR-0062, ADR-0063.
 package proxy
 
 import (
@@ -18,14 +18,14 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-const flipNote = "open connections were closed so the new path applies immediately; in-flight requests on them are aborted"
-
 type Options struct {
-	Capture *flowstore.Capture
-	Chain   Chain
-	WS      *ws.Registry
-	CARoot  string
-	Log     *log.Logger
+	Capture  *flowstore.Capture
+	Chain    Chain
+	WS       *ws.Registry
+	CARoot   string
+	Log      *log.Logger
+	Insecure bool
+	Upstream string
 }
 
 type Chain interface {
@@ -52,6 +52,7 @@ type Proxy struct {
 	listeners map[string]*listener
 	conns     map[*clientConn]struct{}
 	up        *upstream
+	insecure  bool
 	next      atomic.Int64
 	closed    bool
 }
@@ -59,6 +60,10 @@ type Proxy struct {
 func New(opts Options) (*Proxy, error) {
 	if opts.Capture == nil {
 		return nil, errors.New("proxy: Options.Capture is required")
+	}
+	up, err := parseUpstream(opts.Upstream)
+	if err != nil {
+		return nil, err
 	}
 	caRoot := opts.CARoot
 	if caRoot == "" {
@@ -87,6 +92,8 @@ func New(opts Options) (*Proxy, error) {
 		cancel:    cancel,
 		listeners: map[string]*listener{},
 		conns:     map[*clientConn]struct{}{},
+		up:        up,
+		insecure:  opts.Insecure,
 	}
 	ambient, err := p.listen(nil)
 	if err != nil {
@@ -128,10 +135,16 @@ func (p *Proxy) acceptLoop(l *listener) {
 
 func (p *Proxy) logf(format string, args ...any) { p.log.Printf(format, args...) }
 
-func (p *Proxy) upstream() *upstream {
+func (p *Proxy) networkConfig() (*upstream, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.up
+	return p.up, p.insecure
+}
+
+func (p *Proxy) isInsecure() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.insecure
 }
 
 func (p *Proxy) recordConnectError(req *httpx.Request, browserID *string, msg string) {
@@ -193,39 +206,25 @@ func (p *Proxy) closeListener(l *listener) {
 	}
 }
 
-func (p *Proxy) SetUpstream(rawURL, auth string) error {
-	_, err := p.SetUpstreamResult(rawURL, auth)
-	return err
-}
-
-func (p *Proxy) ClearUpstream() error {
-	_, err := p.ClearUpstreamResult()
-	return err
-}
-
-func (p *Proxy) SetUpstreamResult(rawURL, auth string) (map[string]any, error) {
-	up, err := parseUpstream(rawURL, auth)
+func (p *Proxy) ApplyNetworkConfig(insecure bool, rawUpstream string) (int, bool, error) {
+	up, err := parseUpstream(rawUpstream)
 	if err != nil {
-		return nil, err
+		return 0, false, err
 	}
-	return p.flip(up, rawURL), nil
-}
-
-func (p *Proxy) ClearUpstreamResult() (map[string]any, error) {
-	if p.isClosed() {
-		return nil, errs.Browser("Proxy is closed")
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return 0, false, errs.Browser("Proxy is closed")
 	}
-	return p.flip(nil, ""), nil
-}
-
-func (p *Proxy) isClosed() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.closed
-}
-
-func (p *Proxy) flip(up *upstream, rawURL string) map[string]any {
-	p.mu.Lock()
+	prevRaw := ""
+	if p.up != nil {
+		prevRaw = p.up.raw
+	}
+	if p.insecure == insecure && prevRaw == rawUpstream {
+		p.mu.Unlock()
+		return 0, false, nil
+	}
+	p.insecure = insecure
 	p.up = up
 	conns := make([]*clientConn, 0, len(p.conns))
 	for cc := range p.conns {
@@ -238,29 +237,18 @@ func (p *Proxy) flip(up *upstream, rawURL string) map[string]any {
 			closed++
 		}
 	}
-	result := p.UpstreamState()
-	result["note"] = flipNote
-	result["closed_connections"] = closed
-	return result
+	return closed, true, nil
 }
 
-func (p *Proxy) Upstream() (url, auth string, ok bool) {
-	up := p.upstream()
+func (p *Proxy) Upstream() string {
+	up, _ := p.networkConfig()
 	if up == nil {
-		return "", "", false
+		return ""
 	}
-	return up.raw, up.auth, true
+	return up.raw
 }
 
-func (p *Proxy) UpstreamState() map[string]any {
-	up := p.upstream()
-	state := map[string]any{"upstream": nil, "auth_set": false}
-	if up != nil {
-		state["upstream"] = up.raw
-		state["auth_set"] = up.authHeader != ""
-	}
-	return state
-}
+func (p *Proxy) Insecure() bool { return p.isInsecure() }
 
 func (p *Proxy) InstallScript(dataDir, name, source string) (map[string]any, error) {
 	m, ok := p.opts.Chain.(*proxyscript.Manager)

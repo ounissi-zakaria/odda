@@ -1,6 +1,6 @@
 package e2e
 
-// See ADR-0024.
+// See ADR-0063.
 
 import (
 	"encoding/json"
@@ -43,12 +43,11 @@ func upstreamLog(t *testing.T, logPath string) []upstreamEntry {
 	return entries
 }
 
-func upstreamSet(h *Harness, url, auth string) map[string]any {
-	in := map[string]any{"url": url}
+func upstreamSet(h *Harness, rawURL, auth string) map[string]any {
 	if auth != "" {
-		in["auth"] = auth
+		rawURL = strings.Replace(rawURL, "://", "://"+auth+"@", 1)
 	}
-	return asMap(h.Call("proxy_upstream_set", in))
+	return asMap(h.Call("config_set", map[string]any{"upstream": rawURL}))
 }
 
 func curlStatus(t *testing.T, target, proxy string, extra ...string) string {
@@ -59,29 +58,25 @@ func curlStatus(t *testing.T, target, proxy string, extra ...string) string {
 func TestUpstreamStateInitiallyDirect(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	r := asMap(h.Call("proxy_upstream_get", map[string]any{}))
-	if r["upstream"] != nil || r["auth_set"] != false || len(r) != 2 {
-		t.Fatalf("proxy_upstream_get %v", r)
+	r := asMap(h.Call("config_get", map[string]any{}))
+	if r["upstream"] != "" {
+		t.Fatalf("config_get %v", r)
 	}
 }
 
-func TestUpstreamSetRejectsSocksAndUserinfo(t *testing.T) {
+func TestUpstreamSetRejectsSocksAndSchemeless(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	err := h.CallErr("proxy_upstream_set", map[string]any{"url": "socks5://127.0.0.1:1080"})
+	err := h.CallErr("config_set", map[string]any{"upstream": "socks5://127.0.0.1:1080"})
 	if !strings.Contains(err, "http") || !strings.Contains(err, "https") {
 		t.Fatalf("socks: %q", err)
 	}
-	err = h.CallErr("proxy_upstream_set", map[string]any{"url": "127.0.0.1:3128"})
+	err = h.CallErr("config_set", map[string]any{"upstream": "127.0.0.1:3128"})
 	if !strings.Contains(err, "scheme") {
 		t.Fatalf("no scheme: %q", err)
 	}
-	err = h.CallErr("proxy_upstream_set", map[string]any{"url": "http://user:pass@127.0.0.1:3128"})
-	if !strings.Contains(err, "auth") {
-		t.Fatalf("userinfo: %q", err)
-	}
-	r := asMap(h.Call("proxy_upstream_get", map[string]any{}))
-	if r["upstream"] != nil || r["auth_set"] != false {
+	r := asMap(h.Call("config_get", map[string]any{}))
+	if r["upstream"] != "" {
 		t.Fatalf("state changed by rejected set: %v", r)
 	}
 }
@@ -95,7 +90,7 @@ func TestUpstreamHTTPTrafficTraversesUpstream(t *testing.T) {
 
 	upstreamURL := "http://127.0.0.1:" + strconv.Itoa(fp.Port)
 	r := upstreamSet(h, upstreamURL, "")
-	if r["upstream"] != upstreamURL || r["auth_set"] != false || !strings.Contains(asStr(r["note"]), "open connections were closed") {
+	if r["upstream"] != upstreamURL || !strings.Contains(asStr(r["note"]), "open connections were closed") {
 		t.Fatalf("set %v", r)
 	}
 
@@ -119,8 +114,8 @@ func TestUpstreamHTTPTrafficTraversesUpstream(t *testing.T) {
 		t.Fatalf("forward proxy saw no absolute-form request: %v", upstreamLog(t, logPath))
 	}
 
-	r = asMap(h.Call("proxy_upstream_get", map[string]any{}))
-	if r["upstream"] != upstreamURL || r["auth_set"] != false {
+	r = asMap(h.Call("config_get", map[string]any{}))
+	if r["upstream"] != upstreamURL {
 		t.Fatalf("get %v", r)
 	}
 }
@@ -180,7 +175,7 @@ func TestUpstreamAuth407ThenOK(t *testing.T) {
 	}
 
 	r := upstreamSet(h, upstreamURL, "me:secret")
-	if r["auth_set"] != true {
+	if r["upstream"] != "http://me:xxxxx@127.0.0.1:"+strconv.Itoa(fp.Port) {
 		t.Fatalf("set with auth %v", r)
 	}
 	if out := curlStatus(t, site.Base()+"/?marker=up-auth-ok", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
@@ -205,8 +200,8 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 		t.Fatalf("forward proxy entries after first request: %d", n)
 	}
 
-	r := asMap(h.Call("proxy_upstream_clear", map[string]any{}))
-	if r["upstream"] != nil || r["auth_set"] != false || !strings.Contains(asStr(r["note"]), "open connections were closed") {
+	r := asMap(h.Call("config_set", map[string]any{"upstream": ""}))
+	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "open connections were closed") {
 		t.Fatalf("clear %v", r)
 	}
 
@@ -216,8 +211,8 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 	if n := len(upstreamLog(t, logPath)); n != 1 {
 		t.Fatalf("forward proxy still sees traffic after clear: %d entries", n)
 	}
-	r = asMap(h.Call("proxy_upstream_get", map[string]any{}))
-	if r["upstream"] != nil || r["auth_set"] != false || len(r) != 2 {
+	r = asMap(h.Call("config_get", map[string]any{}))
+	if r["upstream"] != "" {
 		t.Fatalf("get %v", r)
 	}
 }
@@ -299,11 +294,84 @@ func TestUpstreamResetWithoutAuthDropsStaleCredentials(t *testing.T) {
 	}
 
 	upstreamSet(h, upstreamURL, "")
-	r := asMap(h.Call("proxy_upstream_get", map[string]any{}))
-	if r["upstream"] != upstreamURL || r["auth_set"] != false {
+	r := asMap(h.Call("config_get", map[string]any{}))
+	if r["upstream"] != upstreamURL {
 		t.Fatalf("get %v", r)
 	}
 	if out := curlStatus(t, site.Base()+"/?marker=up-auth-drop-stale", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "407" {
 		t.Fatalf("stale credentials still sent: got %q", out)
+	}
+}
+
+func TestFASGuessInheritsUpstreamAndInsecure(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	dyn := e2efix.DynServer(t)
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := e2efix.ForwardProxy(t, logPath, "me:secret")
+	if out := curlStatus(t, dyn.TLSBase()+"/?body=fas-seed", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
+		t.Fatalf("seed curl got %q", out)
+	}
+	rec := h.WaitFlow("fas-seed")
+	wordlist := filepath.Join(t.TempDir(), "wl.txt")
+	if err := os.WriteFile(wordlist, []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	upstreamSet(h, "http://127.0.0.1:"+strconv.Itoa(fp.Port), "me:secret")
+	res := asMap(h.Call("fas_guess", map[string]any{
+		"flow_id":   asStr(rec["id"]),
+		"where":     "url",
+		"wordlists": []string{wordlist},
+	}))
+	if asInt(res["requests_sent"]) < 2 {
+		t.Fatalf("fas_guess = %v", res)
+	}
+	want := "CONNECT 127.0.0.1:" + strconv.Itoa(dyn.Port)
+	var saw bool
+	for _, e := range upstreamLog(t, logPath) {
+		if e.Kind == "connect" && strings.Contains(e.Line, want) {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatalf("fas_guess did not traverse session upstream: %v", upstreamLog(t, logPath))
+	}
+	runs, err := os.ReadFile(filepath.Join(h.DataDir, "fas", "runs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(runs), `"proxy"`) || strings.Contains(string(runs), "secret") {
+		t.Fatalf("runs.jsonl recorded proxy or secret: %s", runs)
+	}
+}
+
+func TestFASGuessInsecureDefaultAndOverrides(t *testing.T) {
+	t.Parallel()
+	h := StartStrict(t)
+	dyn := e2efix.DynServer(t)
+	h.Call("config_set", map[string]any{"insecure": true})
+	if out := curlStatus(t, dyn.TLSBase()+"/?body=fas-tls-seed", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
+		t.Fatalf("seed curl got %q", out)
+	}
+	rec := h.WaitFlow("fas-tls-seed")
+	h.Call("config_set", map[string]any{"insecure": false})
+	wordlist := filepath.Join(t.TempDir(), "wl.txt")
+	if err := os.WriteFile(wordlist, []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.CallErr("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}}); err == "" {
+		t.Fatal("fas_guess succeeded against self-signed origin with default insecure=false")
+	}
+	res := asMap(h.Call("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}, "insecure": true}))
+	if asInt(res["requests_sent"]) < 2 {
+		t.Fatalf("fas_guess insecure=true override: %v", res)
+	}
+	h.Call("config_set", map[string]any{"insecure": true})
+	res = asMap(h.Call("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}}))
+	if asInt(res["requests_sent"]) < 2 {
+		t.Fatalf("fas_guess inherited insecure=true: %v", res)
+	}
+	if err := h.CallErr("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}, "insecure": false}); err == "" {
+		t.Fatal("fas_guess explicit insecure=false override succeeded against self-signed origin")
 	}
 }

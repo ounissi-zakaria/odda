@@ -80,13 +80,14 @@ func (o *h1Origin) dial(ctx context.Context) error {
 	}
 	var conn net.Conn
 	var err error
+	insecure := o.p.isInsecure()
 	switch {
 	case o.via != nil:
-		conn, err = o.via.dialProxy(ctx)
+		conn, err = o.via.dialProxy(ctx, insecure)
 	case o.tls:
-		conn, _, err = tlsDial(ctx, o.up, o.target, false)
+		conn, _, err = tlsDial(ctx, o.up, insecure, o.target, false)
 	default:
-		conn, err = dialTarget(ctx, o.up, o.target.dialHost, o.target.port)
+		conn, err = dialTarget(ctx, o.up, insecure, o.target.dialHost, o.target.port)
 	}
 	if err != nil {
 		return err
@@ -191,12 +192,12 @@ func (o *h1Origin) raw() (net.Conn, *bufio.Reader) {
 	return conn, o.br
 }
 
-func tlsDial(ctx context.Context, up *upstream, t originTarget, allowH2 bool) (net.Conn, string, error) {
-	conn, err := dialTarget(ctx, up, t.dialHost, t.port)
+func tlsDial(ctx context.Context, up *upstream, insecure bool, t originTarget, allowH2 bool) (net.Conn, string, error) {
+	conn, err := dialTarget(ctx, up, insecure, t.dialHost, t.port)
 	if err != nil {
 		return nil, "", err
 	}
-	tconn, alpn, err := tlsHandshake(ctx, conn, t.sni(), allowH2)
+	tconn, alpn, err := tlsHandshake(ctx, conn, t.sni(), allowH2, insecure)
 	if err != nil {
 		conn.Close()
 		return nil, "", err
@@ -204,13 +205,13 @@ func tlsDial(ctx context.Context, up *upstream, t originTarget, allowH2 bool) (n
 	return tconn, alpn, nil
 }
 
-func tlsHandshake(ctx context.Context, conn net.Conn, host string, allowH2 bool) (net.Conn, string, error) {
+func tlsHandshake(ctx context.Context, conn net.Conn, host string, allowH2, insecure bool) (net.Conn, string, error) {
 	protos := []string{"http/1.1"}
 	if allowH2 {
 		protos = []string{"h2", "http/1.1"}
 	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
-	tconn, alpn, err := chrometls.Handshake(ctx, conn, host, protos, true)
+	tconn, alpn, err := chrometls.Handshake(ctx, conn, host, protos, insecure)
 	if err != nil {
 		return nil, "", err
 	}

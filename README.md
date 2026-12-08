@@ -81,19 +81,22 @@ This opens a visible Chrome window pointed at odda's base profile directory. Log
 
 ### Session configuration
 
-Sessions take settings from three places — later wins:
+Sessions take settings from four places — later wins:
 
 1. **Global** — `~/.config/odda/config.toml` (`ODDA_CONFIG_HOME` redirects the whole config home)
 2. **Project** — `.odda/config.toml` under the MCP process's working directory
-3. **Flags** — `odda mcp --max-browsers 5 --stale-browser-timeout 1800 --vnc-bind 0.0.0.0`
+3. **Flags** — `odda mcp --max-browsers 5 --stale-browser-timeout 1800 --vnc-bind 0.0.0.0 --insecure --upstream http://127.0.0.1:8080`
+4. **Session tools** — `config_get` / `config_set` override any setting for the current MCP session without writing `config.toml`
 
-TOML, read once when the session boots (no hot reload). An unknown key or invalid value fails the boot with the file and key named.
+TOML files are read at session boot; an unknown key or invalid value fails boot (or fails `config_set` atomically) with the key named.
 
 | Key | Flag | Default | Meaning |
 |---|---|---|---|
 | `max_browsers` | `--max-browsers` | `3` | Most browsers open at once in the session (`0` = unlimited); over the limit, `browser_open` errors until one is closed |
 | `stale_browser_timeout` | `--stale-browser-timeout` | `0` (off) | Seconds without a tool call targeting a browser before odda auto-closes it — closed records stay reopenable, and read-only calls (`browser_list`, unfiltered `tabs_list`) don't count as targeting |
 | `vnc_bind` | `--vnc-bind` | `127.0.0.1` | IP address the per-browser noVNC endpoints bind (raw VNC ports stay loopback-only) |
+| `insecure` | `--insecure` | `false` | Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default `request_send` / `fas_guess` to insecure (overridable per call) |
+| `upstream` | `--upstream` | `""` (direct) | Chained upstream HTTP(S) proxy URL (`http://[user:pass@]host:port` or `https://...`) used by the proxy and `fas_guess`; empty restores direct egress; credentials are redacted in `config_get` / `config_set` |
 
 Example `config.toml`:
 
@@ -101,6 +104,8 @@ Example `config.toml`:
 max_browsers = 5
 stale_browser_timeout = 1800
 vnc_bind = "127.0.0.1"
+insecure = false
+upstream = ""
 ```
 
 ## Usage
@@ -136,7 +141,7 @@ A real Chrome (patchright over an embedded Node driver), always headed, each on 
 
 ### Capture every flow
 
-A transparent proxy of odda's own sits between Chrome and the network; driving the browser *is* traffic capture. Every request/response is saved under `.odda/flows/<id>/`; the index is `.odda/flows/flows.jsonl`. The proxy can also chain through an upstream forward proxy (`proxy_upstream_set`) to change the session's network vantage, and proxy-scripts (`proxy_script_install`: JavaScript `request` / `response` / `websocket_message` hooks) rewrite traffic in flight while the captured files keep what was actually exchanged.
+A transparent proxy of odda's own sits between Chrome and the network; driving the browser *is* traffic capture. Every request/response is saved under `.odda/flows/<id>/`; the index is `.odda/flows/flows.jsonl`. The proxy verifies origin and HTTPS upstream TLS certificates by default (`insecure` in `config.toml` / `config_set` opts out), can chain through an upstream forward proxy (`upstream` in `config.toml` / `config_set`) to change the session's network vantage, and supports proxy-scripts (`proxy_script_install`: JavaScript `request` / `response` / `websocket_message` hooks) that rewrite traffic in flight while captured files keep what was actually exchanged.
 
 ### Scan as you capture
 
@@ -146,7 +151,7 @@ The scanner is passive by construction: **zero egress** (nothing is ever sent �
 
 ### Guess hidden parameters
 
-As flows land, odda harvests the target's own vocabulary — JSON keys, form and link parameter names, words from responses — into `.odda/fas/` (`words.jsonl`, `candidates.jsonl`, `links.jsonl`). `fas_guess` replays a captured flow with buckets of candidate names (harvested keys and words first, then bundled wordlists and any `wordlists` you pass), compares each response against baselines and a junk control, and bisects any difference down to the single responsible name. It dials direct, never through the proxy, and records nothing as a flow — its audit trail is `.odda/fas/runs.jsonl`.
+As flows land, odda harvests the target's own vocabulary — JSON keys, form and link parameter names, words from responses — into `.odda/fas/` (`words.jsonl`, `candidates.jsonl`, `links.jsonl`). `fas_guess` replays a captured flow with buckets of candidate names (harvested keys and words first, then bundled wordlists and any `wordlists` you pass), compares each response against baselines and a junk control, and bisects any difference down to the single responsible name. It bypasses odda's capture proxy (using the session's `upstream` when configured, otherwise dialing direct) and records nothing as a flow — its audit trail is `.odda/fas/runs.jsonl`.
 
 ### Observe JS in progress
 

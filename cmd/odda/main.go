@@ -60,6 +60,8 @@ func runMCP(args []string) int {
 	maxBrowsers := fs.Int("max-browsers", -1, "Maximum concurrently open browsers, 0 for unlimited (default 3).")
 	stale := fs.Int("stale-browser-timeout", -1, "Auto-close a browser no tool call has targeted for this many seconds, 0 to disable (default 0).")
 	vncBind := fs.String("vnc-bind", "", "IP address the per-browser noVNC endpoints bind (default 127.0.0.1). Raw VNC ports stay loopback-only.")
+	insecure := fs.Bool("insecure", false, "Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default request_send and fas_guess to insecure (default false).")
+	upstream := fs.String("upstream", "", "Upstream HTTP(S) proxy URL for the proxy and fas_guess, e.g. http://[user:pass@]host:port (empty for direct egress).")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -72,6 +74,10 @@ func runMCP(args []string) int {
 			overrides["stale_browser_timeout"] = int64(*stale)
 		case "vnc-bind":
 			overrides["vnc_bind"] = *vncBind
+		case "insecure":
+			overrides["insecure"] = *insecure
+		case "upstream":
+			overrides["upstream"] = *upstream
 		}
 	})
 	cfg, err := config.Load(overrides, "", "")

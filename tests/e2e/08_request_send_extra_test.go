@@ -117,7 +117,7 @@ func TestGzipResponseIsDecoded(t *testing.T) {
 
 func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
 	t.Parallel()
-	h := Start(t)
+	h := StartStrict(t)
 	dyn := e2efix.DynServer(t)
 	h.Call("request_new", map[string]any{"name": "insecure-test", "host": "127.0.0.1", "port": dyn.Port})
 	h.WriteRequest("insecure-test", []byte(fmt.Sprintf("GET / HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n", dyn.Port)))
@@ -141,6 +141,16 @@ func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
 	sc = asMap(h.Call("request_send", map[string]any{"name": "insecure-test", "insecure": true, "timeout": 5}))
 	if asFloat(sc["status_code"]) != 200 {
 		t.Fatalf("insecure send %v", sc)
+	}
+
+	h.Call("config_set", map[string]any{"insecure": true})
+	sc = asMap(h.Call("request_send", map[string]any{"name": "insecure-test", "timeout": 5}))
+	if asFloat(sc["status_code"]) != 200 {
+		t.Fatalf("inherited insecure send %v", sc)
+	}
+	sc = asMap(h.Call("request_send", map[string]any{"name": "insecure-test", "insecure": false, "timeout": 5}))
+	if sc["status_code"] != nil || asStr(sc["error"]) == "" {
+		t.Fatalf("explicit insecure=false override did not fail TLS: %v", sc)
 	}
 }
 

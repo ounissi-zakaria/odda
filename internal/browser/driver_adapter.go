@@ -9,7 +9,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/driver"
 )
 
-// See ADR-0042.
+// See ADR-0063.
 func NewManager(cfgHome string, cfg config.Config, drv *driver.Client, proxy ProxyLister, dataDir string) *Manager {
 	return newManager(cfgHome, cfg, driverAdapter{drv}, proxy, dataDir)
 }

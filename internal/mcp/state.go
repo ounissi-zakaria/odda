@@ -4,13 +4,14 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/ast"
 	"github.com/ounissi-zakaria/odda/internal/browser"
 	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/driver"
+	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/proxy"
@@ -21,7 +22,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0034, ADR-0036, ADR-0042, ADR-0061.
+// See ADR-0034, ADR-0036, ADR-0061, ADR-0062, ADR-0063.
 
 type State struct {
 	Config   config.Config
@@ -37,6 +38,7 @@ type State struct {
 	Rules    *rules.Manager
 	FAS      *fas.FAS
 
+	cfgMu  sync.Mutex
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -50,7 +52,14 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 	st.WS = ws.New(st.Writer)
 	st.Scripts = proxyscript.NewManager()
 	var err error
-	st.Proxy, err = proxy.New(proxy.Options{Capture: flowstore.NewCapture(st.Writer), Chain: st.Scripts, WS: st.WS, CARoot: filepath.Join(cfgHome, "ca")})
+	st.Proxy, err = proxy.New(proxy.Options{
+		Capture:  flowstore.NewCapture(st.Writer),
+		Chain:    st.Scripts,
+		WS:       st.WS,
+		CARoot:   filepath.Join(cfgHome, "ca"),
+		Insecure: cfg.Insecure,
+		Upstream: cfg.Upstream,
+	})
 	if err != nil {
 		cancel()
 		return nil, err
@@ -83,14 +92,50 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 		defer st.wg.Done()
 		st.Scanner.Run(ctx)
 	}()
-	if cfg.StaleBrowserTimeout > 0 {
-		st.wg.Add(1)
-		go func() {
-			defer st.wg.Done()
-			st.Browsers.RunStaleReaper(ctx, time.Duration(cfg.StaleBrowserTimeout)*time.Second)
-		}()
-	}
+	st.wg.Add(1)
+	go func() {
+		defer st.wg.Done()
+		st.Browsers.RunStaleReaper(ctx)
+	}()
 	return st, nil
+}
+
+func (s *State) GetConfig() config.Config {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return s.Config
+}
+
+func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
+	if len(patch) == 0 {
+		return nil, errs.Param("provide at least one config key to set")
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	next, err := config.Apply(s.Config, patch, "")
+	if err != nil {
+		return nil, errs.Param("%s", err.Error())
+	}
+	prev := s.Config
+	closed, drained, err := s.Proxy.ApplyNetworkConfig(next.Insecure, next.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	s.Config = next
+	s.Browsers.UpdateConfig(next)
+	res := next.Map()
+	var notes []string
+	if drained {
+		res["closed_connections"] = closed
+		notes = append(notes, "open connections were closed so the new proxy configuration applies immediately; in-flight requests on them are aborted")
+	}
+	if next.VNCBind != prev.VNCBind && s.Browsers.OpenCount() > 0 {
+		notes = append(notes, "vnc_bind applies to newly opened browsers; already-open virtual displays keep their existing endpoints")
+	}
+	if len(notes) > 0 {
+		res["note"] = strings.Join(notes, "; ")
+	}
+	return res, nil
 }
 
 func (s *State) Close() {

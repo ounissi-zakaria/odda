@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0024, ADR-0041.
+// See ADR-0012, ADR-0013, ADR-0041, ADR-0062, ADR-0063.
 package proxy
 
 import (
@@ -35,12 +35,24 @@ type testRig struct {
 
 func newRig(t *testing.T, chain Chain) *testRig {
 	t.Helper()
+	return newRigWithOptions(t, Options{Chain: chain, Insecure: true})
+}
+
+func newRigWithOptions(t *testing.T, opts Options) *testRig {
+	t.Helper()
 	dataDir := t.TempDir()
 	w := flowstore.NewWriter(dataDir)
 	w.Init()
 	capture := flowstore.NewCapture(w)
 	logs := &bytes.Buffer{}
-	p, err := New(Options{Capture: capture, Chain: chain, CARoot: t.TempDir(), Log: log.New(logs, "", 0)})
+	opts.Capture = capture
+	if opts.CARoot == "" {
+		opts.CARoot = t.TempDir()
+	}
+	if opts.Log == nil {
+		opts.Log = log.New(logs, "", 0)
+	}
+	p, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

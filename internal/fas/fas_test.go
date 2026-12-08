@@ -363,10 +363,13 @@ func TestGuessRunUsesWordlistFileAndWritesManifest(t *testing.T) {
 	if manifest["requests_sent"].(float64) < 3 || manifest["requests_sent"] != float64(r.Sent) || manifest["candidates_count"] != running["candidates_count"] {
 		t.Fatalf("manifest counts = %v", manifest)
 	}
-	if manifest["insecure"] != true || manifest["proxy"] != "" || manifest["delay_ms"] != float64(1) || manifest["max_candidates"] != float64(0) {
+	if manifest["insecure"] != true || manifest["delay_ms"] != float64(1) || manifest["max_candidates"] != float64(0) {
 		t.Fatalf("manifest settings = %v", manifest)
 	}
-	for _, key := range []string{"insecure", "proxy", "delay_ms", "max_candidates", "wordlists", "duration_ms", "ts"} {
+	if _, hasProxy := manifest["proxy"]; hasProxy {
+		t.Fatalf("manifest must not record proxy: %v", manifest)
+	}
+	for _, key := range []string{"insecure", "delay_ms", "max_candidates", "wordlists", "duration_ms", "ts"} {
 		if _, ok := manifest[key]; !ok {
 			t.Fatalf("manifest missing run setting %q: %v", key, manifest)
 		}

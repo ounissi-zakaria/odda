@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0050, ADR-0041.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0062, ADR-0063.
 package proxy
 
 import (
@@ -395,7 +395,7 @@ func startDeafServer(t *testing.T) string {
 
 func TestConnectCancelledByClientWritesNoFlow(t *testing.T) {
 	rig := newRig(t, nil)
-	if err := rig.p.SetUpstream(startDeafServer(t), ""); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, startDeafServer(t)); err != nil {
 		t.Fatal(err)
 	}
 	c := rawDial(t, addrOf(t, rig.p.URL()))
@@ -411,27 +411,120 @@ func TestConnectCancelledByClientWritesNoFlow(t *testing.T) {
 	}
 }
 
+func withCreds(base, userinfo string) string {
+	return strings.Replace(base, "://", "://"+userinfo+"@", 1)
+}
+
+func TestVerifyOriginTLSByDefaultAndFlip(t *testing.T) {
+	dyn := testfix.DynServer(t)
+	rig := newRigWithOptions(t, Options{})
+	if rig.p.Insecure() {
+		t.Fatal("proxy defaulted to insecure")
+	}
+	c := proxyClient(t, rig.p.URL(), true)
+	if _, err := c.Get(dyn.TLSBase() + "/?body=strict-fail"); err == nil {
+		t.Fatal("self-signed origin succeeded with default verify mode")
+	}
+	rec := rig.lastRecord()
+	if !rec.HasError() || !strings.Contains(*rec.Error, "TLS handshake") {
+		t.Fatalf("expected TLS error flow, got %+v", rec)
+	}
+	if closed, drained, err := rig.p.ApplyNetworkConfig(false, ""); err != nil || drained || closed != 0 {
+		t.Fatalf("no-op ApplyNetworkConfig = %d %v %v", closed, drained, err)
+	}
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, ""); err != nil || !drained {
+		t.Fatalf("enable insecure = %v %v", drained, err)
+	}
+	resp, body := get(t, c, dyn.TLSBase()+"/?body=insecure-ok")
+	if resp.StatusCode != 200 || body != "insecure-ok" {
+		t.Fatalf("insecure status %d body %q", resp.StatusCode, body)
+	}
+	closed, drained, err := rig.p.ApplyNetworkConfig(false, "")
+	if err != nil || !drained || closed < 1 {
+		t.Fatalf("restore verify = %d %v %v", closed, drained, err)
+	}
+	if _, err := c.Get(dyn.TLSBase() + "/?body=strict-again"); err == nil {
+		t.Fatal("self-signed origin succeeded after restoring verify mode")
+	}
+}
+
+func TestHTTPSUpstreamTLSFollowsInsecure(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	certPath, keyPath := testfix.SelfSignedCert(t)
+	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				br := bufio.NewReader(conn)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				resp, err := http.DefaultTransport.RoundTrip(&http.Request{
+					Method: req.Method,
+					URL:    req.URL,
+					Header: req.Header,
+				})
+				if err != nil {
+					return
+				}
+				defer resp.Body.Close()
+				_ = resp.Write(conn)
+			}(c)
+		}
+	}()
+	httpsUpstream := "https://" + ln.Addr().String()
+	rig := newRigWithOptions(t, Options{Insecure: false, Upstream: httpsUpstream})
+	c := proxyClient(t, rig.p.URL(), false)
+	resp, body := get(t, c, srv.URL+"/?marker=https-up-strict")
+	if resp.StatusCode != 502 {
+		t.Fatalf("strict https upstream status = %d body %q", resp.StatusCode, body)
+	}
+	rec := rig.lastRecord()
+	if !rec.HasError() || !strings.Contains(*rec.Error, "certificate") {
+		t.Fatalf("strict https upstream expected x509 error (not missing ServerName), got %+v", rec)
+	}
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, httpsUpstream); err != nil || !drained {
+		t.Fatalf("flip insecure for https upstream: %v %v", drained, err)
+	}
+	resp, _ = get(t, c, srv.URL+"/?marker=https-up-insecure")
+	if resp.StatusCode != 200 {
+		t.Fatalf("insecure https upstream status = %d", resp.StatusCode)
+	}
+}
+
 func TestUpstreamValidationMessages(t *testing.T) {
 	rig := newRig(t, nil)
-	cases := []struct{ rawURL, auth, want string }{
-		{"socks5://127.0.0.1:1080", "", "unsupported upstream proxy scheme 'socks5': only http:// and https:// upstreams are supported (no SOCKS)"},
-		{"127.0.0.1:3128", "", "upstream URL '127.0.0.1:3128' must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)"},
-		{"http://user:pass@127.0.0.1:3128", "", "upstream URL must not embed credentials (user:pass@host) — pass them via the auth parameter as 'username:password'"},
-		{"http://127.0.0.1:3128", "secret", "auth must be 'username:password'"},
-		{"http://127.0.0.1:abc", "", "invalid upstream proxy URL 'http://127.0.0.1:abc'"},
-		{"http://", "", "invalid upstream proxy URL 'http://':"},
+	cases := []struct{ rawURL, want string }{
+		{"socks5://127.0.0.1:1080", "unsupported upstream proxy scheme 'socks5': only http:// and https:// upstreams are supported (no SOCKS)"},
+		{"127.0.0.1:3128", "upstream URL '127.0.0.1:3128' must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)"},
+		{"http://127.0.0.1:abc", "invalid upstream proxy URL 'http://127.0.0.1:abc'"},
+		{"http://", "invalid upstream proxy URL 'http://'"},
 	}
 	for _, tc := range cases {
-		err := rig.p.SetUpstream(tc.rawURL, tc.auth)
+		_, _, err := rig.p.ApplyNetworkConfig(true, tc.rawURL)
 		if err == nil || !errs.IsAnticipated(err) || !strings.HasPrefix(err.Error(), tc.want) {
-			t.Fatalf("SetUpstream(%q, %q) = %v, want prefix %q", tc.rawURL, tc.auth, err, tc.want)
+			t.Fatalf("ApplyNetworkConfig(%q) = %v, want prefix %q", tc.rawURL, err, tc.want)
 		}
 	}
-	if state := rig.p.UpstreamState(); state["upstream"] != nil || state["auth_set"] != false {
-		t.Fatalf("failed validation changed state: %v", state)
+	if got := rig.p.Upstream(); got != "" {
+		t.Fatalf("failed validation changed state: %q", got)
 	}
-	if _, _, ok := rig.p.Upstream(); ok {
-		t.Fatal("Upstream reports configured after failed validation")
+	if _, _, err := rig.p.ApplyNetworkConfig(true, "http://user@127.0.0.1:3128"); err != nil {
+		t.Fatalf("username-only upstream rejected: %v", err)
 	}
 }
 
@@ -440,12 +533,12 @@ func TestUpstreamChainPlainHTTPTraffic(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
 	fp := testfix.ForwardProxy(t, logPath, "")
 	rig := newRig(t, nil)
-	res, err := rig.p.SetUpstreamResult(fp.Base(), "")
+	closed, drained, err := rig.p.ApplyNetworkConfig(true, fp.Base())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res["upstream"] != fp.Base() || res["auth_set"] != false || res["note"] != flipNote || res["closed_connections"] != 0 {
-		t.Fatalf("bad flip result %v", res)
+	if !drained || closed != 0 {
+		t.Fatalf("bad flip result closed=%d drained=%v", closed, drained)
 	}
 	c := proxyClient(t, rig.p.URL(), false)
 	resp, _ := get(t, c, srv.URL+"/?marker=up-chain-http")
@@ -463,12 +556,8 @@ func TestUpstreamChainPlainHTTPTraffic(t *testing.T) {
 	if rec := rig.lastRecord(); rec.StatusCode == nil || *rec.StatusCode != 200 {
 		t.Fatalf("bad record %+v", rec)
 	}
-	state := rig.p.UpstreamState()
-	if state["upstream"] != fp.Base() || state["auth_set"] != false {
-		t.Fatalf("bad state %v", state)
-	}
-	if u, auth, ok := rig.p.Upstream(); !ok || u != fp.Base() || auth != "" {
-		t.Fatalf("Upstream() = %q %q %v", u, auth, ok)
+	if got := rig.p.Upstream(); got != fp.Base() {
+		t.Fatalf("Upstream() = %q", got)
 	}
 }
 
@@ -478,7 +567,7 @@ func TestUpstreamAuthChallengeAndStaleCredentialsDropped(t *testing.T) {
 	fp := testfix.ForwardProxy(t, logPath, "me:secret")
 	rig := newRig(t, nil)
 	c := proxyClient(t, rig.p.URL(), false)
-	if err := rig.p.SetUpstream(fp.Base(), ""); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, fp.Base()); err != nil {
 		t.Fatal(err)
 	}
 	resp, _ := get(t, c, srv.URL+"/?marker=up-auth-missing")
@@ -488,18 +577,18 @@ func TestUpstreamAuthChallengeAndStaleCredentialsDropped(t *testing.T) {
 	if !fpHas(fpLog(t, logPath), "reject", "up-auth-missing") {
 		t.Fatalf("upstream did not log the rejection: %v", fpLog(t, logPath))
 	}
-	res, err := rig.p.SetUpstreamResult(fp.Base(), "me:secret")
-	if err != nil || res["auth_set"] != true {
-		t.Fatalf("auth flip: %v %v", res, err)
+	authed := withCreds(fp.Base(), "me:secret")
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, authed); err != nil || !drained {
+		t.Fatalf("auth flip: %v %v", drained, err)
 	}
 	if resp, _ = get(t, c, srv.URL+"/?marker=up-auth-ok"); resp.StatusCode != 200 {
 		t.Fatalf("with auth: status %d", resp.StatusCode)
 	}
-	if u, auth, ok := rig.p.Upstream(); !ok || auth != "me:secret" {
-		t.Fatalf("Upstream() = %q %q %v", u, auth, ok)
+	if got := rig.p.Upstream(); got != authed {
+		t.Fatalf("Upstream() = %q", got)
 	}
-	if res, err = rig.p.SetUpstreamResult(fp.Base(), ""); err != nil || res["auth_set"] != false {
-		t.Fatalf("reset: %v %v", res, err)
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, fp.Base()); err != nil || !drained {
+		t.Fatalf("reset: %v %v", drained, err)
 	}
 	if resp, _ = get(t, c, srv.URL+"/?marker=up-auth-drop-stale"); resp.StatusCode != 407 {
 		t.Fatalf("stale credentials were reused: status %d", resp.StatusCode)
@@ -511,7 +600,7 @@ func TestUpstreamConnectTraversal(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
 	fp := testfix.ForwardProxy(t, logPath, "")
 	rig := newRig(t, nil)
-	if err := rig.p.SetUpstream(fp.Base(), "me:secret"); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, withCreds(fp.Base(), "me:secret")); err != nil {
 		t.Fatal(err)
 	}
 	c := proxyClient(t, rig.p.URL(), true)
@@ -529,7 +618,7 @@ func TestClearUpstreamRestoresDirect(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
 	fp := testfix.ForwardProxy(t, logPath, "")
 	rig := newRig(t, nil)
-	if err := rig.p.SetUpstream(fp.Base(), "me:secret"); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, withCreds(fp.Base(), "me:secret")); err != nil {
 		t.Fatal(err)
 	}
 	c := proxyClient(t, rig.p.URL(), false)
@@ -539,9 +628,8 @@ func TestClearUpstreamRestoresDirect(t *testing.T) {
 	if n := len(fpLog(t, logPath)); n != 1 {
 		t.Fatalf("upstream log has %d entries", n)
 	}
-	res, err := rig.p.ClearUpstreamResult()
-	if err != nil || res["upstream"] != nil || res["auth_set"] != false || res["note"] != flipNote {
-		t.Fatalf("clear result %v %v", res, err)
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, ""); err != nil || !drained {
+		t.Fatalf("clear result %v %v", drained, err)
 	}
 	if resp, _ := get(t, c, srv.URL+"/?marker=up-clear-b"); resp.StatusCode != 200 {
 		t.Fatalf("status after clear %d", resp.StatusCode)
@@ -549,8 +637,8 @@ func TestClearUpstreamRestoresDirect(t *testing.T) {
 	if n := len(fpLog(t, logPath)); n != 1 {
 		t.Fatalf("cleared proxy still used the upstream: %d entries", n)
 	}
-	if state := rig.p.UpstreamState(); state["upstream"] != nil || state["auth_set"] != false {
-		t.Fatalf("state after clear %v", state)
+	if got := rig.p.Upstream(); got != "" {
+		t.Fatalf("state after clear %q", got)
 	}
 }
 
@@ -568,12 +656,12 @@ func TestFlipDrainsLiveClientConnections(t *testing.T) {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	time.Sleep(100 * time.Millisecond)
-	res, err := rig.p.SetUpstreamResult("http://127.0.0.1:1", "")
+	closed, drainedFlag, err := rig.p.ApplyNetworkConfig(true, "http://127.0.0.1:1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res["closed_connections"].(int) < 3 {
-		t.Fatalf("closed %v connections, want the two idle sockets and the pooled keep-alive one", res["closed_connections"])
+	if !drainedFlag || closed < 3 {
+		t.Fatalf("closed %d connections (drained=%v), want the two idle sockets and the pooled keep-alive one", closed, drainedFlag)
 	}
 	if !readEOF(ambient) || !readEOF(browser) {
 		t.Fatal("drained connections did not reach EOF")
@@ -587,7 +675,7 @@ func TestFlipDrainsLiveClientConnections(t *testing.T) {
 	if resp.StatusCode != 502 || !strings.Contains(string(drained), "Connect call failed") {
 		t.Fatalf("pooled connection survived the flip: %d %q", resp.StatusCode, drained)
 	}
-	if _, err := rig.p.ClearUpstreamResult(); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if resp, _ := get(t, c, srv.URL+"/?marker=drain-c"); resp.StatusCode != 200 {
@@ -1147,7 +1235,7 @@ func TestWebSocketRegistryInjectBypassHooksAndClose(t *testing.T) {
 	w.Init()
 	reg := ws.New(w)
 	t.Cleanup(reg.Close)
-	p, err := New(Options{Capture: flowstore.NewCapture(w), Chain: chain, CARoot: t.TempDir(), WS: reg})
+	p, err := New(Options{Capture: flowstore.NewCapture(w), Chain: chain, CARoot: t.TempDir(), WS: reg, Insecure: true})
 	if err != nil {
 		t.Fatal(err)
 	}

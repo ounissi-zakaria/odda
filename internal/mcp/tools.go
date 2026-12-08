@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
@@ -397,7 +398,7 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flag(in.Insecure), WS: st.WS}
+		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flagOr(in.Insecure, st.GetConfig().Insecure), WS: st.WS}
 		if in.Repeat != nil && in.Names != nil {
 			return nil, toolError("repeat is single-name only; use repeat with one name, or names (multi-name) without repeat (the combo is ambiguous)")
 		}
@@ -447,14 +448,32 @@ func registerTools(s *mcp.Server, st *State) {
 		return st.WS.CloseSocket(ctx, in.FlowID, code, str(in.Reason))
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
-	add(s, "proxy_upstream_set", "Route the proxy's upstream traffic through a chained HTTP(S) proxy.\n\nLoopback targets are unreachable via a remote upstream.\n", func(in struct {
-		URL  string  `json:"url"`
-		Auth *string `json:"auth,omitempty"`
+	add(s, "config_get", "Return the effective session configuration (upstream credentials redacted).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
+	add(s, "config_set", "Override session configuration for this MCP session only (never writes config.toml).\n\nChanging insecure or upstream closes open proxy connections so the change takes effect immediately. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n", func(in struct {
+		MaxBrowsers         *int    `json:"max_browsers,omitempty"`
+		StaleBrowserTimeout *int    `json:"stale_browser_timeout,omitempty"`
+		VNCBind             *string `json:"vnc_bind,omitempty"`
+		Insecure            *bool   `json:"insecure,omitempty"`
+		Upstream            *string `json:"upstream,omitempty"`
 	}) (any, error) {
-		return p.SetUpstreamResult(in.URL, str(in.Auth))
+		patch := config.Overrides{}
+		if in.MaxBrowsers != nil {
+			patch["max_browsers"] = *in.MaxBrowsers
+		}
+		if in.StaleBrowserTimeout != nil {
+			patch["stale_browser_timeout"] = *in.StaleBrowserTimeout
+		}
+		if in.VNCBind != nil {
+			patch["vnc_bind"] = *in.VNCBind
+		}
+		if in.Insecure != nil {
+			patch["insecure"] = *in.Insecure
+		}
+		if in.Upstream != nil {
+			patch["upstream"] = *in.Upstream
+		}
+		return st.SetConfig(patch)
 	})
-	add(s, "proxy_upstream_clear", "Remove the upstream proxy and return to direct egress.", func(struct{}) (any, error) { return p.ClearUpstreamResult() })
-	add(s, "proxy_upstream_get", "Report the current upstream proxy configuration.", func(struct{}) (any, error) { return p.UpstreamState(), nil })
 
 	add(s, "coverage_start", "Enable block-level coverage on the target tab.", func(in tabIn) (any, error) { return b.CoverageStart(in.BrowserID, in.TabID) })
 	add(s, "coverage_snapshot", "Read per-block hit counts on the target tab without stopping.", func(in tabIn) (any, error) { return b.CoverageSnapshot(in.BrowserID, in.TabID) })
@@ -619,16 +638,16 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return r.Enable(kind, value)
 	})
-	addCtx(s, &mcp.Tool{Name: "fas_guess", Description: "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Sends traffic direct, never through the proxy."}, func(ctx context.Context, in struct {
+	addCtx(s, &mcp.Tool{Name: "fas_guess", Description: "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Bypasses odda's capture proxy (uses session upstream when configured, otherwise dials direct)."}, func(ctx context.Context, in struct {
 		FlowID        string   `json:"flow_id" jsonschema:"ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
 		Where         string   `json:"where" jsonschema:"which surface to guess: url, body, cookies, or headers"`
 		Wordlists     []string `json:"wordlists,omitempty" jsonschema:"paths to wordlist files, one parameter name per line, added to the candidate pool"`
 		MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"cap on the candidate pool; 0 means uncapped"`
-		Insecure      bool     `json:"insecure,omitempty" jsonschema:"skip TLS verification when replaying"`
-		Proxy         string   `json:"proxy,omitempty" jsonschema:"outbound proxy URL for the replay, e.g. http://127.0.0.1:8080; default dials the target direct"`
+		Insecure      *bool    `json:"insecure,omitempty" jsonschema:"override session insecure setting for TLS verification when replaying"`
 		DelayMs       int      `json:"delay_ms,omitempty" jsonschema:"pause between requests in milliseconds"`
 	}) (any, error) {
-		res, err := st.FAS.Guess(ctx, fas.GuessInput{FlowID: in.FlowID, Where: in.Where, Wordlists: in.Wordlists, MaxCandidates: in.MaxCandidates, Insecure: in.Insecure, ProxyURL: in.Proxy, DelayMs: in.DelayMs})
+		cfg := st.GetConfig()
+		res, err := st.FAS.Guess(ctx, fas.GuessInput{FlowID: in.FlowID, Where: in.Where, Wordlists: in.Wordlists, MaxCandidates: in.MaxCandidates, Insecure: flagOr(in.Insecure, cfg.Insecure), ProxyURL: cfg.Upstream, DelayMs: in.DelayMs})
 		if err != nil {
 			return nil, err
 		}
@@ -696,6 +715,12 @@ func contains(list []string, v string) bool {
 }
 
 func flag(b *bool) bool { return b != nil && *b }
+func flagOr(b *bool, def bool) bool {
+	if b != nil {
+		return *b
+	}
+	return def
+}
 func str(s *string) string {
 	if s == nil {
 		return ""

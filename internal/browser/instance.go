@@ -41,7 +41,7 @@ type displayHandle interface {
 	Close() error
 }
 
-// See ADR-0042.
+// See ADR-0063.
 type instance struct {
 	mu                   sync.Mutex
 	browserID            string
@@ -80,7 +80,7 @@ func newInstance(browserID string, ctx Context, disp displayHandle, proxyURL, da
 	return in
 }
 
-// See ADR-0042.
+// See ADR-0063.
 func (in *instance) enter() {
 	in.mu.Lock()
 	in.lastUsed = time.Now()

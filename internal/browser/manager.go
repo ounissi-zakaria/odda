@@ -1,4 +1,4 @@
-// See ADR-0042.
+// See ADR-0063.
 package browser
 
 import (
@@ -27,18 +27,20 @@ type ProxyLister interface {
 }
 
 type Manager struct {
-	cfgHome    string
-	cfg        config.Config
-	drv        Driver
-	proxy      ProxyLister
-	dataDir    string
-	newDisplay func() (displayHandle, error)
-	ctx        context.Context
-	cancel     context.CancelFunc
-	mu         sync.Mutex
-	instances  map[string]*instance
-	order      []string
-	opening    map[string]bool
+	cfgHome      string
+	cfg          config.Config
+	staleTimeout time.Duration
+	reaperWake   chan struct{}
+	drv          Driver
+	proxy        ProxyLister
+	dataDir      string
+	newDisplay   func() (displayHandle, error)
+	ctx          context.Context
+	cancel       context.CancelFunc
+	mu           sync.Mutex
+	instances    map[string]*instance
+	order        []string
+	opening      map[string]bool
 }
 
 func newManager(cfgHome string, cfg config.Config, drv Driver, proxy ProxyLister, dataDir string) *Manager {
@@ -49,13 +51,56 @@ func newManager(cfgHome string, cfg config.Config, drv Driver, proxy ProxyLister
 	if abs, err := filepath.Abs(cfgHome); err == nil {
 		cfgHome = abs
 	}
-	return &Manager{
-		cfgHome: cfgHome, cfg: cfg, drv: drv, proxy: proxy, dataDir: dataDir,
+	m := &Manager{
+		cfgHome: cfgHome, cfg: cfg, staleTimeout: time.Duration(cfg.StaleBrowserTimeout) * time.Second,
+		reaperWake: make(chan struct{}, 1),
+		drv:        drv, proxy: proxy, dataDir: dataDir,
 		ctx: ctx, cancel: cancel, instances: map[string]*instance{}, opening: map[string]bool{},
-		newDisplay: func() (displayHandle, error) {
-			return display.New(cfg.VNCBind, display.ScreenWidth, display.ScreenHeight)
-		},
 	}
+	m.newDisplay = func() (displayHandle, error) {
+		return display.New(m.vncBind(), display.ScreenWidth, display.ScreenHeight)
+	}
+	return m
+}
+
+func (m *Manager) vncBind() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cfg.VNCBind
+}
+
+func (m *Manager) getStaleTimeout() time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.staleTimeout
+}
+
+func (m *Manager) wakeReaper() {
+	select {
+	case m.reaperWake <- struct{}{}:
+	default:
+	}
+}
+
+func (m *Manager) setStaleTimeout(d time.Duration) {
+	m.mu.Lock()
+	m.staleTimeout = d
+	m.mu.Unlock()
+	m.wakeReaper()
+}
+
+func (m *Manager) UpdateConfig(cfg config.Config) {
+	m.mu.Lock()
+	m.cfg = cfg
+	m.staleTimeout = time.Duration(cfg.StaleBrowserTimeout) * time.Second
+	m.mu.Unlock()
+	m.wakeReaper()
+}
+
+func (m *Manager) OpenCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.instances) + len(m.opening)
 }
 
 // See ADR-0030.
@@ -125,7 +170,7 @@ func (m *Manager) ListBrowsers() []map[string]any {
 	return rows
 }
 
-// See ADR-0042.
+// See ADR-0063.
 func (m *Manager) CloseAll() {
 	m.cancel()
 	_, insts := m.liveInstances()
@@ -154,9 +199,20 @@ func (m *Manager) unlisten(proxyURL string) {
 	}
 }
 
-// See ADR-0042.
-func (m *Manager) RunStaleReaper(ctx context.Context, timeout time.Duration) {
+// See ADR-0063.
+func (m *Manager) RunStaleReaper(ctx context.Context) {
 	for {
+		timeout := m.getStaleTimeout()
+		if timeout <= 0 {
+			select {
+			case <-m.reaperWake:
+				continue
+			case <-ctx.Done():
+				return
+			case <-m.ctx.Done():
+				return
+			}
+		}
 		now := time.Now()
 		ids, insts := m.liveInstances()
 		for i, id := range ids {
@@ -188,11 +244,21 @@ func (m *Manager) RunStaleReaper(ctx context.Context, timeout time.Duration) {
 		if delay < 0 {
 			delay = 0
 		}
+		timer := time.NewTimer(delay)
 		select {
-		case <-time.After(delay):
+		case <-timer.C:
+		case <-m.reaperWake:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		case <-ctx.Done():
+			timer.Stop()
 			return
 		case <-m.ctx.Done():
+			timer.Stop()
 			return
 		}
 	}
@@ -219,7 +285,7 @@ func (m *Manager) requireInstance(browserID string) (*instance, error) {
 	return inst, nil
 }
 
-// See ADR-0042.
+// See ADR-0063.
 func withInstance[T any](m *Manager, browserID string, fn func(*instance) (T, error)) (T, error) {
 	inst, err := m.requireInstance(browserID)
 	if err != nil {

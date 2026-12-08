@@ -1,9 +1,11 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -14,15 +16,64 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/paths"
 )
 
-// See ADR-0042.
+// See ADR-0062, ADR-0063.
 
 type Config struct {
 	MaxBrowsers         int
 	StaleBrowserTimeout int
 	VNCBind             string
+	Insecure            bool
+	Upstream            string
 }
 
 func Defaults() Config { return Config{MaxBrowsers: 3, StaleBrowserTimeout: 0, VNCBind: "127.0.0.1"} }
+
+func (c Config) Map() map[string]any {
+	return map[string]any{
+		"max_browsers":          c.MaxBrowsers,
+		"stale_browser_timeout": c.StaleBrowserTimeout,
+		"vnc_bind":              c.VNCBind,
+		"insecure":              c.Insecure,
+		"upstream":              RedactUpstream(c.Upstream),
+	}
+}
+
+func ParseUpstream(raw string) (*url.URL, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if !strings.Contains(raw, "://") {
+		return nil, fmt.Errorf("upstream URL %s must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)", repr(raw))
+	}
+	scheme := strings.ToLower(strings.SplitN(raw, "://", 2)[0])
+	if scheme != "http" && scheme != "https" {
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %s: only http:// and https:// upstreams are supported (no SOCKS)", repr(scheme))
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return nil, fmt.Errorf("invalid upstream proxy URL %s", repr(raw))
+	}
+	return u, nil
+}
+
+func RedactUpstream(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	return u.Redacted()
+}
+
+func UpstreamBasicAuth(u *url.URL) string {
+	if u == nil || u.User == nil {
+		return ""
+	}
+	pass, _ := u.User.Password()
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pass))
+}
 
 var ErrConfig = errors.New("config error")
 
@@ -50,23 +101,78 @@ func repr(v any) string {
 }
 
 func validate(key string, value any, source string) (any, error) {
+	prefix := ""
+	if source != "" {
+		prefix = source + ": "
+	}
 	switch key {
 	case "max_browsers", "stale_browser_timeout":
 		n, ok := value.(int64)
 		if !ok || n < 0 {
-			return 0, &ConfigError{fmt.Sprintf("%s: %s must be a non-negative integer, got %s", source, repr(key), repr(value))}
+			return 0, &ConfigError{fmt.Sprintf("%s%s must be a non-negative integer, got %s", prefix, repr(key), repr(value))}
 		}
 		return int(n), nil
 	case "vnc_bind":
 		s, ok := value.(string)
 		if !ok || net.ParseIP(s) == nil {
-			return "", &ConfigError{fmt.Sprintf("%s: %s must be an IP address literal (e.g. \"127.0.0.1\"), got %s", source, repr(key), repr(value))}
+			return "", &ConfigError{fmt.Sprintf("%s%s must be an IP address literal (e.g. \"127.0.0.1\"), got %s", prefix, repr(key), repr(value))}
+		}
+		return s, nil
+	case "insecure":
+		b, ok := value.(bool)
+		if !ok {
+			return false, &ConfigError{fmt.Sprintf("%s%s must be a boolean, got %s", prefix, repr(key), repr(value))}
+		}
+		return b, nil
+	case "upstream":
+		s, ok := value.(string)
+		if !ok {
+			return "", &ConfigError{fmt.Sprintf("%s%s must be a string, got %s", prefix, repr(key), repr(value))}
+		}
+		if _, err := ParseUpstream(s); err != nil {
+			return "", &ConfigError{fmt.Sprintf("%s%s: %s", prefix, repr(key), err.Error())}
 		}
 		return s, nil
 	}
-	keys := []string{"max_browsers", "stale_browser_timeout", "vnc_bind"}
+	keys := []string{"insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
 	sort.Strings(keys)
-	return nil, &ConfigError{fmt.Sprintf("%s: unknown config key %s; valid keys: %s", source, repr(key), strings.Join(keys, ", "))}
+	return nil, &ConfigError{fmt.Sprintf("%sunknown config key %s; valid keys: %s", prefix, repr(key), strings.Join(keys, ", "))}
+}
+
+func applyKey(cfg *Config, key string, raw any, source string) error {
+	v, err := validate(key, raw, source)
+	if err != nil {
+		return err
+	}
+	switch key {
+	case "max_browsers":
+		cfg.MaxBrowsers = v.(int)
+	case "stale_browser_timeout":
+		cfg.StaleBrowserTimeout = v.(int)
+	case "vnc_bind":
+		cfg.VNCBind = v.(string)
+	case "insecure":
+		cfg.Insecure = v.(bool)
+	case "upstream":
+		cfg.Upstream = v.(string)
+	}
+	return nil
+}
+
+func Apply(base Config, overrides Overrides, source string) (Config, error) {
+	next := base
+	for key, raw := range overrides {
+		if raw == nil {
+			continue
+		}
+		if n, ok := raw.(int); ok {
+			raw = int64(n)
+		}
+		if err := applyKey(&next, key, raw, source); err != nil {
+			return base, err
+		}
+	}
+	return next, nil
 }
 
 type Overrides map[string]any
@@ -79,18 +185,13 @@ func Load(overrides Overrides, globalPath, projectPath string) (Config, error) {
 		projectPath = paths.ProjectDataDir() + string(os.PathSeparator) + paths.ConfigFileName
 	}
 	cfg := Defaults()
-	values := map[string]any{}
 	for _, path := range []string{globalPath, projectPath} {
 		table, err := readTOML(path)
 		if err != nil {
 			return cfg, err
 		}
-		for key, raw := range table {
-			v, err := validate(key, raw, path)
-			if err != nil {
-				return cfg, err
-			}
-			values[key] = v
+		if cfg, err = Apply(cfg, Overrides(table), path); err != nil {
+			return cfg, err
 		}
 	}
 	for key, raw := range overrides {
@@ -106,20 +207,9 @@ func Load(overrides Overrides, globalPath, projectPath string) (Config, error) {
 			}
 		}
 		source := "command line flag --" + strings.ReplaceAll(key, "_", "-")
-		v, err := validate(key, raw, source)
-		if err != nil {
+		if err := applyKey(&cfg, key, raw, source); err != nil {
 			return cfg, err
 		}
-		values[key] = v
-	}
-	if v, ok := values["max_browsers"]; ok {
-		cfg.MaxBrowsers = v.(int)
-	}
-	if v, ok := values["stale_browser_timeout"]; ok {
-		cfg.StaleBrowserTimeout = v.(int)
-	}
-	if v, ok := values["vnc_bind"]; ok {
-		cfg.VNCBind = v.(string)
 	}
 	return cfg, nil
 }

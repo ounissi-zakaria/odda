@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0024, ADR-0050, ADR-0041.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0062, ADR-0063.
 package proxy
 
 import (
@@ -449,7 +449,7 @@ func (cc *clientConn) originFor(t originTarget) (originConn, error) {
 }
 
 func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
-	up := cc.p.upstream()
+	up, insecure := cc.p.networkConfig()
 	if t.scheme == "http" {
 		via := up
 		o := newH1Origin(cc.p, up, via, t, false)
@@ -458,7 +458,7 @@ func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
 	var tconn net.Conn
 	var alpn string
 	err := cc.watch(func(ctx context.Context) error {
-		tc, a, err := tlsDial(ctx, up, t, true)
+		tc, a, err := tlsDial(ctx, up, insecure, t, true)
 		tconn, alpn = tc, a
 		return err
 	})
@@ -469,23 +469,24 @@ func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
 }
 
 func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, t originTarget) originConn {
+	up, _ := cc.p.networkConfig()
 	if alpn != "h2" {
-		o := newH1Origin(cc.p, cc.p.upstream(), nil, t, true)
+		o := newH1Origin(cc.p, up, nil, t, true)
 		o.conn.Store(connRef{tconn})
 		o.br = bufio.NewReader(tconn)
 		return o
 	}
-	return &h2Origin{p: cc.p, up: cc.p.upstream(), target: t, addr_: t.dialAddr(), first: tconn, firstALPN: alpn}
+	return &h2Origin{p: cc.p, up: up, target: t, addr_: t.dialAddr(), first: tconn, firstALPN: alpn}
 }
 
 func (cc *clientConn) handleConnect(req *httpx.Request) {
 	host, port := httpx.SplitHostPort(req.Target, 443)
 	req.Host, req.Port = host, port
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-	up := cc.p.upstream()
+	up, insecure := cc.p.networkConfig()
 	var conn net.Conn
 	err := cc.watch(func(ctx context.Context) error {
-		c, err := dialTarget(ctx, up, host, port)
+		c, err := dialTarget(ctx, up, insecure, host, port)
 		conn = c
 		return err
 	})
@@ -545,7 +546,7 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	var tconn net.Conn
 	var alpn string
 	err = cc.watch(func(ctx context.Context) error {
-		t, a, err := tlsHandshake(ctx, conn, sniHost, true)
+		t, a, err := tlsHandshake(ctx, conn, sniHost, true, insecure)
 		tconn, alpn = t, a
 		return err
 	})

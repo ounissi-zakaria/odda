@@ -1,4 +1,4 @@
-// See ADR-0007.
+// See ADR-0059.
 package proxy
 
 import (

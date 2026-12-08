@@ -15,12 +15,16 @@ _Avoid_: server instance, odda server, daemon
 ## Storage locations
 
 **Data dir**:
-`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `objects/`, `requests/`, `browsers/`, `rules/`, `proxy-scripts/`, `scanner/`, `fas/`, plus the operator-written project `config.toml` (one level of session configuration). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`proxy_url`) and `odda://version` reads never create it.
+`.odda/` under the MCP process's working directory — holds persisted project state: `flows/`, `objects/`, `requests/`, `browsers/`, `rules/`, `proxy-scripts/`, `scanner/`, `fas/`, plus the operator-written project `config.toml` (the project level of **Session configuration**). Created lazily on the first state-producing call (browser open, request clone, etc.), not when the session starts; the operator may place `config.toml` beforehand. Absent until odda is actually used; read-only calls (`proxy_url`, `config_get`) and `odda://version` reads never create it.
 _Avoid_: project dir, state dir, .odda dir
 
 **Config home**:
-The machine-global state root of odda: `~/.config/odda`, unless the `ODDA_CONFIG_HOME` environment variable redirects it. Holds the Base profile, the Global rules dir, and the global `config.toml` (the machine-wide level of session configuration) — shared by every project and MCP session on the machine.
+The machine-global state root of odda: `~/.config/odda`, unless the `ODDA_CONFIG_HOME` environment variable redirects it. Holds the Base profile, the Global rules dir, and the global `config.toml` (the machine-wide level of **Session configuration**) — shared by every project and MCP session on the machine.
 _Avoid_: config dir, odda home, global dir
+
+**Session configuration**:
+The five settings governing one MCP session — `max_browsers`, `stale_browser_timeout`, `vnc_bind`, `insecure`, and `upstream` — resolved across four levels in ascending precedence: Config home `config.toml`, Data dir `config.toml`, `odda mcp` CLI flags, and ephemeral runtime overrides via `config_set` (never written back to disk).
+_Avoid_: runtime options, server settings, preferences
 
 **Flow**:
 One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. A 101 WebSocket handshake is a Flow too — whether proxied or opened directly by single-name `request_send` — its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
@@ -251,7 +255,7 @@ Any URL or path reference found in captured content.
 _Avoid_: endpoint, hidden path, route
 
 **Guess run**:
-One execution of the guess tool against one captured Flow. Its sends dial direct, bypassing the proxy, and are recorded in the Store, never as Flows.
+One execution of the guess tool against one captured Flow. Its sends bypass odda's capture proxy (dialing direct, or through the configured `upstream` when set) and are recorded in the Store, never as Flows.
 _Avoid_: attack, scan, brute force
 
 **Canary**:

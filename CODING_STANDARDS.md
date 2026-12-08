@@ -16,7 +16,10 @@ repo access.
   so the first line alone names the arguments; it is generated, never written.
 - Constraints live in the error that fires, with the fix — not in the
   description. Describe what exists, never what to do: no "prefer X", no
-  workflows, no usage recipes.
+  workflows, no usage recipes. The one exception is explicit
+  operator-permission guardrails on destructive or host-impacting tool
+  parameters (e.g. warning the agent not to change host-resource or
+  network-bind settings without user permission).
 - Server instructions carry the session mental model only (capture invariant,
   `flows.jsonl` index, body decode semantics, browser/tab addressing), phrased
   as what exists.

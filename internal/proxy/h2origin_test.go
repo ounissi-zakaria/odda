@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0024, ADR-0041.
+// See ADR-0012, ADR-0041, ADR-0062, ADR-0063.
 package proxy
 
 import (
@@ -531,7 +531,7 @@ func TestUpstreamChainOverH2(t *testing.T) {
 	logPath := t.TempDir() + "/forward.jsonl"
 	fp := testfix.ForwardProxy(t, logPath, "")
 	rig := newRig(t, nil)
-	if err := rig.p.SetUpstream("http://127.0.0.1:"+strconv.Itoa(fp.Port), ""); err != nil {
+	if _, _, err := rig.p.ApplyNetworkConfig(true, "http://127.0.0.1:"+strconv.Itoa(fp.Port)); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := get(t, proxyClient(t, rig.p.URL(), true), dyn.TLSBase()+"/a?body=up-h2")

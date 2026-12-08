@@ -1,15 +1,17 @@
 package e2e
 
-// See ADR-0042.
+// See ADR-0062, ADR-0063.
 
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/config"
+	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
 func loadFrom(t *testing.T, overrides config.Overrides, dir, global, project string) config.Config {
@@ -35,7 +37,7 @@ func TestConfigDefaultsWhenNoConfigExists(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	cfg := loadFrom(t, nil, dir, "global.toml", "project.toml")
-	if cfg.MaxBrowsers != 3 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "127.0.0.1" {
+	if cfg.MaxBrowsers != 3 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "127.0.0.1" || cfg.Insecure || cfg.Upstream != "" {
 		t.Fatalf("%+v", cfg)
 	}
 }
@@ -274,5 +276,89 @@ func TestStaleCloseSparesAnInFlightCall(t *testing.T) {
 	}
 	if state := waitClosed(h, bid, 10*time.Second); state != "closed" {
 		t.Fatalf("state = %q", state)
+	}
+}
+
+func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
+	t.Parallel()
+	h := StartStrict(t)
+	dyn := e2efix.DynServer(t)
+	cfg := asMap(h.Call("config_get", map[string]any{}))
+	if cfg["insecure"] != false || cfg["upstream"] != "" {
+		t.Fatalf("initial config_get = %v", cfg)
+	}
+	r := e2efix.Curl(t, dyn.TLSBase()+"/?body=strict-default", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout == "200" {
+		t.Fatalf("self-signed origin succeeded under default verify mode: %+v", r)
+	}
+	res := asMap(h.Call("config_set", map[string]any{"insecure": true}))
+	if res["insecure"] != true || !strings.Contains(asStr(res["note"]), "open connections were closed") {
+		t.Fatalf("config_set insecure=true: %v", res)
+	}
+	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=insecure-flipped", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout != "200" {
+		t.Fatalf("self-signed origin failed after insecure=true: %+v", r)
+	}
+	res = asMap(h.Call("config_set", map[string]any{"insecure": false}))
+	if res["insecure"] != false || !strings.Contains(asStr(res["note"]), "open connections were closed") {
+		t.Fatalf("config_set insecure=false: %v", res)
+	}
+	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=strict-restored", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout == "200" {
+		t.Fatalf("self-signed origin succeeded after restoring verify mode: %+v", r)
+	}
+}
+
+func TestConfigSetLiveSessionAndValidation(t *testing.T) {
+	t.Parallel()
+	h := StartWithConfig(t, "max_browsers = 1\nstale_browser_timeout = 0\n")
+	if err := h.CallErr("config_set", map[string]any{}); !strings.Contains(err, "at least one config key") {
+		t.Fatalf("empty config_set = %q", err)
+	}
+	if err := h.CallErr("config_set", map[string]any{"max_browsers": 5, "upstream": "socks5://127.0.0.1:1080"}); !strings.Contains(err, "unsupported upstream proxy scheme") {
+		t.Fatalf("bad batch = %q", err)
+	}
+	if got := asMap(h.Call("config_get", map[string]any{})); asInt(got["max_browsers"]) != 1 {
+		t.Fatalf("failed config_set partially applied: %v", got)
+	}
+	bid, _ := h.OpenBrowser()
+	res := asMap(h.Call("config_set", map[string]any{"max_browsers": 2, "vnc_bind": "127.0.0.2"}))
+	if asInt(res["max_browsers"]) != 2 || res["vnc_bind"] != "127.0.0.2" || !strings.Contains(asStr(res["note"]), "newly opened browsers") {
+		t.Fatalf("live browser config_set = %v", res)
+	}
+	bid2, _ := h.OpenBrowser()
+	for _, row := range asList(h.Call("browser_list", map[string]any{})) {
+		m := asMap(row)
+		if asStr(m["browser_id"]) == bid2 && !strings.HasPrefix(asStr(m["novnc_url"]), "http://127.0.0.2:") {
+			t.Fatalf("new browser did not use updated vnc_bind: %v", m)
+		}
+	}
+	h.Call("config_set", map[string]any{"stale_browser_timeout": 1})
+	if state := waitClosed(h, bid, 6*time.Second); state != "closed" {
+		t.Fatalf("live stale_browser_timeout did not close %s: %q", bid, state)
+	}
+	if state := waitClosed(h, bid2, 6*time.Second); state != "closed" {
+		t.Fatalf("live stale_browser_timeout did not close %s: %q", bid2, state)
+	}
+}
+
+func TestCLIFlagsInsecureAndUpstreamOverrideFiles(t *testing.T) {
+	t.Parallel()
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := e2efix.ForwardProxy(t, logPath, "me:secret")
+	upURL := "http://me:secret@127.0.0.1:" + strconv.Itoa(fp.Port)
+	dataDir := seedProjectConfig(t, "insecure = false\nupstream = \"\"\n")
+	h := StartSubprocess(t, dataDir, "--insecure", "--upstream", upURL)
+	cfg := asMap(h.Call("config_get", map[string]any{}))
+	if cfg["insecure"] != true || cfg["upstream"] != "http://me:xxxxx@127.0.0.1:"+strconv.Itoa(fp.Port) {
+		t.Fatalf("CLI config_get = %v", cfg)
+	}
+	dyn := e2efix.DynServer(t)
+	r := e2efix.Curl(t, dyn.TLSBase()+"/?body=cli-flags-ok", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout != "200" {
+		t.Fatalf("CLI --insecure/--upstream request failed: %+v", r)
+	}
+	if len(upstreamLog(t, logPath)) == 0 {
+		t.Fatal("traffic did not traverse CLI --upstream")
 	}
 }

@@ -57,6 +57,11 @@ func TestMain(m *testing.M) {
 
 func Start(t *testing.T) *Harness { return StartWithConfig(t, "") }
 
+func StartStrict(t *testing.T) *Harness {
+	t.Helper()
+	return StartOn(t, t.TempDir(), e2efix.TempConfigHome(t))
+}
+
 func StartWithConfig(t *testing.T, toml string) *Harness {
 	t.Helper()
 	dataDir := t.TempDir()
@@ -64,7 +69,9 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 		os.MkdirAll(filepath.Join(dataDir, ".odda"), 0o755)
 		os.WriteFile(filepath.Join(dataDir, ".odda", "config.toml"), []byte(toml), 0o644)
 	}
-	return StartOn(t, dataDir, e2efix.TempConfigHome(t))
+	cfgHome := e2efix.TempConfigHome(t)
+	os.WriteFile(filepath.Join(cfgHome, "config.toml"), []byte("insecure = true\n"), 0o644)
+	return StartOn(t, dataDir, cfgHome)
 }
 
 func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
