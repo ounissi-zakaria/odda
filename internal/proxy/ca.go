@@ -58,7 +58,7 @@ func loadAuthority(dir string) (*authority, error) {
 }
 
 func generateCA() (crtPEM, keyPEM []byte, err error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -124,7 +124,7 @@ func (a *authority) leafFor(host string) (*tls.Certificate, error) {
 	if leaf, ok := a.leafs[host]; ok {
 		return leaf, nil
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, err
 	}

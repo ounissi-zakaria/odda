@@ -4,6 +4,8 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -910,9 +912,20 @@ func TestCARootHoldsGeneratedCA(t *testing.T) {
 	}
 	block, _ := pem.Decode(crtPEM)
 	cert, err := x509.ParseCertificate(block.Bytes)
+	assertP384 := func(label string, pub any) {
+		t.Helper()
+		ec, ok := pub.(*ecdsa.PublicKey)
+		if !ok {
+			t.Fatalf("%s key = %T, want ECDSA P-384", label, pub)
+		}
+		if ec.Curve != elliptic.P384() {
+			t.Fatalf("%s curve = %s, want P-384", label, ec.Curve.Params().Name)
+		}
+	}
 	if err != nil || !cert.IsCA {
 		t.Fatalf("ca.crt: %v", err)
 	}
+	assertP384("ca.crt", cert.PublicKey)
 	if kb, _ := pem.Decode(keyPEM); kb == nil || kb.Type != "PRIVATE KEY" {
 		t.Fatalf("ca.key: %q", keyPEM)
 	}
@@ -928,6 +941,7 @@ func TestCARootHoldsGeneratedCA(t *testing.T) {
 	if err != nil || len(leaf.Certificate) != 2 {
 		t.Fatalf("leaf: %v", err)
 	}
+	assertP384("leaf", leaf.Leaf.PublicKey)
 	if _, err := leaf.Leaf.Verify(x509.VerifyOptions{Roots: x509.NewCertPool()}); err == nil {
 		t.Fatal("leaf verified without the CA")
 	}

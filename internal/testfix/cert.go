@@ -26,7 +26,7 @@ type certPair struct {
 var sharedCert = sync.OnceValue(generateCert)
 
 func generateCert() certPair {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		panic(err)
 	}
