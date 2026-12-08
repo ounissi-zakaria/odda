@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -409,5 +410,132 @@ func TestWrappersMatchPythonGolden(t *testing.T) {
 		if got := pyjson.Repr(in); got != want.Repr[k] {
 			t.Errorf("pyjson.Repr(%q) = %s, python %s", in, got, want.Repr[k])
 		}
+	}
+}
+
+func TestDisablePasskeysUserscript(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not on PATH")
+	}
+	script, err := defaultScripts.ReadFile("default/disable-passkeys.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const src = process.env.SCRIPT;
+
+function makeRealm({ withCaps = true, withCreds = true } = {}) {
+  const calls = [];
+  class CredentialsContainer {}
+  CredentialsContainer.prototype.create = function (opts) {
+    calls.push(['create', opts]);
+    return Promise.resolve('native-create');
+  };
+  CredentialsContainer.prototype.get = function (opts) {
+    calls.push(['get', opts]);
+    return Promise.resolve('native-get');
+  };
+  function PublicKeyCredential() {}
+  PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = () => Promise.resolve(true);
+  PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(true);
+  if (withCaps) {
+    PublicKeyCredential.getClientCapabilities = () => Promise.resolve({
+      conditionalCreate: true,
+      conditionalGet: true,
+      hybridTransport: true,
+      passkeyPlatformAuthenticator: true,
+      userVerifyingPlatformAuthenticator: true,
+      relatedOrigins: true,
+    });
+  }
+  const sandbox = {
+    DOMException,
+    AbortController,
+    Promise,
+    Object,
+    Symbol,
+  };
+  if (withCreds) {
+    sandbox.PublicKeyCredential = PublicKeyCredential;
+    sandbox.CredentialsContainer = CredentialsContainer;
+    sandbox.navigator = { credentials: new CredentialsContainer() };
+  }
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  return { sandbox, calls };
+}
+
+(async () => {
+  const { sandbox, calls } = makeRealm();
+  vm.runInContext(src, sandbox);
+  vm.runInContext(src, sandbox);
+
+  assert.equal(await sandbox.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(), false);
+  assert.equal(await sandbox.PublicKeyCredential.isConditionalMediationAvailable(), false);
+  const caps = await sandbox.PublicKeyCredential.getClientCapabilities();
+  assert.deepEqual({ ...caps }, {
+    conditionalCreate: false,
+    conditionalGet: false,
+    hybridTransport: false,
+    passkeyPlatformAuthenticator: false,
+    userVerifyingPlatformAuthenticator: false,
+    relatedOrigins: true,
+  });
+
+  await assert.rejects(
+    () => sandbox.navigator.credentials.create({ publicKey: { challenge: new Uint8Array(1) } }),
+    (e) => e instanceof DOMException && e.name === 'NotAllowedError',
+  );
+  await assert.rejects(
+    () => sandbox.navigator.credentials.get({ publicKey: { challenge: new Uint8Array(1) } }),
+    (e) => e instanceof DOMException && e.name === 'NotAllowedError',
+  );
+
+  const preAborted = new AbortController();
+  preAborted.abort('custom-abort');
+  await assert.rejects(
+    () => sandbox.navigator.credentials.get({ publicKey: {}, signal: preAborted.signal }),
+    (e) => e === 'custom-abort',
+  );
+
+  const condCtrl = new AbortController();
+  let condSettled = false;
+  const condPromise = sandbox.navigator.credentials.get({
+    publicKey: { challenge: new Uint8Array(1) },
+    mediation: 'conditional',
+    signal: condCtrl.signal,
+  }).then(
+    () => { condSettled = true; },
+    (e) => { condSettled = true; throw e; },
+  );
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(condSettled, false);
+  condCtrl.abort();
+  await assert.rejects(() => condPromise, (e) => e instanceof DOMException && e.name === 'AbortError');
+
+  assert.equal(await sandbox.navigator.credentials.create({ password: { id: 'u' } }), 'native-create');
+  assert.equal(await sandbox.navigator.credentials.get({ password: true }), 'native-get');
+  assert.equal(await sandbox.navigator.credentials.get(), 'native-get');
+  assert.equal(calls.length, 3);
+
+  const noCaps = makeRealm({ withCaps: false });
+  vm.runInContext(src, noCaps.sandbox);
+  assert.equal(await noCaps.sandbox.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(), false);
+  assert.equal(noCaps.sandbox.PublicKeyCredential.getClientCapabilities, undefined);
+
+  const insecure = makeRealm({ withCreds: false });
+  vm.runInContext(src, insecure.sandbox);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+`
+	cmd := exec.Command(nodePath, "-e", harness)
+	cmd.Env = append(os.Environ(), "SCRIPT="+string(script))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("disable-passkeys.js test failed: %v\n%s", err, out)
 	}
 }

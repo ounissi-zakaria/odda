@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html>
+<head><title>Passkeys Iframe</title></head>
+<body>
+<button id="iframe-signin-btn">Iframe passkey signin</button>
+<script>
+document.getElementById('iframe-signin-btn').addEventListener('click', async () => {
+  try {
+    await navigator.credentials.get({
+      publicKey: {
+        challenge: new Uint8Array(16),
+        rpId: location.hostname,
+      },
+    });
+    window.parent.__iframeGetError = 'resolved';
+  } catch (e) {
+    window.parent.__iframeGetError = e.name;
+  }
+});
+window.parent.__iframeReady = true;
+</script>
+</body>
+</html>

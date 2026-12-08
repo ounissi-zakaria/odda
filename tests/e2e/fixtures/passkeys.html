@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head><title>Passkeys Test</title></head>
+<body>
+<button id="signup-btn">Sign up with passkey</button>
+<button id="signin-btn">Sign in with passkey</button>
+<div id="fallback"></div>
+<iframe id="auth-frame" src="passkeys-inner.html"></iframe>
+<script>
+document.getElementById('signup-btn').addEventListener('click', async () => {
+  try {
+    await navigator.credentials.create({
+      publicKey: {
+        challenge: new Uint8Array(16),
+        rp: { id: location.hostname, name: 'Test' },
+        user: { id: new Uint8Array(16), name: 'alice', displayName: 'Alice' },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      },
+    });
+    window.__createError = 'resolved';
+  } catch (e) {
+    window.__createError = e.name;
+    document.getElementById('fallback').textContent = 'Password signup fallback';
+  }
+});
+
+document.getElementById('signin-btn').addEventListener('click', async () => {
+  try {
+    await navigator.credentials.get({
+      publicKey: {
+        challenge: new Uint8Array(16),
+        rpId: location.hostname,
+      },
+    });
+    window.__getError = 'resolved';
+  } catch (e) {
+    window.__getError = e.name;
+    document.getElementById('fallback').textContent = 'Password signin fallback';
+  }
+});
+</script>
+</body>
+</html>
