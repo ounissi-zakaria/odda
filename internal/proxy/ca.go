@@ -113,6 +113,8 @@ func (a *authority) parse(crtPEM, keyPEM []byte) error {
 
 func (p *Proxy) CASPKIHash() string { return p.ca.spkiHash() }
 
+func (p *Proxy) CACertPath() string { return filepath.Join(p.ca.dir, "ca.crt") }
+
 func (a *authority) spkiHash() string {
 	sum := sha256.Sum256(a.ca.RawSubjectPublicKeyInfo)
 	return base64.StdEncoding.EncodeToString(sum[:])

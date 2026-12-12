@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
 func TestToolsListExposesTheFrozenSurface(t *testing.T) {
@@ -85,6 +89,34 @@ func TestVersionAndProxyURLAreReadOnly(t *testing.T) {
 	if cfg["vnc_bind"] != "127.0.0.1" {
 		t.Fatalf("config_get %v", cfg)
 	}
+}
+
+func TestProxyURLDescriptionPointsToWorkingCACert(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	res, err := h.session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var desc string
+	for _, tool := range res.Tools {
+		if tool.Name == "proxy_url" {
+			desc = tool.Description
+		}
+	}
+	wantCert := filepath.Join(h.CfgHome, "ca", "ca.crt")
+	if !strings.Contains(desc, wantCert) {
+		t.Fatalf("proxy_url description %q does not contain %q", desc, wantCert)
+	}
+	dyn := e2efix.DynServer(t)
+	out, err := exec.Command("curl", "-sS", "--max-time", "30", "-x", h.ProxyURL(), "--cacert", wantCert, dyn.TLSBase()+"/?body=ca-verified").CombinedOutput()
+	if err != nil {
+		t.Fatalf("curl with --cacert failed: %v\n%s", err, out)
+	}
+	if string(out) != "ca-verified" {
+		t.Fatalf("curl body = %q, want %q", out, "ca-verified")
+	}
+	h.WaitFlow("ca-verified")
 }
 
 func TestToolErrorsCarryMessagesVerbatim(t *testing.T) {

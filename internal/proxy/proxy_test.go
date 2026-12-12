@@ -990,7 +990,10 @@ func TestCARootHoldsGeneratedCA(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Close()
-	crtPEM, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	if got, want := p.CACertPath(), filepath.Join(dir, "ca.crt"); got != want {
+		t.Fatalf("CACertPath() = %q, want %q", got, want)
+	}
+	crtPEM, err := os.ReadFile(p.CACertPath())
 	if err != nil {
 		t.Fatal(err)
 	}

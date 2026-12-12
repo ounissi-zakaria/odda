@@ -449,7 +449,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return st.WS.CloseSocket(ctx, in.FlowID, code, str(in.Reason))
 	})
-	add(s, "proxy_url", "Return the HTTP proxy URL.", func(struct{}) (any, error) { return p.URL(), nil })
+	add(s, "proxy_url", "Return the HTTP proxy URL. The proxy's CA certificate (PEM) is at `"+p.CACertPath()+"`.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "config_get", "Return the effective session configuration (upstream credentials redacted).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
 	add(s, "config_set", "Override session configuration for this MCP session only (never writes config.toml).\n\nChanging insecure or upstream closes open proxy connections so the change takes effect immediately. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n", func(in struct {
 		MaxBrowsers         *int    `json:"max_browsers,omitempty"`
