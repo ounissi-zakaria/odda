@@ -263,6 +263,29 @@ func TestPoolBlacklistsTheRequestsOwnKeysPerSurface(t *testing.T) {
 	}
 }
 
+func TestPoolHeaderModeExcludesHopByHopAndBoringHarvestedHeaders(t *testing.T) {
+	pool := buildPoolCase(poolCase{
+		where:    WhereHeaders,
+		request:  "GET / HTTP/1.1\r\nHost: h.example.com\r\n\r\n",
+		respHead: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\nContent-Length: 0\r\nUpgrade: h2c\r\nTE: trailers\r\nX-Custom-Resp: 1\r\n\r\n",
+		snap: snapshot{
+			words: []string{"Transfer-Encoding", "Keep-Alive", "Proxy-Connection", "TE", "X-Host-Word"},
+			cands: []string{"transfer-encoding", "content-length", "x-cand"},
+		},
+		wordlists: [][]string{{"Transfer-Encoding", "TE", "Connection", "Upgrade", "X-From-WL"}},
+	})
+	for _, banned := range []string{"transfer-encoding", "content-length", "connection", "host", "upgrade", "te", "keep-alive", "proxy-connection"} {
+		if hasName(pool, banned) {
+			t.Fatalf("hop-by-hop/framing header %q must never enter header pool", banned)
+		}
+	}
+	for _, kept := range []string{"x-custom-resp", "x-host-word", "x-cand", "x-from-wl"} {
+		if !hasName(pool, kept) {
+			t.Fatalf("expected non-framing header %q in pool", kept)
+		}
+	}
+}
+
 func TestPoolTruncatesKeysAndWordsButNotWordlistEntries(t *testing.T) {
 	long := strings.Repeat("l", 40)
 	pool := buildPoolCase(poolCase{

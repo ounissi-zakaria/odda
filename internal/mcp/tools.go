@@ -742,7 +742,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return r.Enable(kind, value)
 	})
-	addCtx(s, &mcp.Tool{Name: "fas_guess", Description: "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Bypasses odda's capture proxy (uses session upstream when configured, otherwise dials direct)."}, func(ctx context.Context, in struct {
+	addCtx(s, &mcp.Tool{Name: "fas_guess", Description: "Guess hidden parameters on a captured Flow: replay it with buckets of candidate names and binary-search any differing response down to the single responsible name. Bypasses odda's capture proxy (uses session upstream when configured, otherwise dials direct). Uncapped runs send hundreds of sequential requests and may take several minutes; increase the tool call timeout."}, func(ctx context.Context, in struct {
 		FlowID        string   `json:"flow_id" jsonschema:"ID of a captured Flow, a line in .odda/flows/flows.jsonl"`
 		Where         string   `json:"where" jsonschema:"which surface to guess: url, body, cookies, or headers"`
 		Wordlists     []string `json:"wordlists,omitempty" jsonschema:"paths to wordlist files, one parameter name per line, added to the candidate pool"`

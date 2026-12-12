@@ -593,3 +593,134 @@ func TestRunGuessReachesTargetThroughTestReplayerWithCaptureShape(t *testing.T) 
 		t.Fatalf("server body = %q", body.String())
 	}
 }
+
+func TestGuessIgnores501NotImplemented(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Unsupported") != "" {
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte("not implemented"))
+			return
+		}
+		if r.Header.Get("X-Real") != "" {
+			_, _ = w.Write([]byte("REAL"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	cands := append(names("X-Unsupported", "X-Real"), names(fillers...)...)
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereHeaders, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "X-Real" {
+		t.Fatalf("discovered = %+v", res.discovered)
+	}
+}
+
+func TestGuessSuppressesRepeatedIdentical403WAFBlocks(t *testing.T) {
+	blocked := map[string]bool{"conv": true, "contest": true, "contentTitle": true, "convertmode": true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.URL.Query() {
+			if blocked[name] {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("WAF BLOCKED: " + name))
+				return
+			}
+		}
+		if r.URL.Query().Get("debug") != "" {
+			_, _ = w.Write([]byte("SPECIAL"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	cands := append(names("conv", "contest", "contentTitle", "convertmode", "debug"), names(fillers...)...)
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "debug" {
+		t.Fatalf("discovered = %+v", res.discovered)
+	}
+	if len(res.notes) != 1 || !strings.Contains(res.notes[0], "suppressed 4 candidates returning identical 403 rejection") {
+		t.Fatalf("notes = %v", res.notes)
+	}
+}
+
+func TestGuessKeepsSingleGenuine403Discovery(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("admin") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("admin access required"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	cands := append(names("admin"), names(fillers...)...)
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "admin" || res.discovered[0].Status != 403 {
+		t.Fatalf("discovered = %+v", res.discovered)
+	}
+	if len(res.notes) != 0 {
+		t.Fatalf("notes = %v", res.notes)
+	}
+}
+
+func TestGuessSuppressesRepeated429OnNondeterministicTarget(t *testing.T) {
+	var n atomic.Int64
+	blocked := map[string]bool{"rate1": true, "rate2": true, "rate3": true}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seq := strconv.FormatInt(n.Add(1), 10)
+		for name := range r.URL.Query() {
+			if blocked[name] {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte("RATE LIMIT " + seq))
+				return
+			}
+		}
+		_, _ = w.Write([]byte("REQ-" + seq))
+	}))
+	defer srv.Close()
+
+	cands := append(names("rate1", "rate2", "rate3"), names(fillers[:4]...)...)
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 0 {
+		t.Fatalf("discovered = %+v", res.discovered)
+	}
+	found := false
+	for _, note := range res.notes {
+		if strings.Contains(note, "suppressed 3 candidates returning 429 rejection") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("notes = %v", res.notes)
+	}
+}
+
+func TestGuessSuppressesCaseTriggered403ViaDiverseJunkControl(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for name := range r.URL.Query() {
+			if name != "" && name[0] >= 'A' && name[0] <= 'Z' {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("capitalized param rejected"))
+				return
+			}
+		}
+		if r.URL.Query().Get("admin") != "" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("admin only"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	cands := append(names("Connection", "Content", "admin"), names(fillers[:4]...)...)
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "admin" || res.discovered[0].Status != 403 {
+		t.Fatalf("discovered = %+v", res.discovered)
+	}
+	if len(res.notes) != 1 || !strings.Contains(res.notes[0], "suppressed 2 rejection responses matching diverse junk controls") {
+		t.Fatalf("notes = %v", res.notes)
+	}
+}

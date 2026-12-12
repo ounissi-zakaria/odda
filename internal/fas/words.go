@@ -14,14 +14,33 @@ func params() []string { return lines("data/params") }
 
 func wafParams() []string { return lines("data/wafparams") }
 
-func headers() []string {
-	boring := map[string]bool{}
+var framingHeaders = map[string]bool{
+	"connection":        true,
+	"content-length":    true,
+	"expect":            true,
+	"host":              true,
+	"keep-alive":        true,
+	"proxy-connection":  true,
+	"te":                true,
+	"trailer":           true,
+	"transfer-encoding": true,
+	"upgrade":           true,
+}
+
+func boringHeaders() map[string]bool {
+	out := map[string]bool{}
 	for _, h := range lines("data/boring_headers") {
-		boring[strings.ToLower(h)] = true
+		out[strings.ToLower(h)] = true
 	}
+	return out
+}
+
+func headers() []string {
+	boring := boringHeaders()
 	var out []string
 	for _, h := range lines("data/headers") {
-		if !boring[strings.ToLower(h)] {
+		lower := strings.ToLower(h)
+		if !boring[lower] && !framingHeaders[lower] {
 			out = append(out, h)
 		}
 	}

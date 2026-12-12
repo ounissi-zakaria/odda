@@ -36,11 +36,17 @@ func (w Where) valid() bool {
 	return false
 }
 
+type wafKey struct {
+	status int
+	sha    string
+}
+
 type discovery struct {
 	Name     string
 	Where    string
 	Status   int
 	Evidence evidence
+	waf      wafKey
 }
 
 type evidence struct {
@@ -258,21 +264,22 @@ func junkFor(name string, pool, used map[string]bool) string {
 
 // See ADR-0046.
 type engine struct {
-	replayer   *request.ReplayClient
-	target     request.Target
-	req        *replayRequest
-	where      Where
-	canary     string
-	bucket     int
-	delay      time.Duration
-	sent       int
-	baselines  []Fingerprint
-	statusOnly bool
-	pool       map[string]bool
-	ctx        context.Context
-	progress   func(sent int)
-	suppressed int
-	cancelled  bool
+	replayer    *request.ReplayClient
+	target      request.Target
+	req         *replayRequest
+	where       Where
+	canary      string
+	bucket      int
+	delay       time.Duration
+	sent        int
+	baselines   []Fingerprint
+	statusOnly  bool
+	pool        map[string]bool
+	ctx         context.Context
+	progress    func(sent int)
+	suppressed  int
+	wafControls int
+	cancelled   bool
 }
 
 func runGuess(ctx context.Context, rp *request.ReplayClient, t request.Target, req *replayRequest, opts RunOptions) (runOutcome, error) {
@@ -310,8 +317,13 @@ func runGuess(ctx context.Context, rp *request.ReplayClient, t request.Target, r
 		i = end
 	}
 	var notes []string
+	out, wafNotes := suppressWAFClusters(out)
 	if e.statusOnly {
 		notes = append(notes, e.baselineNote())
+	}
+	notes = append(notes, wafNotes...)
+	if e.wafControls > 0 {
+		notes = append(notes, fmt.Sprintf("suppressed %d rejection responses matching diverse junk controls", e.wafControls))
 	}
 	if e.suppressed > 0 && len(out) == 0 {
 		notes = append(notes, fmt.Sprintf("%d probe responses matched same-shape junk controls; reflected-only input is not reported as discovered", e.suppressed))
@@ -377,11 +389,107 @@ type probeResult struct {
 	ok      bool
 }
 
+const (
+	wafClusterMin = 3
+	wafSampleMax  = 5
+)
+
 func badStatus(code int) bool {
 	switch code {
 	case http.StatusBadRequest, http.StatusRequestURITooLong,
-		http.StatusRequestHeaderFieldsTooLarge, http.StatusRequestEntityTooLarge:
+		http.StatusRequestHeaderFieldsTooLarge, http.StatusRequestEntityTooLarge,
+		http.StatusNotImplemented:
 		return true
+	}
+	return false
+}
+
+func isRejectionStatus(code int) bool {
+	return code == http.StatusForbidden || code == http.StatusTooManyRequests
+}
+
+func suppressWAFClusters(in []discovery) ([]discovery, []string) {
+	counts := map[wafKey][]string{}
+	var order []wafKey
+	for _, d := range in {
+		if d.waf.status == 0 {
+			continue
+		}
+		if _, seen := counts[d.waf]; !seen {
+			order = append(order, d.waf)
+		}
+		counts[d.waf] = append(counts[d.waf], d.Name)
+	}
+	suppressed := map[wafKey]bool{}
+	var notes []string
+	for _, k := range order {
+		names := counts[k]
+		if len(names) < wafClusterMin {
+			continue
+		}
+		suppressed[k] = true
+		sample := names
+		if len(sample) > wafSampleMax {
+			sample = sample[:wafSampleMax]
+		}
+		if k.sha == "" {
+			notes = append(notes, fmt.Sprintf("suppressed %d candidates returning %d rejection (WAF/allowlist block); sample: %s", len(names), k.status, strings.Join(sample, ", ")))
+		} else {
+			notes = append(notes, fmt.Sprintf("suppressed %d candidates returning identical %d rejection (WAF/allowlist block); sample: %s", len(names), k.status, strings.Join(sample, ", ")))
+		}
+	}
+	if len(suppressed) == 0 {
+		return in, nil
+	}
+	out := make([]discovery, 0, len(in))
+	for _, d := range in {
+		if suppressed[d.waf] {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out, notes
+}
+
+func shapeMatchedJunk(name string) string {
+	b := make([]byte, len(name))
+	_, _ = rand.Read(b)
+	out := make([]byte, len(name))
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			out[i] = 'A' + b[i]%26
+		case c >= 'a' && c <= 'z':
+			out[i] = 'a' + b[i]%26
+		case c >= '0' && c <= '9':
+			out[i] = '0' + b[i]%10
+		default:
+			out[i] = c
+		}
+	}
+	return string(out)
+}
+
+func (e *engine) matchesDiverseJunkControl(cand candidate, wk wafKey) bool {
+	controls := []string{
+		"item" + randAlpha(4) + "1",
+		"Value" + randAlpha(4) + "9",
+	}
+	if shaped := shapeMatchedJunk(cand.name); shaped != cand.name && !e.pool[shaped] {
+		controls = append([]string{shaped}, controls...)
+	}
+	for _, name := range controls {
+		if e.cancelled {
+			return false
+		}
+		resp, _, err := e.send([]candidate{{name: name, value: cand.value}})
+		if err != nil || resp.Status != wk.status {
+			continue
+		}
+		if e.statusOnly || maskedFingerprint(resp, []string{name}).SHA == wk.sha {
+			return true
+		}
 	}
 	return false
 }
@@ -452,11 +560,23 @@ func (e *engine) probeChunk(chunk []candidate, out *[]discovery) {
 
 func (e *engine) bisect(chunk []candidate, pr probeResult, out *[]discovery) {
 	if len(chunk) == 1 {
+		var wk wafKey
+		if isRejectionStatus(pr.fp.Status) {
+			wk.status = pr.fp.Status
+			if !e.statusOnly {
+				wk.sha = maskedFingerprint(pr.resp, []string{chunk[0].name}).SHA
+			}
+			if e.matchesDiverseJunkControl(chunk[0], wk) {
+				e.wafControls++
+				return
+			}
+		}
 		*out = append(*out, discovery{
 			Name:     chunk[0].name,
 			Where:    string(e.where),
 			Status:   pr.fp.Status,
 			Evidence: evidence{RequestLine: pr.line, BodyExcerpt: excerpt(pr.resp.Body)},
+			waf:      wk,
 		})
 		return
 	}

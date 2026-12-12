@@ -56,6 +56,11 @@ func buildPool(in poolInput) []candidate {
 		}
 	}
 	blacklist := requestBlacklist(in.where, in.request)
+	if in.where == WhereHeaders {
+		for h := range framingHeaders {
+			blacklist[h] = true
+		}
+	}
 	seen := map[string]bool{}
 	var pool []candidate
 	add := func(k key) {
