@@ -26,6 +26,15 @@ type dialogEntry struct {
 	probe                      *probeHandle
 }
 
+// See ADR-0064.
+type fileChooserEntry struct {
+	id       string
+	multiple bool
+	accept   string
+	page     Page
+	seq      uint64
+}
+
 type probeHandle struct{ done chan struct{} }
 
 type logpoint struct {
@@ -79,6 +88,8 @@ type instance struct {
 	extensionID          string
 	dialogs              map[int]*dialogEntry
 	dialogWaiters        map[int][]chan struct{}
+	fileChoosers         map[int]*fileChooserEntry
+	fileChooserSeqs      map[int]uint64
 }
 
 func newInstance(browserID string, ctx Context, disp displayHandle, proxyURL, dataDir string) *instance {
@@ -90,6 +101,7 @@ func newInstance(browserID string, ctx Context, disp displayHandle, proxyURL, da
 		logpoints: map[int][]logpoint{}, wrapHistory: map[int]*recordStore{},
 		logpointHistory: map[int]*recordStore{}, snapshotBaselines: map[int]map[int]string{},
 		dialogs: map[int]*dialogEntry{}, dialogWaiters: map[int][]chan struct{}{},
+		fileChoosers: map[int]*fileChooserEntry{}, fileChooserSeqs: map[int]uint64{},
 	}
 	ctx.OnPage(in.onContextPage)
 	return in
@@ -129,6 +141,7 @@ func (in *instance) claimPage(page Page) int {
 	page.On("framenavigated", func(params map[string]any) { in.onFrameNavigated(tabID, params) })
 	page.On("close", func(map[string]any) { in.onPageClose(tabID) })
 	page.On("dialog", func(params map[string]any) { in.onDialogOpen(tabID, params) })
+	page.On("filechooser", func(params map[string]any) { in.onFileChooserOpen(tabID, params) })
 	go in.setupCDPSession(tabID, page)
 	return tabID
 }
@@ -138,6 +151,7 @@ func (in *instance) onFrameNavigated(tabID int, params map[string]any) {
 	defer in.mu.Unlock()
 	delete(in.snapshotBaselines, tabID)
 	if params["parentFrame"] == nil {
+		delete(in.fileChoosers, tabID)
 		if sm := in.scriptMaps[tabID]; sm != nil {
 			clear(sm)
 		}
@@ -150,6 +164,8 @@ func (in *instance) onPageClose(tabID int) {
 	delete(in.cdpSessions, tabID)
 	delete(in.dialogs, tabID)
 	delete(in.dialogWaiters, tabID)
+	delete(in.fileChoosers, tabID)
+	delete(in.fileChooserSeqs, tabID)
 	delete(in.tabs, tabID)
 	delete(in.scriptMaps, tabID)
 	delete(in.coverageRecording, tabID)
@@ -282,6 +298,64 @@ func isDialogAlreadyClosedError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "no dialog is showing") || strings.Contains(msg, "already handled") ||
 		strings.Contains(msg, "cannot accept dialog")
+}
+
+func isDetachedFileChooserError(err error) bool {
+	var de *driverError
+	if errors.As(err, &de) && de.Name == "DetachedFileChooserError" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no longer connected") || strings.Contains(msg, "no longer active")
+}
+
+// See ADR-0064.
+func (in *instance) onFileChooserOpen(tabID int, params map[string]any) {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	page := in.tabs[tabID]
+	if page == nil || page.IsClosed() {
+		return
+	}
+	id, _ := params["id"].(string)
+	if id == "" {
+		return
+	}
+	multiple, _ := params["multiple"].(bool)
+	accept, _ := params["accept"].(string)
+	in.fileChooserSeqs[tabID]++
+	in.fileChoosers[tabID] = &fileChooserEntry{
+		id: id, multiple: multiple, accept: accept, page: page, seq: in.fileChooserSeqs[tabID],
+	}
+}
+
+func (in *instance) fileChooserSeq(tabID int) uint64 {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.fileChooserSeqs[tabID]
+}
+
+func (in *instance) fileChooserSince(tabID int, before uint64) map[string]any {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	entry := in.fileChoosers[tabID]
+	if entry == nil || entry.seq <= before {
+		return nil
+	}
+	out := map[string]any{"multiple": entry.multiple}
+	if entry.accept != "" {
+		out["accept"] = entry.accept
+	}
+	return out
+}
+
+func (in *instance) attachFileChooser(tabID int, before uint64, res map[string]any) {
+	if _, hasDialog := res["dialog"]; hasDialog {
+		return
+	}
+	if fc := in.fileChooserSince(tabID, before); fc != nil {
+		res["file_chooser"] = fc
+	}
 }
 
 // See ADR-0022.
@@ -451,6 +525,7 @@ func (in *instance) handleDialog(tabID int, action string, promptText *string) (
 	if entry.page == nil {
 		return nil, errs.Browser("Tab %d closed while handling its dialog.", tabID)
 	}
+	beforeFC := in.fileChooserSeq(tabID)
 	var err error
 	if action == "accept" {
 		text := ""
@@ -477,7 +552,11 @@ func (in *instance) handleDialog(tabID int, action string, promptText *string) (
 		delete(in.dialogs, tabID)
 	}
 	in.mu.Unlock()
-	return map[string]any{"handled": true, "action": action, "tab_id": tabID}, nil
+	res := map[string]any{"handled": true, "action": action, "tab_id": tabID}
+	if fc := in.fileChooserSince(tabID, beforeFC); fc != nil {
+		res["file_chooser"] = fc
+	}
+	return res, nil
 }
 
 func (in *instance) loadUserscriptExtension() (string, error) {
@@ -591,7 +670,7 @@ func (in *instance) navigate(tabID int, url string, timeout time.Duration, waitU
 	return map[string]any{"status": "Navigated to: " + url}, nil
 }
 
-// See ADR-0022, ADR-0057.
+// See ADR-0022, ADR-0057, ADR-0064.
 func (in *instance) evalJS(tabID int, js string, timeout time.Duration) (any, error) {
 	page, err := in.requireReadyTab(tabID)
 	if err != nil {
@@ -603,7 +682,8 @@ func (in *instance) evalJS(tabID int, js string, timeout time.Duration) (any, er
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	_, result, err := in.raceDialog(tabID, func() (any, error) {
+	beforeFC := in.fileChooserSeq(tabID)
+	won, result, err := in.raceDialog(tabID, func() (any, error) {
 		return in.runAction(tabID, "eval", func() (any, error) { return page.EvaluateContext(ctx, js) },
 			func(exc error) error {
 				if errors.Is(exc, context.DeadlineExceeded) {
@@ -612,7 +692,16 @@ func (in *instance) evalJS(tabID int, js string, timeout time.Duration) (any, er
 				return errs.Browser("JavaScript error: %s", exc)
 			})
 	})
-	return result, err
+	if err != nil || won {
+		return result, err
+	}
+	if in.fileChooserSince(tabID, beforeFC) == nil {
+		_ = page.SettleFileChooser()
+	}
+	if fc := in.fileChooserSince(tabID, beforeFC); fc != nil {
+		return map[string]any{"result": result, "file_chooser": fc}, nil
+	}
+	return result, nil
 }
 
 // See ADR-0014, ADR-0057.
@@ -792,13 +881,20 @@ func (in *instance) element(tabID int, ref string) (Element, error) {
 	return page.ElementByRef(ref), nil
 }
 
+// See ADR-0064.
 func (in *instance) pageClick(tabID int, ref string, timeout time.Duration) (map[string]any, error) {
 	el, err := in.element(tabID, ref)
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "click", func() (any, error) { return nil, el.Click(timeout) },
+	beforeFC := in.fileChooserSeq(tabID)
+	res, err := in.refTool(tabID, ref, "click", func() (any, error) { return nil, el.Click(timeout) },
 		map[string]any{"status": "clicked", "ref": ref}, timeout)
+	if err != nil {
+		return nil, err
+	}
+	in.attachFileChooser(tabID, beforeFC, res)
+	return res, nil
 }
 
 const (
@@ -830,13 +926,20 @@ func (in *instance) coordsTool(page Page, tabID int, x, y float64, verb string, 
 	return status, nil
 }
 
+// See ADR-0064.
 func (in *instance) pageClickCoords(tabID int, x, y float64) (map[string]any, error) {
 	page, err := in.requireReadyTab(tabID)
 	if err != nil {
 		return nil, err
 	}
-	return in.coordsTool(page, tabID, x, y, "click", func() error { return page.MouseClick(x, y) },
+	beforeFC := in.fileChooserSeq(tabID)
+	res, err := in.coordsTool(page, tabID, x, y, "click", func() error { return page.MouseClick(x, y) },
 		map[string]any{"status": "clicked", "x": x, "y": y})
+	if err != nil {
+		return nil, err
+	}
+	in.attachFileChooser(tabID, beforeFC, res)
+	return res, nil
 }
 
 func (in *instance) pageHoverCoords(tabID int, x, y float64) (map[string]any, error) {
@@ -866,13 +969,75 @@ func (in *instance) pageHover(tabID int, ref string, timeout time.Duration) (map
 		map[string]any{"status": "hovered", "ref": ref}, timeout)
 }
 
+// See ADR-0064.
 func (in *instance) pageUpload(tabID int, ref string, files []string, timeout time.Duration) (map[string]any, error) {
-	el, err := in.element(tabID, ref)
+	if ref != "" {
+		el, err := in.element(tabID, ref)
+		if err != nil {
+			return nil, err
+		}
+		return in.refTool(tabID, ref, "upload", func() (any, error) { return nil, el.SetInputFiles(files, timeout) },
+			map[string]any{"status": "uploaded", "ref": ref, "files": files}, timeout)
+	}
+	if _, err := in.requireReadyTab(tabID); err != nil {
+		return nil, err
+	}
+	in.mu.Lock()
+	entry := in.fileChoosers[tabID]
+	in.mu.Unlock()
+	if entry == nil {
+		return nil, errs.Browser("Tab %d has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", tabID)
+	}
+	clearEntry := func() {
+		in.mu.Lock()
+		if in.fileChoosers[tabID] == entry {
+			delete(in.fileChoosers, tabID)
+		}
+		in.mu.Unlock()
+	}
+	if len(files) == 0 {
+		won, result, err := in.raceDialog(tabID, func() (any, error) {
+			return in.runAction(tabID, "upload", func() (any, error) {
+				return nil, entry.page.CancelFileChooser(entry.id)
+			}, func(exc error) error {
+				if isDetachedFileChooserError(exc) {
+					clearEntry()
+					return errs.Browser("Tab %d has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", tabID)
+				}
+				return exc
+			})
+		})
+		if err != nil {
+			return nil, err
+		}
+		clearEntry()
+		if won {
+			return result.(map[string]any), nil
+		}
+		return map[string]any{"status": "cancelled"}, nil
+	}
+	won, result, err := in.raceDialog(tabID, func() (any, error) {
+		return in.runAction(tabID, "upload", func() (any, error) {
+			return nil, entry.page.SetFileChooserFiles(entry.id, files, timeout)
+		}, func(exc error) error {
+			if isDetachedFileChooserError(exc) {
+				clearEntry()
+				return errs.Browser("The pending file chooser's file input is no longer in the DOM — click the upload trigger again or pass ref directly.")
+			}
+			if isTimeoutError(exc) {
+				return errs.Browser("Upload timed out after %gs.", timeout.Seconds())
+			}
+			return errs.Browser("Upload error: %s", exc)
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
-	return in.refTool(tabID, ref, "upload", func() (any, error) { return nil, el.SetInputFiles(files, timeout) },
-		map[string]any{"status": "uploaded", "ref": ref, "files": files}, timeout)
+	clearEntry()
+	if won {
+		return result.(map[string]any), nil
+	}
+	return map[string]any{"status": "uploaded", "files": files}, nil
 }
 
 func (in *instance) close() error {
@@ -886,6 +1051,8 @@ func (in *instance) close() error {
 	in.cdpSessions = map[int]CDPSession{}
 	in.tabs = map[int]Page{}
 	in.dialogs = map[int]*dialogEntry{}
+	in.fileChoosers = map[int]*fileChooserEntry{}
+	in.fileChooserSeqs = map[int]uint64{}
 	in.scriptMaps = map[int]map[string]dynamic.ScriptInfo{}
 	in.wrapHistory = map[int]*recordStore{}
 	in.logpointHistory = map[int]*recordStore{}

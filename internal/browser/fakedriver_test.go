@@ -17,35 +17,50 @@ type fakeDialogSpec struct {
 	typ, message, defaultValue string
 }
 
+type fakeFileChooserSpec struct {
+	id       string
+	multiple bool
+	accept   string
+}
+
 type fakePage struct {
-	mu           sync.Mutex
-	ctx          *fakeContext
-	url, title   string
-	closed       bool
-	listeners    map[string][]func(map[string]any)
-	window       map[string]any
-	titleBlock   chan struct{}
-	evalHook     func(ctx context.Context, expr string) (any, error)
-	hitTarget    string
-	gotoHook     func(url string, timeout time.Duration, waitUntil string) error
-	waitHook     func(fn string, timeout time.Duration) (any, error)
-	cappedText   string
-	fullText     string
-	snapshotErr  error
-	probeErr     error
-	jpegBytes    []byte
-	pngBytes     []byte
-	dialogOnGoto *fakeDialogSpec
-	dialogOnEval *fakeDialogSpec
-	dialog       *fakeDialogState
-	accepted     []string
-	dismissed    int
-	acceptErr    error
-	closeErr     error
-	elementErr   error
-	mouseErr     error
-	actions      []string
-	mouse        [][2]float64
+	mu               sync.Mutex
+	ctx              *fakeContext
+	url, title       string
+	closed           bool
+	listeners        map[string][]func(map[string]any)
+	window           map[string]any
+	titleBlock       chan struct{}
+	evalHook         func(ctx context.Context, expr string) (any, error)
+	hitTarget        string
+	gotoHook         func(url string, timeout time.Duration, waitUntil string) error
+	waitHook         func(fn string, timeout time.Duration) (any, error)
+	cappedText       string
+	fullText         string
+	snapshotErr      error
+	probeErr         error
+	jpegBytes        []byte
+	pngBytes         []byte
+	dialogOnGoto     *fakeDialogSpec
+	dialogOnEval     *fakeDialogSpec
+	dialogOnCancel   *fakeDialogSpec
+	dialog           *fakeDialogState
+	accepted         []string
+	dismissed        int
+	acceptErr        error
+	closeErr         error
+	elementErr       error
+	mouseErr         error
+	actions          []string
+	mouse            [][2]float64
+	fcOnClick        *fakeFileChooserSpec
+	fcOnMouseClick   *fakeFileChooserSpec
+	fcOnEval         *fakeFileChooserSpec
+	fcOnDialogAccept *fakeFileChooserSpec
+	fcSetErr         error
+	fcCancelErr      error
+	fcUploads        []string
+	fcCancels        []string
 }
 
 type fakeDialogState struct {
@@ -60,6 +75,14 @@ func (f *fakePage) emit(event string, params map[string]any) {
 	for _, h := range handlers {
 		h(params)
 	}
+}
+
+func (f *fakePage) emitFileChooser(spec *fakeFileChooserSpec) {
+	params := map[string]any{"id": spec.id, "multiple": spec.multiple}
+	if spec.accept != "" {
+		params["accept"] = spec.accept
+	}
+	f.emit("filechooser", params)
 }
 
 func (f *fakePage) openDialog(spec *fakeDialogSpec) {
@@ -155,7 +178,12 @@ func (f *fakePage) EvaluateContext(ctx context.Context, expression string) (any,
 	}
 	spec := f.dialogOnEval
 	f.dialogOnEval = nil
+	fcSpec := f.fcOnEval
+	f.fcOnEval = nil
 	f.mu.Unlock()
+	if fcSpec != nil {
+		f.emitFileChooser(fcSpec)
+	}
 	if expression == "1 + 1" {
 		return float64(2), nil
 	}
@@ -247,10 +275,16 @@ func (f *fakePage) AriaSnapshot(o AriaSnapshotOptions) (string, error) {
 
 func (f *fakePage) MouseClick(x, y float64) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.actions = append(f.actions, "click")
 	f.mouse = append(f.mouse, [2]float64{x, y})
-	return f.mouseErr
+	err := f.mouseErr
+	fcSpec := f.fcOnMouseClick
+	f.fcOnMouseClick = nil
+	f.mu.Unlock()
+	if err == nil && fcSpec != nil {
+		f.emitFileChooser(fcSpec)
+	}
+	return err
 }
 
 func (f *fakePage) MouseMove(x, y float64) error {
@@ -278,6 +312,8 @@ func (f *fakePage) AcceptDialog(id string, promptText string) error {
 	f.accepted = append(f.accepted, id+":"+promptText)
 	st := f.dialog
 	err := f.acceptErr
+	fcSpec := f.fcOnDialogAccept
+	f.fcOnDialogAccept = nil
 	if err == nil && st != nil && st.id == id {
 		f.dialog = nil
 	}
@@ -286,6 +322,9 @@ func (f *fakePage) AcceptDialog(id string, promptText string) error {
 		return err
 	}
 	unblockDialog(st)
+	if fcSpec != nil {
+		f.emitFileChooser(fcSpec)
+	}
 	return nil
 }
 
@@ -317,6 +356,36 @@ func (f *fakePage) DismissDialog(id string) error {
 	return nil
 }
 
+func (f *fakePage) SetFileChooserFiles(id string, files []string, timeout time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fcSetErr != nil {
+		return f.fcSetErr
+	}
+	f.fcUploads = append(f.fcUploads, id+":"+strings.Join(files, ","))
+	return nil
+}
+
+func (f *fakePage) CancelFileChooser(id string) error {
+	f.mu.Lock()
+	err := f.fcCancelErr
+	spec := f.dialogOnCancel
+	f.dialogOnCancel = nil
+	if err == nil {
+		f.fcCancels = append(f.fcCancels, id)
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if spec != nil {
+		f.openDialog(spec)
+	}
+	return nil
+}
+
+func (f *fakePage) SettleFileChooser() error { return nil }
+
 type fakeElement struct {
 	page *fakePage
 	ref  string
@@ -324,9 +393,15 @@ type fakeElement struct {
 
 func (e *fakeElement) Click(timeout time.Duration) error {
 	e.page.mu.Lock()
-	defer e.page.mu.Unlock()
 	e.page.actions = append(e.page.actions, "element click "+e.ref)
-	return e.page.elementErr
+	err := e.page.elementErr
+	fcSpec := e.page.fcOnClick
+	e.page.fcOnClick = nil
+	e.page.mu.Unlock()
+	if err == nil && fcSpec != nil {
+		e.page.emitFileChooser(fcSpec)
+	}
+	return err
 }
 
 func (e *fakeElement) Fill(value string, timeout time.Duration) error {

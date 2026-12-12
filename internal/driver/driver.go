@@ -370,20 +370,9 @@ func (c *Client) dispatchEvent(m rpcMessage) {
 			})
 		}
 	case "pageDialog":
-		var e struct {
-			Page int64 `json:"page"`
-		}
-		if json.Unmarshal(m.Params, &e) != nil {
-			return
-		}
-		if p := c.page(e.Page); p != nil {
-			var params map[string]any
-			if json.Unmarshal(m.Params, &params) != nil {
-				return
-			}
-			delete(params, "page")
-			p.disp.run(func() { p.fire("dialog", params) })
-		}
+		c.dispatchPageMapEvent(m.Params, "dialog")
+	case "pageFileChooser":
+		c.dispatchPageMapEvent(m.Params, "filechooser")
 	case "pageEvent":
 		var e struct {
 			Page    int64          `json:"page"`
@@ -425,6 +414,23 @@ func (c *Client) dispatchEvent(m rpcMessage) {
 		if s != nil {
 			s.disp.run(func() { s.fire(e.Event, e.Payload) })
 		}
+	}
+}
+
+func (c *Client) dispatchPageMapEvent(raw json.RawMessage, event string) {
+	var e struct {
+		Page int64 `json:"page"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return
+	}
+	if p := c.page(e.Page); p != nil {
+		var params map[string]any
+		if json.Unmarshal(raw, &params) != nil {
+			return
+		}
+		delete(params, "page")
+		p.disp.run(func() { p.fire(event, params) })
 	}
 }
 
@@ -551,6 +557,12 @@ func (d *dispatcher) run(fn func()) {
 	d.running = true
 	d.mu.Unlock()
 	go d.drain()
+}
+
+func (d *dispatcher) barrier() {
+	done := make(chan struct{})
+	d.run(func() { close(done) })
+	<-done
 }
 
 func (d *dispatcher) drain() {

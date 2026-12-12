@@ -306,10 +306,10 @@ func registerTools(s *mcp.Server, st *State) {
 			return b.PageHover(in.BrowserID, in.TabID, ref, time.Duration(timeout*float64(time.Second)))
 		})
 	})
-	add(s, "page_upload", "Upload local files to the file input identified by ref.", func(in struct {
+	add(s, "page_upload", "Upload local files to a file input (with ref) or to the tab's pending file chooser (without ref); an empty files list without ref cancels a pending chooser.", func(in struct {
 		BrowserID string   `json:"browser_id"`
 		TabID     int      `json:"tab_id"`
-		Ref       string   `json:"ref"`
+		Ref       *string  `json:"ref,omitempty"`
 		Files     []string `json:"files"`
 		Timeout   *float64 `json:"timeout,omitempty"`
 	}) (any, error) {
@@ -317,7 +317,11 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		return b.PageUpload(in.BrowserID, in.TabID, in.Ref, in.Files, time.Duration(timeout*float64(time.Second)))
+		ref := ""
+		if in.Ref != nil {
+			ref = *in.Ref
+		}
+		return b.PageUpload(in.BrowserID, in.TabID, ref, in.Files, time.Duration(timeout*float64(time.Second)))
 	})
 	add(s, "event_listeners", "List JavaScript event listeners on window and document in the target tab.", func(in tabIn) (any, error) { return b.EventListeners(in.BrowserID, in.TabID) })
 	add(s, "cookies_list", "Return a browser's cookie jar as one JSON array.", func(in struct {

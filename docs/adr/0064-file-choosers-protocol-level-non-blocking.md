@@ -1,0 +1,21 @@
+# File choosers are intercepted at the protocol level and stay non-blocking
+
+Every tab enables protocol-level file-chooser interception (`page.on("filechooser")` → CDP `Page.setInterceptFileChooserDialog({ enabled: true })`) from page creation. Chrome never opens an OS file picker — upholding ADR-0040's Virtual display boundary on Linux, where Chromium otherwise routes native file dialogs over the inherited `DBUS_SESSION_BUS_ADDRESS` to `xdg-desktop-portal` on the user's real desktop (and `DBUS_SESSION_BUS_ADDRESS` cannot simply be stripped without breaking the system keychain used for Base profile seeded cookies).
+
+Unlike a **Dialog** (ADR-0022), an intercepted file chooser does not freeze the renderer, so the tab's pending file chooser is non-blocking: same-tab tools keep working and accidental clicks on upload buttons require no mandatory dismiss call. At most one pending file chooser is held per tab; it is cleared (and its element handle disposed) on fulfillment, explicit cancel, replacement by a newer chooser on the same tab (silently, without a synthetic `cancel` event), main-frame navigation, or tab/browser close. Triggering actions (`page_click` by Ref or Coordinate targeting, `eval`, and `dialog_handle`) report the opened chooser inline (`file_chooser: {multiple, accept?}` — `eval` wraps `{result, file_chooser}` only when a chooser opened); unrelated read tools (`tabs_list`, `page_snapshot`) carry no ambient chooser indicator.
+
+`page_upload` handles both direct uploads and pending choosers by making `ref` optional: with `ref` it uploads directly to that Ref; without `ref` and non-empty `files` it fulfills the tab's pending chooser (keeping the chooser intact on recoverable errors like missing files or single-file constraint violations so the agent can retry, and clearing it with an anticipated error if the `<input>` was detached from the DOM); without `ref` and empty `files` (`[]`) it dismisses the pending chooser and dispatches a bubbling DOM `cancel` event on the `<input>` without mutating its files or firing `change`.
+
+## Considered Options
+
+- **Unsetting `DBUS_SESSION_BUS_ADDRESS` in Chrome's environment**: rejected — cuts Chrome off from the system Secret Service / keychain needed for Base profile seeded cookies, and still leaves GTK pickers popping inside the Virtual display instead of letting agents upload through hidden-input custom buttons.
+- **Scoping interception around agent clicks only**: rejected — leaves race windows for async click handlers (`setTimeout` / promises) and `eval`, and still leaks portal dialogs onto the host desktop on local Linux machines.
+- **Blocking modal state mirroring Dialog (ADR-0022)**: rejected — the renderer is not frozen, and accidental clicks on unrecognized upload triggers would force an extra dismiss call before continuing.
+- **Dedicated `file_chooser_handle` tool**: rejected — extending `page_upload` with optional `ref` keeps all file-upload capability under one tool name.
+- **In-page monkey-patching of `window.showOpenFilePicker()`**: rejected — violates odda's protocol-level, zero-monkey-patch boundary (same stance as ADR-0022).
+
+## Consequences
+
+- **Human-in-noVNC trade-off**: always-on CDP interception suppresses the native OS file dialog for humans clicking upload controls inside noVNC as well; files must be supplied via `page_upload`.
+- **File System Access API boundary**: `Page.setInterceptFileChooserDialog` prevents `window.showOpenFilePicker()` from leaking a native OS file dialog onto the user's desktop, but CDP emits no `backendNodeId` for it, so only `<input type="file">` choosers are fulfillable via `page_upload`.
+- **Action-to-event ordering**: because Blink delivers `OpenFileChooser` over a Renderer→Browser Mojo IPC out-of-band from CDP's `Input.dispatchMouseEvent` / `Runtime.callFunctionOn` reply (and Patchright then runs two async CDP calls to adopt the element), the Node shim waits briefly (200 ms grace plus two CDP round-trip probes, waking immediately on `filechooser`, `dialog`, `close`, or main-frame navigation) on user-facing trigger actions before returning (for `eval`, in a follow-up settle call outside the caller's JS timeout budget), and flags the RPC response so the Go driver synchronizes its event dispatcher before returning to the browser layer.

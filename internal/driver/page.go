@@ -79,6 +79,19 @@ func (p *Page) Goto(url string, timeout time.Duration, waitUntil string) (*Navig
 	return r.Navigation, err
 }
 
+type fileChooserFlag struct {
+	FileChooser bool `json:"fileChooser"`
+}
+
+func (p *Page) callWithFileChooser(method string, params any) error {
+	var r fileChooserFlag
+	err := p.c.call(method, params, &r)
+	if err == nil && r.FileChooser {
+		p.disp.barrier()
+	}
+	return err
+}
+
 func (p *Page) EvaluateContext(ctx context.Context, expression string) (any, error) {
 	var r struct {
 		Value any `json:"value"`
@@ -88,6 +101,11 @@ func (p *Page) EvaluateContext(ctx context.Context, expression string) (any, err
 		Expression string `json:"expression"`
 	}{p.id, expression}, &r, nil)
 	return r.Value, err
+}
+
+// See ADR-0064.
+func (p *Page) SettleFileChooser() error {
+	return p.callWithFileChooser("pageSettleFileChooser", pageRef{p.id})
 }
 
 func (p *Page) WaitForFunction(fn string, arg any, timeout time.Duration) (any, error) {
@@ -135,7 +153,7 @@ func (p *Page) AriaSnapshot(o AriaSnapshotOptions) (string, error) {
 }
 
 func (p *Page) MouseClick(x, y float64) error {
-	return p.c.call("pageMouseClick", point{p.id, x, y}, nil)
+	return p.callWithFileChooser("pageMouseClick", point{p.id, x, y})
 }
 
 func (p *Page) MouseMove(x, y float64) error {
@@ -152,18 +170,37 @@ func (p *Page) ElementByRef(ref string) *Element {
 	return &Element{p: p, ref: ref}
 }
 
-// See ADR-0022.
+// See ADR-0022, ADR-0064.
 func (p *Page) AcceptDialog(id string, promptText string) error {
-	return p.c.call("dialogAccept", struct {
+	return p.callWithFileChooser("dialogAccept", struct {
 		Dialog     string `json:"dialog"`
 		PromptText string `json:"promptText,omitempty"`
-	}{id, promptText}, nil)
+	}{id, promptText})
 }
 
-// See ADR-0022.
+// See ADR-0022, ADR-0064.
 func (p *Page) DismissDialog(id string) error {
-	return p.c.call("dialogDismiss", struct {
+	return p.callWithFileChooser("dialogDismiss", struct {
 		Dialog string `json:"dialog"`
+	}{id})
+}
+
+// See ADR-0064.
+func (p *Page) SetFileChooserFiles(id string, files []string, timeout time.Duration) error {
+	if files == nil {
+		files = []string{}
+	}
+	return p.c.call("fileChooserSetFiles", struct {
+		FileChooser string   `json:"fileChooser"`
+		Files       []string `json:"files"`
+		Timeout     float64  `json:"timeout"`
+	}{id, files, millis(timeout)}, nil)
+}
+
+// See ADR-0064.
+func (p *Page) CancelFileChooser(id string) error {
+	return p.c.call("fileChooserCancel", struct {
+		FileChooser string `json:"fileChooser"`
 	}{id}, nil)
 }
 
@@ -182,7 +219,7 @@ func (e *Element) Click(timeout time.Duration) error {
 		elementRef
 		Timeout float64 `json:"timeout"`
 	}
-	return e.p.c.call("locatorClick", body{elementRef{e.p.id, e.ref}, millis(timeout)}, nil)
+	return e.p.callWithFileChooser("locatorClick", body{elementRef{e.p.id, e.ref}, millis(timeout)})
 }
 
 func (e *Element) Fill(value string, timeout time.Duration) error {

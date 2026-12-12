@@ -1146,3 +1146,187 @@ func TestEvalDeadline(t *testing.T) {
 	_, err := env.m.Eval(bid, 1, "new Promise(() => {})", 1500*time.Millisecond)
 	env.mustErr(t, "Timeout after 1.5s waiting for the expression to finish (it may still be running in the page)", err)
 }
+
+func TestFileChooserLifecycleAndTriggers(t *testing.T) {
+	env, bid, page := openPage(t)
+
+	_, err := env.m.PageUpload(bid, 1, "", []string{"/tmp/a.txt"}, time.Second)
+	env.mustErr(t, "Tab 1 has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", err)
+
+	page.mu.Lock()
+	page.fcOnClick = &fakeFileChooserSpec{id: "fc1", multiple: true, accept: "image/*"}
+	page.mu.Unlock()
+	r, err := env.m.PageClick(bid, 1, "e5", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc, ok := r["file_chooser"].(map[string]any)
+	if !ok || r["status"] != "clicked" || r["ref"] != "e5" || fc["multiple"] != true || fc["accept"] != "image/*" {
+		t.Fatalf("page_click = %v", r)
+	}
+
+	if v, err := env.m.Eval(bid, 1, "1 + 1", time.Second); err != nil || v != 2 {
+		t.Fatalf("pending file chooser must be non-blocking: eval = %v %v", v, err)
+	}
+
+	r, err = env.m.PageUpload(bid, 1, "", []string{"/tmp/a.png", "/tmp/b.png"}, time.Second)
+	if err != nil || r["status"] != "uploaded" || len(r["files"].([]string)) != 2 {
+		t.Fatalf("page_upload = %v %v", r, err)
+	}
+	if _, hasRef := r["ref"]; hasRef {
+		t.Fatalf("pending upload must not include ref: %v", r)
+	}
+	page.mu.Lock()
+	uploads := append([]string{}, page.fcUploads...)
+	page.mu.Unlock()
+	if !reflectStrings(uploads, []string{"fc1:/tmp/a.png,/tmp/b.png"}) {
+		t.Fatalf("fcUploads = %v", uploads)
+	}
+
+	_, err = env.m.PageUpload(bid, 1, "", []string{"/tmp/a.png"}, time.Second)
+	env.mustErr(t, "Tab 1 has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", err)
+
+	page.mu.Lock()
+	page.hitTarget = "button#upload"
+	page.fcOnMouseClick = &fakeFileChooserSpec{id: "fc2", multiple: false}
+	page.mu.Unlock()
+	r, err = env.m.PageClickCoords(bid, 1, 50, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc, ok = r["file_chooser"].(map[string]any)
+	if !ok || r["status"] != "clicked" || fc["multiple"] != false {
+		t.Fatalf("coord click = %v", r)
+	}
+	if _, hasAccept := fc["accept"]; hasAccept {
+		t.Fatalf("empty accept must be omitted: %v", fc)
+	}
+
+	r, err = env.m.PageUpload(bid, 1, "", []string{}, time.Second)
+	if err != nil || r["status"] != "cancelled" {
+		t.Fatalf("cancel upload = %v %v", r, err)
+	}
+	page.mu.Lock()
+	cancels := append([]string{}, page.fcCancels...)
+	page.mu.Unlock()
+	if !reflectStrings(cancels, []string{"fc2"}) {
+		t.Fatalf("fcCancels = %v", cancels)
+	}
+
+	page.mu.Lock()
+	page.fcOnEval = &fakeFileChooserSpec{id: "fc3", multiple: false, accept: ".pdf"}
+	page.mu.Unlock()
+	ev, err := env.m.Eval(bid, 1, "1 + 1", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evMap, ok := ev.(map[string]any)
+	if !ok || evMap["result"] != 2 {
+		t.Fatalf("eval with file_chooser = %#v", ev)
+	}
+	fc, ok = evMap["file_chooser"].(map[string]any)
+	if !ok || fc["multiple"] != false || fc["accept"] != ".pdf" {
+		t.Fatalf("eval file_chooser = %#v", evMap)
+	}
+
+	page.mu.Lock()
+	page.dialogOnEval = &fakeDialogSpec{typ: "confirm", message: "Upload?"}
+	page.fcOnDialogAccept = &fakeFileChooserSpec{id: "fc4", multiple: true}
+	page.mu.Unlock()
+	if _, err := env.m.Eval(bid, 1, "ask()", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	dr, err := env.m.HandleDialog(bid, 1, "accept", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc, ok = dr["file_chooser"].(map[string]any)
+	if !ok || dr["handled"] != true || fc["multiple"] != true {
+		t.Fatalf("dialog_handle = %v", dr)
+	}
+	if _, err := env.m.PageUpload(bid, 1, "", []string{"/tmp/c.txt"}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	page.mu.Lock()
+	uploads = append([]string{}, page.fcUploads...)
+	page.mu.Unlock()
+	if !reflectStrings(uploads, []string{"fc1:/tmp/a.png,/tmp/b.png", "fc4:/tmp/c.txt"}) {
+		t.Fatalf("replacement upload = %v", uploads)
+	}
+}
+
+func TestFileChooserErrorsAndNavigationClear(t *testing.T) {
+	env, bid, page := openPage(t)
+
+	page.mu.Lock()
+	page.fcOnClick = &fakeFileChooserSpec{id: "fc1", multiple: false}
+	page.mu.Unlock()
+	if _, err := env.m.PageClick(bid, 1, "e1", time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	page.mu.Lock()
+	page.fcSetErr = errors.New("ENOENT: no such file")
+	page.mu.Unlock()
+	_, err := env.m.PageUpload(bid, 1, "", []string{"/nope"}, time.Second)
+	env.mustErr(t, "Upload error: ENOENT: no such file", err)
+
+	page.mu.Lock()
+	page.fcSetErr = nil
+	page.mu.Unlock()
+	if _, err := env.m.PageUpload(bid, 1, "", []string{"/ok"}, time.Second); err != nil {
+		t.Fatalf("recoverable error must keep pending chooser for retry: %v", err)
+	}
+
+	page.mu.Lock()
+	page.fcOnClick = &fakeFileChooserSpec{id: "fc2", multiple: false}
+	page.mu.Unlock()
+	if _, err := env.m.PageClick(bid, 1, "e1", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	page.mu.Lock()
+	page.fcSetErr = &driverError{Name: "DetachedFileChooserError", Message: "File chooser input is no longer connected to the DOM"}
+	page.mu.Unlock()
+	_, err = env.m.PageUpload(bid, 1, "", []string{"/ok"}, time.Second)
+	env.mustErr(t, "The pending file chooser's file input is no longer in the DOM — click the upload trigger again or pass ref directly.", err)
+
+	page.mu.Lock()
+	page.fcSetErr = nil
+	page.mu.Unlock()
+	_, err = env.m.PageUpload(bid, 1, "", []string{"/ok"}, time.Second)
+	env.mustErr(t, "Tab 1 has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", err)
+
+	page.mu.Lock()
+	page.fcOnClick = &fakeFileChooserSpec{id: "fc3", multiple: false}
+	page.mu.Unlock()
+	if _, err := env.m.PageClick(bid, 1, "e1", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	page.emit("framenavigated", map[string]any{"url": "https://sub.test/", "parentFrame": map[string]any{"url": "https://main.test/"}})
+	page.emit("framenavigated", map[string]any{"url": "https://next.test/", "parentFrame": nil})
+	_, err = env.m.PageUpload(bid, 1, "", []string{"/ok"}, time.Second)
+	env.mustErr(t, "Tab 1 has no pending file chooser — pass ref to upload to a file input directly, or click the upload trigger first.", err)
+
+	page.mu.Lock()
+	page.fcOnClick = &fakeFileChooserSpec{id: "fc4", multiple: false}
+	page.fcCancelErr = errors.New("driver broken")
+	page.mu.Unlock()
+	if _, err := env.m.PageClick(bid, 1, "e1", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.m.PageUpload(bid, 1, "", []string{}, time.Second); err == nil || err.Error() != "driver broken" {
+		t.Fatalf("unexpected cancel error must propagate, got %v", err)
+	}
+
+	page.mu.Lock()
+	page.fcCancelErr = nil
+	page.dialogOnCancel = &fakeDialogSpec{typ: "alert", message: "Cancelled!"}
+	page.mu.Unlock()
+	r, err := env.m.PageUpload(bid, 1, "", []string{}, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dlg, ok := r["dialog"].(map[string]any); !ok || dlg["message"] != "Cancelled!" {
+		t.Fatalf("cancel opening dialog must return dialog note: %v", r)
+	}
+}

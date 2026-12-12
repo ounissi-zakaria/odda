@@ -48,6 +48,9 @@ type Page interface {
 	On(event string, fn func(params map[string]any)) (off func())
 	AcceptDialog(id string, promptText string) error
 	DismissDialog(id string) error
+	SetFileChooserFiles(id string, files []string, timeout time.Duration) error
+	CancelFileChooser(id string) error
+	SettleFileChooser() error
 }
 
 type Context interface {

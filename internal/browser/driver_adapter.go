@@ -151,6 +151,18 @@ func (a pageAdapter) AcceptDialog(id string, promptText string) error {
 
 func (a pageAdapter) DismissDialog(id string) error { return wrapDriverError(a.p.DismissDialog(id)) }
 
+func (a pageAdapter) SetFileChooserFiles(id string, files []string, timeout time.Duration) error {
+	return wrapDriverError(a.p.SetFileChooserFiles(id, files, timeout))
+}
+
+func (a pageAdapter) CancelFileChooser(id string) error {
+	return wrapDriverError(a.p.CancelFileChooser(id))
+}
+
+func (a pageAdapter) SettleFileChooser() error {
+	return wrapDriverError(a.p.SettleFileChooser())
+}
+
 type elementAdapter struct{ e *driver.Element }
 
 func (a elementAdapter) Click(timeout time.Duration) error {

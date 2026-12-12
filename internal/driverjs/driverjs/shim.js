@@ -8,6 +8,8 @@ const pw = () => (chromium ??= require('patchright').chromium);
 const PROTOCOL = 1;
 const SHUTDOWN_GRACE_MS = 10000;
 const WAIT_POLL_MS = 25;
+const FILE_CHOOSER_SETTLE_MS = 200;
+const FILE_CHOOSER_PROBE_TIMEOUT_MS = 500;
 const CONTEXT_LOST = /Execution context was destroyed|Cannot find context with specified id/;
 
 const API_NAME_PREFIX = /^([a-z][A-Za-z]*)\.([A-Za-z]+)(: )/;
@@ -155,15 +157,17 @@ function evaluateInPage({ expression, arg }) {
   }
 }
 
-function createBackend() {
+function createBackend({ fileChooserSettleMs = FILE_CHOOSER_SETTLE_MS, probeFileChooser = true } = {}) {
   let emit = () => {};
   let nextId = 0;
   let nextDialog = 0;
+  let nextFileChooser = 0;
   const contexts = new Map();
   const pages = new Map();
   const pageIds = new WeakMap();
   const sessions = new Map();
   const dialogs = new Map();
+  const fileChoosers = new Map();
   const tombstones = [];
   const TOMBSTONE_LIMIT = 512;
   const dialogTombstones = [];
@@ -183,6 +187,114 @@ function createBackend() {
     rec.listeners.clear();
   }
 
+  function disposeFileChooser(id) {
+    const rec = fileChoosers.get(id);
+    if (!rec || rec.closed) return;
+    rec.closed = true;
+    fileChoosers.delete(id);
+    try {
+      const el = typeof rec.fc?.element === 'function' ? rec.fc.element() : null;
+      if (el && typeof el.dispose === 'function') Promise.resolve(el.dispose()).catch(() => {});
+    } catch {}
+  }
+
+  function clearPageFileChooser(pageRec) {
+    if (!pageRec) return;
+    if (pageRec.fileChooserId) {
+      disposeFileChooser(pageRec.fileChooserId);
+      pageRec.fileChooserId = null;
+    }
+    pageRec.pendingFileChooser = null;
+  }
+
+  function forgetPageFileChooser(pageId, fcId) {
+    disposeFileChooser(fcId);
+    const pageRec = pages.get(pageId);
+    if (pageRec && pageRec.fileChooserId === fcId) {
+      pageRec.fileChooserId = null;
+      pageRec.pendingFileChooser = null;
+    }
+  }
+
+  function hasOpenDialogOnPage(pageId) {
+    for (const d of dialogs.values()) if (d.page === pageId && !d.handled) return true;
+    return false;
+  }
+
+  // See ADR-0064.
+  async function waitPageSignal(pageRec, ms, probePromise) {
+    const p = pageRec.page;
+    let timer;
+    let onStop;
+    let onNav;
+    await new Promise((resolve) => {
+      let done = false;
+      onStop = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      onNav = (frame) => {
+        if (typeof p.mainFrame === 'function' && frame === p.mainFrame()) onStop();
+      };
+      timer = setTimeout(onStop, ms);
+      timer.unref();
+      if (typeof p.on === 'function') {
+        p.on('filechooser', onStop);
+        p.on('dialog', onStop);
+        p.on('close', onStop);
+        p.on('framenavigated', onNav);
+      }
+      if (probePromise) probePromise.then(onStop, onStop);
+    });
+    clearTimeout(timer);
+    if (typeof p.removeListener === 'function') {
+      p.removeListener('filechooser', onStop);
+      p.removeListener('dialog', onStop);
+      p.removeListener('close', onStop);
+      p.removeListener('framenavigated', onNav);
+    }
+  }
+
+  async function settleFileChooser(pageRec, beforeSeq, beforeNavSeq) {
+    if (!pageRec || !pageRec.page || pageRec.closed) return false;
+    const stillWaiting = () =>
+      pageRec.page &&
+      !pageRec.closed &&
+      pageRec.fileChooserSeq === beforeSeq &&
+      pageRec.navSeq === beforeNavSeq &&
+      !hasOpenDialogOnPage(pageRec.id);
+    if (stillWaiting()) {
+      if (fileChooserSettleMs > 0) {
+        await waitPageSignal(pageRec, fileChooserSettleMs, null);
+      }
+      if (probeFileChooser && typeof pageRec.page?.evaluate === 'function') {
+        for (let i = 0; i < 2 && stillWaiting(); i++) {
+          const probe = Promise.resolve()
+            .then(() => pageRec.page.evaluate(() => 0))
+            .catch(() => {});
+          await waitPageSignal(pageRec, FILE_CHOOSER_PROBE_TIMEOUT_MS, probe);
+        }
+      }
+    }
+    await pageRec.fileChooserWork;
+    return pageRec.fileChooserSeq !== beforeSeq && pageRec.fileChooserId !== null;
+  }
+
+  async function withFileChooserSettle(pageRec, fn) {
+    const beforeSeq = pageRec ? pageRec.fileChooserSeq : 0;
+    const beforeNavSeq = pageRec ? pageRec.navSeq : 0;
+    await fn();
+    return pageRec && (await settleFileChooser(pageRec, beforeSeq, beforeNavSeq)) ? { fileChooser: true } : {};
+  }
+
+  function activeFileChooser(id) {
+    const rec = fileChoosers.get(id);
+    if (!rec || rec.closed) throw new Error('File chooser is no longer active');
+    const el = typeof rec.fc.element === 'function' ? rec.fc.element() : null;
+    return { rec, el };
+  }
+
   function forgetPage(id) {
     const rec = pages.get(id);
     if (!rec || !rec.page) return;
@@ -193,10 +305,14 @@ function createBackend() {
     for (const [event, listener] of rec.listeners) page.removeListener(event, listener);
     rec.listeners.clear();
     page.removeListener('dialog', rec.dialogListener);
+    page.removeListener('filechooser', rec.fileChooserListener);
+    page.removeListener('framenavigated', rec.navListener);
     page.removeListener('close', rec.closeListener);
     rec.page = null;
     rec.pendingDialogs = [];
+    clearPageFileChooser(rec);
     for (const [did, d] of dialogs) if (d.page === id) dialogs.delete(did);
+    for (const [fcid, fc] of fileChoosers) if (fc.page === id) disposeFileChooser(fcid);
     for (const sid of sessions.keys()) if (sessions.get(sid).page === id) forgetSession(sid);
     tombstones.push(id);
     if (tombstones.length > TOMBSTONE_LIMIT) {
@@ -222,13 +338,30 @@ function createBackend() {
     for (const pid of pages.keys()) if (pages.get(pid).contextId === id) forgetPage(pid);
     for (const sid of sessions.keys()) if (sessions.get(sid).contextId === id) forgetSession(sid);
     for (const [did, d] of dialogs) if (d.contextId === id) dialogs.delete(did);
+    for (const [fcid, fc] of fileChoosers) if (fc.contextId === id) disposeFileChooser(fcid);
   }
 
   function registerPage(page, contextId) {
     let id = pageIds.get(page);
     if (id !== undefined) return id;
     id = ++nextId;
-    const rec = { page, contextId, dialogSubscribed: false, pendingDialogs: [], closed: page.isClosed(), listeners: new Map() };
+    const rec = {
+      id,
+      page,
+      contextId,
+      dialogSubscribed: false,
+      pendingDialogs: [],
+      fileChooserSubscribed: false,
+      pendingFileChooser: null,
+      fileChooserId: null,
+      fileChooserSeq: 0,
+      navSeq: 0,
+      lastEvalFileChooserSeq: 0,
+      lastEvalNavSeq: 0,
+      fileChooserWork: Promise.resolve(),
+      closed: page.isClosed(),
+      listeners: new Map(),
+    };
     pageIds.set(page, id);
     pages.set(id, rec);
     // See ADR-0022.
@@ -239,17 +372,58 @@ function createBackend() {
       if (rec.dialogSubscribed) emit('pageDialog', { page: id, ...info });
       else rec.pendingDialogs.push(info);
     };
+    // See ADR-0064.
+    rec.fileChooserListener = (fc) => {
+      rec.fileChooserSeq++;
+      const fcid = 'fc' + (++nextFileChooser);
+      if (rec.fileChooserId) disposeFileChooser(rec.fileChooserId);
+      const multiple = typeof fc.isMultiple === 'function' ? Boolean(fc.isMultiple()) : false;
+      const entry = { fc, contextId, page: id, multiple, accept: '', closed: false };
+      fileChoosers.set(fcid, entry);
+      rec.fileChooserId = fcid;
+      const work = (async () => {
+        let accept = '';
+        try {
+          const el = typeof fc.element === 'function' ? fc.element() : null;
+          if (el && typeof el.evaluate === 'function') {
+            accept = String((await el.evaluate((node) => node.getAttribute('accept') || '')) || '');
+          }
+        } catch {}
+        if (entry.closed || rec.closed || rec.fileChooserId !== fcid) return;
+        entry.accept = accept;
+        const info = { id: fcid, multiple };
+        if (accept) info.accept = accept;
+        if (rec.fileChooserSubscribed) emit('pageFileChooser', { page: id, ...info });
+        else rec.pendingFileChooser = info;
+      })();
+      rec.fileChooserWork = work;
+    };
+    rec.navListener = (frame) => {
+      if (rec.page && typeof rec.page.mainFrame === 'function' && frame === rec.page.mainFrame()) {
+        rec.navSeq++;
+        clearPageFileChooser(rec);
+      }
+    };
     rec.closeListener = () => {
       rec.closed = true;
       emit('pageClose', { page: id });
       forgetPage(id);
     };
     page.on('dialog', rec.dialogListener);
+    page.on('filechooser', rec.fileChooserListener);
+    page.on('framenavigated', rec.navListener);
     page.on('close', rec.closeListener);
     return id;
   }
 
   const pageSummary = (id) => ({ page: id, closed: pages.get(id).closed });
+
+  async function ensureFileChooserReady(p) {
+    if (probeFileChooser && p && typeof p.evaluate === 'function' && !p.isClosed()) {
+      await Promise.resolve();
+      await p.evaluate(() => 0).catch(() => {});
+    }
+  }
 
   function registerSession(session, contextId, page) {
     const id = ++nextId;
@@ -282,7 +456,10 @@ function createBackend() {
       const context = await pw().launchPersistentContext(params.userDataDir, options);
       const id = ++nextId;
       contexts.set(id, { context });
-      const result = { context: id, pages: context.pages().map((p) => pageSummary(registerPage(p, id))) };
+      const existingPages = context.pages();
+      const summaries = existingPages.map((p) => pageSummary(registerPage(p, id)));
+      await Promise.all(existingPages.map(ensureFileChooserReady));
+      const result = { context: id, pages: summaries };
       context.on('page', (p) => emit('page', { context: id, ...pageSummary(registerPage(p, id)) }));
       context.on('close', () => {
         emit('contextClose', { context: id });
@@ -297,7 +474,10 @@ function createBackend() {
     },
     async contextNewPage(params) {
       const contextId = params.context;
-      return pageSummary(registerPage(await browserContext(params).newPage(), contextId));
+      const p = await browserContext(params).newPage();
+      const summary = pageSummary(registerPage(p, contextId));
+      await ensureFileChooserReady(p);
+      return summary;
     },
     async contextPages(params) {
       const contextId = params.context;
@@ -371,8 +551,15 @@ function createBackend() {
       };
     },
     async pageEvaluate(params) {
+      const rec = get(pages, params.page, 'page');
+      rec.lastEvalFileChooserSeq = rec.fileChooserSeq;
+      rec.lastEvalNavSeq = rec.navSeq;
       const value = await page(params).evaluate(evaluateInPage, { expression: params.expression }, undefined, false);
       return { value };
+    },
+    async pageSettleFileChooser(params) {
+      const rec = get(pages, params.page, 'page');
+      return (await settleFileChooser(rec, rec.lastEvalFileChooserSeq, rec.lastEvalNavSeq)) ? { fileChooser: true } : {};
     },
     async pageWaitForFunction(params) {
       let timer;
@@ -428,8 +615,8 @@ function createBackend() {
       return { snapshot: await page(params).ariaSnapshot(options) };
     },
     async pageMouseClick(params) {
-      await page(params).mouse.click(params.x, params.y);
-      return {};
+      const rec = get(pages, params.page, 'page');
+      return withFileChooserSettle(rec, () => page(params).mouse.click(params.x, params.y));
     },
     async pageMouseMove(params) {
       await page(params).mouse.move(params.x, params.y);
@@ -447,6 +634,14 @@ function createBackend() {
         rec.pendingDialogs = [];
         return {};
       }
+      if (event === 'filechooser') {
+        rec.fileChooserSubscribed = true;
+        if (rec.pendingFileChooser) {
+          emit('pageFileChooser', { page: id, ...rec.pendingFileChooser });
+          rec.pendingFileChooser = null;
+        }
+        return {};
+      }
       if (!rec.listeners.has(event)) {
         const listener = (...args) => emit('pageEvent', { page: id, event, payload: payloadFor(args) });
         rec.listeners.set(event, listener);
@@ -455,8 +650,8 @@ function createBackend() {
       return {};
     },
     async locatorClick(params) {
-      await page(params).locator('aria-ref=' + params.ref).click({ timeout: params.timeout });
-      return {};
+      const rec = get(pages, params.page, 'page');
+      return withFileChooserSettle(rec, () => page(params).locator('aria-ref=' + params.ref).click({ timeout: params.timeout }));
     },
     async locatorFill(params) {
       await page(params).locator('aria-ref=' + params.ref).fill(params.value, { timeout: params.timeout });
@@ -475,15 +670,60 @@ function createBackend() {
     async dialogAccept(params) {
       const rec = get(dialogs, params.dialog, 'dialog');
       if (rec.handled) throw new Error('Cannot accept dialog which is already handled!');
-      await rec.dialog.accept(params.promptText || undefined);
-      forgetDialog(params.dialog);
-      return {};
+      const pageRec = pages.get(rec.page);
+      return withFileChooserSettle(pageRec, async () => {
+        await rec.dialog.accept(params.promptText || undefined);
+        forgetDialog(params.dialog);
+      });
     },
     async dialogDismiss(params) {
       const rec = get(dialogs, params.dialog, 'dialog');
       if (rec.handled) throw new Error('Cannot dismiss dialog which is already handled!');
-      await rec.dialog.dismiss();
-      forgetDialog(params.dialog);
+      const pageRec = pages.get(rec.page);
+      return withFileChooserSettle(pageRec, async () => {
+        await rec.dialog.dismiss();
+        forgetDialog(params.dialog);
+      });
+    },
+    // See ADR-0064.
+    async fileChooserSetFiles(params) {
+      const { rec, el } = activeFileChooser(params.fileChooser);
+      if (el && typeof el.evaluate === 'function') {
+        let connected = false;
+        try {
+          connected = Boolean(await el.evaluate((node) => node.isConnected));
+        } catch {
+          connected = false;
+        }
+        if (!connected) {
+          forgetPageFileChooser(rec.page, params.fileChooser);
+          const err = new Error('File chooser input is no longer connected to the DOM');
+          err.name = 'DetachedFileChooserError';
+          throw err;
+        }
+      }
+      await rec.fc.setFiles(Array.isArray(params.files) ? params.files : [], { timeout: params.timeout });
+      forgetPageFileChooser(rec.page, params.fileChooser);
+      return {};
+    },
+    async fileChooserCancel(params) {
+      const { rec, el } = activeFileChooser(params.fileChooser);
+      rec.closed = true;
+      fileChoosers.delete(params.fileChooser);
+      const pageRec = pages.get(rec.page);
+      if (pageRec && pageRec.fileChooserId === params.fileChooser) {
+        pageRec.fileChooserId = null;
+        pageRec.pendingFileChooser = null;
+      }
+      try {
+        if (el && typeof el.evaluate === 'function') {
+          await el.evaluate((node) => {
+            if (node.isConnected) node.dispatchEvent(new Event('cancel', { bubbles: true }));
+          });
+        }
+      } catch {} finally {
+        if (el && typeof el.dispose === 'function') Promise.resolve(el.dispose()).catch(() => {});
+      }
       return {};
     },
   };
@@ -508,7 +748,7 @@ function createBackend() {
       for (const rec of pages.values()) if (rec.page) live++;
       let pending = 0;
       for (const rec of dialogs.values()) if (!rec.handled) pending++;
-      return { contexts: contexts.size, pages: live, sessions: sessions.size, dialogs: pending };
+      return { contexts: contexts.size, pages: live, sessions: sessions.size, dialogs: pending, fileChoosers: fileChoosers.size };
     },
   };
 }
