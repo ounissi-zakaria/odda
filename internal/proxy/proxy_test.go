@@ -1600,3 +1600,49 @@ func TestConnectIPClientDropMidClientHelloWritesNoFlow(t *testing.T) {
 		t.Fatalf("truncated ClientHello wrote flows: %+v", recs)
 	}
 }
+
+func TestEmptyChunkedRedirectTerminatesOnKeepAlive(t *testing.T) {
+	addr, _ := startScriptedOrigin(t, func(n int, c net.Conn) {
+		if n == 1 {
+			_, _ = io.WriteString(c, "HTTP/1.1 302 Found\r\nLocation: /next\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n")
+	})
+	rig := newRig(t, nil)
+	conn := rawDial(t, addrOf(t, rig.p.URL()))
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	br := bufio.NewReader(conn)
+
+	if _, err := io.WriteString(conn, fmt.Sprintf("GET http://%s/start HTTP/1.1\r\nHost: %s\r\n\r\n", addr, addr)); err != nil {
+		t.Fatal(err)
+	}
+	resp1, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("read 302 response: %v", err)
+	}
+	body1, err := io.ReadAll(resp1.Body)
+	resp1.Body.Close()
+	if err != nil {
+		t.Fatalf("read empty chunked 302 body: %v", err)
+	}
+	if resp1.StatusCode != 302 || resp1.Header.Get("Location") != "/next" || len(body1) != 0 {
+		t.Fatalf("resp1 = %d loc=%q body=%q", resp1.StatusCode, resp1.Header.Get("Location"), body1)
+	}
+
+	if _, err := io.WriteString(conn, fmt.Sprintf("GET http://%s/next HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", addr, addr)); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil {
+		t.Fatalf("read second keep-alive response: %v", err)
+	}
+	body2, err := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if err != nil {
+		t.Fatalf("read second body: %v", err)
+	}
+	if resp2.StatusCode != 200 || string(body2) != "ok" {
+		t.Fatalf("resp2 = %d body=%q", resp2.StatusCode, body2)
+	}
+}

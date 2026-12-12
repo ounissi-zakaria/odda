@@ -302,10 +302,11 @@ func writeH1Response(conn net.Conn, req *httpx.Request, resp *httpx.Response, ke
 		headers.Remove(name)
 	}
 	version := wireVersion(req.Version)
+	bodyAllowed := responseBodyAllowed(resp.StatusCode, req.Method)
 	body := resp.Body
-	if !responseBodyAllowed(resp.StatusCode, req.Method) {
+	if !bodyAllowed {
 		body = nil
-	} else if resp.Headers.IsChunked() {
+	} else if resp.Headers.IsChunked() && version != "HTTP/1.0" {
 		headers.Set("Transfer-Encoding", "chunked")
 	} else {
 		headers.Set("Content-Length", strconv.Itoa(len(body)))
@@ -322,7 +323,7 @@ func writeH1Response(conn net.Conn, req *httpx.Request, resp *httpx.Response, ke
 		reason = http.StatusText(resp.StatusCode)
 	}
 	buf.Write(wireHead(fmt.Sprintf("%s %d %s", version, resp.StatusCode, reason), headers))
-	if body == nil {
+	if !bodyAllowed {
 		_, err := conn.Write(buf.Bytes())
 		return err
 	}
