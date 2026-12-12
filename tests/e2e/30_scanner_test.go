@@ -1989,7 +1989,7 @@ func TestConcurrentSessionsObserveTheirOwnFlowsOnly(t *testing.T) {
 	t.Parallel()
 	dataDir := filepath.Join(t.TempDir(), ".odda")
 	cfgHome := e2efix.TempConfigHome(t)
-	fx := e2efix.FixtureSite(t, []string{fxStackTrace}, "")
+	fx := e2efix.FixtureSite(t, []string{fxStackTrace, "private-key.html", "aws-key-body.txt"}, "")
 	a := StartOn(t, dataDir, cfgHome)
 	a.SeedSlot("disclosure")
 	b := startSubprocessIn(t, filepath.Dir(dataDir), cfgHome)
@@ -1998,10 +1998,10 @@ func TestConcurrentSessionsObserveTheirOwnFlowsOnly(t *testing.T) {
 		t.Fatalf("both sessions share proxy %s", proxyA)
 	}
 
-	for _, c := range []struct{ marker, proxy string }{
-		{"t07-cc-a1", proxyA}, {"t07-cc-b1", proxyB}, {"t07-cc-a2", proxyA},
+	for _, c := range []struct{ fixture, marker, proxy string }{
+		{fxStackTrace, "t07-cc-a1", proxyA}, {fxStackTrace, "t07-cc-b1", proxyB}, {"private-key.html", "t07-cc-a2", proxyA},
 	} {
-		if got := scanCurlStatus(t, fx.Base()+"/"+fxStackTrace+"?marker="+c.marker, c.proxy); got != "200" {
+		if got := scanCurlStatus(t, fx.Base()+"/"+c.fixture+"?marker="+c.marker, c.proxy); got != "200" {
 			t.Fatalf("curl %q", got)
 		}
 	}
@@ -2025,15 +2025,20 @@ func TestConcurrentSessionsObserveTheirOwnFlowsOnly(t *testing.T) {
 	}
 	for _, c := range []struct {
 		finding map[string]any
+		ruleID  string
 		flowID  string
-	}{{findingA1, asStr(flowA1["id"])}, {findingA2, asStr(flowA2["id"])}, {findingB1, asStr(flowB1["id"])}} {
-		if c.finding["rule_id"] != "disclosure.stack-trace" || c.finding["flow_id"] != c.flowID || c.finding["severity"] != "high" {
+	}{
+		{findingA1, "disclosure.stack-trace", asStr(flowA1["id"])},
+		{findingA2, "disclosure.private-key", asStr(flowA2["id"])},
+		{findingB1, "disclosure.stack-trace", asStr(flowB1["id"])},
+	} {
+		if c.finding["rule_id"] != c.ruleID || c.finding["flow_id"] != c.flowID || c.finding["severity"] != "high" {
 			t.Fatalf("finding %v", c.finding)
 		}
 	}
 	b.Shutdown()
 
-	if got := scanCurlStatus(t, fx.Base()+"/"+fxStackTrace+"?marker=t07-cc-a3", proxyA); got != "200" {
+	if got := scanCurlStatus(t, fx.Base()+"/aws-key-body.txt?marker=t07-cc-a3", proxyA); got != "200" {
 		t.Fatalf("curl %q", got)
 	}
 	flowA3 := a.WaitFlow("t07-cc-a3")
@@ -2070,8 +2075,8 @@ func TestDrainKeepsLoopLiveAndOrderedDuringSlowScans(t *testing.T) {
 	hb := startHeartbeat(5 * time.Millisecond)
 	time.Sleep(50 * time.Millisecond)
 
-	s.Observe(storedFlow(t, dataDir, "00001", []byte("payload"), storedFlowOpts{}))
-	s.Observe(storedFlow(t, dataDir, "00002", []byte("payload"), storedFlowOpts{}))
+	s.Observe(storedFlow(t, dataDir, "00001", []byte("payload-00001"), storedFlowOpts{}))
+	s.Observe(storedFlow(t, dataDir, "00002", []byte("payload-00002"), storedFlowOpts{}))
 
 	path := filepath.Join(dataDir, "scanner", "findings.jsonl")
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
@@ -2343,7 +2348,7 @@ func expectedBodyFinding(t *testing.T, rule *scanner.Rule, flowID, body string) 
 	for _, r := range rule.Refs {
 		refs = append(refs, r)
 	}
-	return map[string]any{"rule_id": rule.ID, "flow_id": flowID, "severity": string(rule.Severity), "title": rule.Title, "evidence": evidence, "refs": refs}
+	return map[string]any{"rule_id": rule.ID, "flow_id": flowID, "host": "fixture.local", "path": "/" + flowID + ".txt", "severity": string(rule.Severity), "title": rule.Title, "evidence": evidence, "refs": refs}
 }
 func runeSpan(text string, start, end int) string {
 	lo, hi, n := -1, -1, 0
@@ -2509,7 +2514,7 @@ func TestConfirmationRunsOnlyOnApproximationHitBodies(t *testing.T) {
 			evidence = append(evidence, map[string]any{"where": "response_body", "offset": float64(span.Start), "detail": clipRunes(runeSpan(t13HitBody, span.Start, span.End), 200)})
 		}
 	}
-	want := map[string]any{"rule_id": "user.ticket13-refused", "flow_id": hitFlow["id"], "severity": "low", "title": "Ticket 13 refusal families", "evidence": evidence, "refs": []any{}}
+	want := map[string]any{"rule_id": "user.ticket13-refused", "flow_id": hitFlow["id"], "host": hitFlow["host"], "path": hitFlow["path"], "severity": "low", "title": "Ticket 13 refusal families", "evidence": evidence, "refs": []any{}}
 	if !reflect.DeepEqual(finding, want) {
 		t.Fatalf("finding %v\nwant %v", finding, want)
 	}

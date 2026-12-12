@@ -20,17 +20,35 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 )
 
-// See ADR-0034, ADR-0052, ADR-0045.
+// See ADR-0034, ADR-0052, ADR-0045, ADR-0065.
 const (
 	evidenceDetailMax = 200
 	memoBudgetBytes   = 8 << 20
 	memoMaxEntries    = 1024
 
 	responseBody    = "response_body"
+	responseDOM     = "response_dom"
+	responseJSON    = "response_json"
 	responseHeaders = "response_headers"
 	requestQuery    = "request_query"
 	requestHeaders  = "request_headers"
 )
+
+type dedupeKey struct {
+	ruleID string
+	host   string
+	digest [32]byte
+}
+
+type pendingFinding struct {
+	finding Finding
+	dedupe  *dedupeKey
+}
+
+type pendingBatch struct {
+	epoch    *rulesetEpoch
+	findings []pendingFinding
+}
 
 type arrival struct {
 	rec   flowstore.Record
@@ -58,7 +76,7 @@ type Scanner struct {
 	orderMu sync.Mutex
 	drained sync.Cond
 	nextSeq int
-	pending map[int][]Finding
+	pending map[int]pendingBatch
 
 	laneMu      sync.Mutex
 	laneCond    *sync.Cond
@@ -79,7 +97,7 @@ func New(dataDir string) *Scanner {
 		dataDir:      dataDir,
 		findingsPath: filepath.Join(dataDir, "scanner", "findings.jsonl"),
 		notify:       make(chan struct{}, 1),
-		pending:      map[int][]Finding{},
+		pending:      map[int]pendingBatch{},
 		nextSeq:      1,
 		index:        newFlowIndex(dataDir),
 		retain:       flowstore.Retainer{Max: 64 << 20},
@@ -217,7 +235,7 @@ func (s *Scanner) worker(ctx context.Context) {
 		}
 		findings := s.scanRecord(a, a.epoch)
 		s.retain.Release(a.cap)
-		s.commit(a.seq, findings)
+		s.commit(a.seq, a.epoch, findings)
 		if ctx.Err() != nil {
 			return
 		}
@@ -236,19 +254,27 @@ func (s *Scanner) pop() (arrival, bool) {
 	return a, true
 }
 
-func (s *Scanner) commit(seq int, findings []Finding) {
+func (s *Scanner) commit(seq int, epoch *rulesetEpoch, findings []pendingFinding) {
 	s.orderMu.Lock()
 	defer s.orderMu.Unlock()
-	s.pending[seq] = findings
+	s.pending[seq] = pendingBatch{epoch: epoch, findings: findings}
 	for {
-		f, ok := s.pending[s.nextSeq]
+		batch, ok := s.pending[s.nextSeq]
 		if !ok {
 			return
 		}
 		delete(s.pending, s.nextSeq)
 		s.nextSeq++
-		for i := range f {
-			s.emit(&f[i])
+		for i := range batch.findings {
+			pf := &batch.findings[i]
+			if pf.dedupe != nil {
+				if _, seen := batch.epoch.emitted[*pf.dedupe]; seen {
+					continue
+				}
+			}
+			if s.emit(&pf.finding) && pf.dedupe != nil {
+				batch.epoch.emitted[*pf.dedupe] = struct{}{}
+			}
 		}
 		s.drained.Broadcast()
 	}
@@ -265,11 +291,12 @@ type rulesetEpoch struct {
 	scansBody    bool
 	memoizable   bool
 	memo         *memo
+	emitted      map[dedupeKey]struct{}
 	lanes        []*laneEntry
 }
 
 func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
-	e := &rulesetEpoch{rules: rules, serial: serial, memo: newMemo()}
+	e := &rulesetEpoch{rules: rules, serial: serial, memo: newMemo(), emitted: map[dedupeKey]struct{}{}}
 	var flat []*Pattern
 	for _, r := range rules {
 		c := r.compiled
@@ -412,7 +439,7 @@ type bodyStage struct {
 	corpusSpans  [][][]Span
 }
 
-func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
+func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []pendingFinding {
 	rec := a.rec
 	flowID := rec.ID
 	view := NewFlowView(s.dataDir, rec)
@@ -426,8 +453,7 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 	type scanResult struct {
 		ran     bool
 		failed  bool
-		handled bool
-		found   []Finding
+		outcome scanOutcome
 	}
 	js := make([]scanResult, len(epoch.rules))
 	run := func(index int) {
@@ -435,7 +461,7 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 		js[index] = scanResult{ran: true}
 		err := guard(func() error {
 			var err error
-			js[index].found, js[index].handled, err = s.scanRule(rule, view, epoch, digest, index, stage)
+			js[index].outcome, err = s.scanRule(rule, view, epoch, digest, index, stage)
 			return err
 		})
 		if err != nil {
@@ -452,7 +478,17 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 		}
 		s.laneRelease(entry.lane, a.seq)
 	}
-	var findings []Finding
+	var findings []pendingFinding
+	addFinding := func(f Finding, dedupable bool) {
+		f.Host = rec.Host
+		f.Path = rec.Path
+		var dk *dedupeKey
+		if dedupable && len(digest) == sha256.Size && IsBodyOnlyEvidence(f.Evidence) {
+			k := dedupeKey{ruleID: f.RuleID, host: f.Host, digest: bytesToDigest(digest)}
+			dk = &k
+		}
+		findings = append(findings, pendingFinding{finding: f, dedupe: dk})
+	}
 	for index, rule := range epoch.rules {
 		if !js[index].ran && rule.Scan != nil {
 			run(index)
@@ -461,8 +497,10 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 			if js[index].failed {
 				continue
 			}
-			if js[index].handled {
-				findings = append(findings, js[index].found...)
+			if js[index].outcome.handled {
+				for _, f := range js[index].outcome.found {
+					addFinding(f, js[index].outcome.pure)
+				}
 				continue
 			}
 		}
@@ -477,10 +515,24 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []Finding {
 			continue
 		}
 		if len(evidence) > 0 {
-			findings = append(findings, Finding{RuleID: rule.ID, FlowID: flowID, Severity: rule.Severity, Title: rule.Title, Evidence: evidence, Refs: rule.Refs})
+			addFinding(Finding{RuleID: rule.ID, FlowID: flowID, Severity: rule.Severity, Title: rule.Title, Evidence: evidence, Refs: rule.Refs}, true)
 		}
 	}
 	return findings
+}
+
+func IsBodyOnlyEvidence(ev []Evidence) bool {
+	if len(ev) == 0 {
+		return false
+	}
+	for _, e := range ev {
+		switch e.Where {
+		case responseBody, responseDOM, responseJSON:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func guard(fn func() error) (err error) {
@@ -629,14 +681,20 @@ func spansToRunes(spans []byteSpan, off *offsets) []Span {
 	return out
 }
 
-func (s *Scanner) scanRule(rule *Rule, view *FlowView, epoch *rulesetEpoch, digest []byte, index int, stage *bodyStage) ([]Finding, bool, error) {
+type scanOutcome struct {
+	found   []Finding
+	handled bool
+	pure    bool
+}
+
+func (s *Scanner) scanRule(rule *Rule, view *FlowView, epoch *rulesetEpoch, digest []byte, index int, stage *bodyStage) (scanOutcome, error) {
 	if rule.Scan == nil {
-		return nil, false, nil
+		return scanOutcome{}, nil
 	}
 	bodySpans := stage.corpusSpans[index]
 	if digest == nil {
 		findings, err := rule.Scan(view, bodySpans)
-		return findings, findings != nil, err
+		return scanOutcome{found: findings, handled: findings != nil}, err
 	}
 	key := scanKey{epoch: epoch.serial, digest: bytesToDigest(digest), facet: view.DatasetFacet(), rule: index}
 	if cached, ok := epoch.memo.get(epoch.memo.scan, key); ok {
@@ -646,18 +704,19 @@ func (s *Scanner) scanRule(rule *Rule, view *FlowView, epoch *rulesetEpoch, dige
 			out[i] = f
 			out[i].FlowID = flowID
 		}
-		return out, true, nil
+		return scanOutcome{found: out, handled: true, pure: true}, nil
 	}
 	prev := view.beginTrack()
 	findings, err := rule.Scan(view, bodySpans)
 	reads := view.endTrack(prev)
 	if err != nil {
-		return nil, true, err
+		return scanOutcome{handled: true}, err
 	}
-	if findings != nil && view.datasetPure(reads) {
+	pure := view.datasetPure(reads)
+	if findings != nil && pure {
 		epoch.memo.put(epoch.memo.scan, key, findings, findingsSize(findings))
 	}
-	return findings, findings != nil, nil
+	return scanOutcome{found: findings, handled: findings != nil, pure: pure}, nil
 }
 
 func (s *Scanner) match(rule *Rule, view *FlowView, stage *bodyStage, index int) ([]Evidence, error) {
@@ -828,10 +887,12 @@ func pairEvidence(patterns []*Pattern, items []evidenceItem, where string) ([]Ev
 	return evidence, nil
 }
 
-func (s *Scanner) emit(f *Finding) {
+func (s *Scanner) emit(f *Finding) bool {
 	line, err := pyjson.MarshalLine(pyjson.Obj{
 		{Key: "rule_id", Value: f.RuleID},
 		{Key: "flow_id", Value: f.FlowID},
+		{Key: "host", Value: f.Host},
+		{Key: "path", Value: f.Path},
 		{Key: "severity", Value: string(f.Severity)},
 		{Key: "title", Value: f.Title},
 		{Key: "evidence", Value: evidenceJSON(f.Evidence)},
@@ -842,7 +903,9 @@ func (s *Scanner) emit(f *Finding) {
 	}
 	if err != nil {
 		slog.Error("scanner could not record finding for rule; skipped", "rule", f.RuleID, "err", err)
+		return false
 	}
+	return true
 }
 
 func (s *Scanner) appendFinding(line []byte) error {

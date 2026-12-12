@@ -193,7 +193,7 @@ The session-live passive analyzer of captured traffic: starts with each MCP sess
 _Avoid_: watcher, monitor, audit module, linter
 
 **Finding**:
-The record of one Rule matching one Flow: a severity-tagged observation with aggregated evidence and references, keyed by the Rule–Flow pair. Findings accumulate append-only like Flows — an observation is never retracted; removing a Rule stops future Findings without erasing past ones.
+The record of one Rule matching a Flow: a severity-tagged observation carrying the Flow's `flow_id`, `host`, and `path` alongside aggregated evidence and references. Findings accumulate append-only like Flows — an observation is never retracted; removing a Rule stops future Findings without erasing past ones. Response-body-only Findings (`response_body`, `response_dom`, `response_json` from declarative matchers or facet-pure `scan()` overrides) deduplicate per `(rule_id, host, body_sha256)` within a Ruleset epoch; header, request, mixed-evidence, and impure `scan()` Findings emit per Flow. See ADR-0065.
 _Avoid_: alert, issue, hit, match
 
 **Rule**:
@@ -225,7 +225,7 @@ One immutable generation of the Scanner's live ruleset: the rules plus their com
 _Avoid_: ruleset version, rule generation, database generation, engine epoch
 
 **Body memoization**:
-The per-epoch cache of a Ruleset epoch's response-body scan results: keyed by (epoch, digest of the stored body bytes), holding every Rule's pre-gate body-stage evidence — dataset-backed `scan()` results included — under a byte-budget LRU with a hard entry cap. Gates stay per Flow (they filter after the cache), evidence assembly beyond the body and Finding emission stay per Flow, and each epoch owns its cache — a ruleset mutation starts the next generation with an empty one — so memoization changes nothing observable except drain time, and a Rule installed after a body was seen still matches that body's later re-arrival.
+The per-epoch cache of a Ruleset epoch's response-body scan results: keyed by (epoch, digest of the stored body bytes), holding every Rule's pre-gate body-stage evidence — dataset-backed `scan()` results included — under a byte-budget LRU with a hard entry cap. Gates and non-body evidence assembly stay per Flow (they filter after the cache), response-body-only Finding emission deduplicates per `(rule_id, host, body_sha256)` within the epoch (ADR-0065), and each epoch owns its cache and dedupe set — a ruleset mutation starts the next generation with empty ones — so a Rule installed after a body was seen still matches that body's later re-arrival.
 _Avoid_: body cache, deduplication, result cache
 
 ## Parameter guessing

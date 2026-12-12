@@ -7,9 +7,16 @@ description: Authors odda scanner rules — rule.js files whose RULES array decl
 
 Captured flows are passively scanned while the session lives: every flow the
 session writes is checked against the installed rules, and matches append to
-`.odda/scanner/findings.jsonl` — one line per rule-flow pair, evidence
-aggregated, never retracted. Nothing is ever sent anywhere (the scanner reads
-captured material only), and flows that predate the session are never scanned.
+`.odda/scanner/findings.jsonl` — each line carries `rule_id`, `flow_id`,
+`host`, `path`, `severity`, `title`, `evidence`, and `refs`, never retracted.
+Response-body-only findings (`response_body`, `response_dom`, `response_json`
+from declarative matchers or `scan()` overrides that only read the flow's
+dataset facet) deduplicate per `(rule_id, host, body_sha256)` within the
+current ruleset epoch (reset on rule install, remove, disable, enable, or a
+new session); header, request, mixed-evidence, and `scan()` overrides reading
+request material or `find_flows` emit per flow. Nothing is ever sent anywhere
+(the scanner reads captured material only), and flows that predate the session
+are never scanned.
 
 ## Installing rules
 
@@ -197,8 +204,9 @@ a `scan` method:
   verbatim (empty array = no findings) and the declared matchers and gates do
   **not** run — the override owns its own gating (check the content type
   yourself).
-- Findings are plain objects with the `findings.jsonl` keys: `{rule_id,
-  flow_id, severity, title, evidence: [{where, offset, detail}], refs}`.
+- Findings are plain objects with `{rule_id, flow_id, severity, title,
+  evidence: [{where, offset, detail}], refs}` (the scanner fills `host` and
+  `path` from the flow record when writing `findings.jsonl`).
 - A rule that throws or runs longer than 5 seconds is skipped for that flow
   (logged); capture is unaffected. Still, check for the material you need.
 

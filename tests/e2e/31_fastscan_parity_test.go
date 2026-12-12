@@ -126,7 +126,9 @@ func engineEvidence(t *testing.T, pats []*scanner.Pattern, bodies []string) [][]
 		t.Fatal(err)
 	}
 	for i, body := range bodies {
-		s.Observe(storedFlow(t, dataDir, fmt.Sprintf("%05d", i), []byte(body), storedFlowOpts{}))
+		rec := storedFlow(t, dataDir, fmt.Sprintf("%05d", i), []byte(body), storedFlowOpts{})
+		rec.Host = fmt.Sprintf("body-%05d.local", i)
+		s.Observe(rec)
 	}
 	stop := startScanner(s)
 	s.Flush()

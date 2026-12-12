@@ -236,7 +236,7 @@ func TestEngineBodyStageRecordsMatchDirectEngine(t *testing.T) {
 			}
 		}
 		if len(evidence) > 0 {
-			expected[rule.ID] = map[string]any{"rule_id": rule.ID, "flow_id": "00001", "severity": string(rule.Severity), "title": rule.Title, "evidence": evidence, "refs": refsAny(rule.Refs)}
+			expected[rule.ID] = map[string]any{"rule_id": rule.ID, "flow_id": "00001", "host": "fixture.local", "path": "/00001.txt", "severity": string(rule.Severity), "title": rule.Title, "evidence": evidence, "refs": refsAny(rule.Refs)}
 		}
 	}
 	wantIDs := []string{"disclosure.stack-trace", "disclosure.frontend-secret", "takeover.s3-nosuchbucket", "takeover.shopify", "exposure.prometheus-metrics"}
@@ -251,7 +251,7 @@ func TestEngineBodyStageRecordsMatchDirectEngine(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(filepath.Join(dataDir, "scanner", "findings.jsonl"))
 	first := strings.SplitN(string(raw), "\n", 2)[0]
-	if !strings.HasPrefix(first, `{"rule_id": "disclosure.stack-trace", "flow_id": "00001", "severity": "high", "title": "Stack trace disclosed in a response body", "evidence": [{"where": "response_body", "offset": `) {
+	if !strings.HasPrefix(first, `{"rule_id": "disclosure.stack-trace", "flow_id": "00001", "host": "fixture.local", "path": "/00001.txt", "severity": "high", "title": "Stack trace disclosed in a response body", "evidence": [{"where": "response_body", "offset": `) {
 		t.Fatalf("line shape = %s", first)
 	}
 }
@@ -360,7 +360,7 @@ func TestDrainKeepsOrderDuringSlowScans(t *testing.T) {
 		t.Fatal(err)
 	}
 	flow := func(id string) flowstore.Record {
-		return storedFlow(t, dataDir, id, []byte("payload"), storedFlowOpts{contentType: "text/plain", statusCode: 200})
+		return storedFlow(t, dataDir, id, []byte("payload-"+id), storedFlowOpts{contentType: "text/plain", statusCode: 200})
 	}
 	t0 := time.Now()
 	index := drain(t, s, []flowstore.Record{flow("00001"), flow("00002")}, 2)
@@ -497,7 +497,7 @@ func TestDuplicateBodyBurstDrainsFromMemo(t *testing.T) {
 		for _, rec := range records {
 			s.Observe(rec)
 		}
-		waitFindings(t, dataDir, len(records), 60*time.Second)
+		s.Flush()
 		elapsed := time.Since(t0)
 		cancel()
 		<-done
@@ -514,7 +514,7 @@ func TestDuplicateBodyBurstDrainsFromMemo(t *testing.T) {
 		dup[i] = burst(7, nil)
 	}
 	dupElapsed, dupFindings, entries := run(dup)
-	if uniqueFindings != 12 || dupFindings != 12 {
+	if uniqueFindings != 12 || dupFindings != 1 {
 		t.Fatalf("findings unique=%d dup=%d", uniqueFindings, dupFindings)
 	}
 	if entries == 0 {
@@ -556,7 +556,7 @@ func TestBodyMemoStaysBoundedUnderPressure(t *testing.T) {
 	}
 }
 
-func TestDuplicateBodyFlowsEachRecordTheirOwnFindings(t *testing.T) {
+func TestDuplicateBodySuppressesBodyOnlyFindingsWhileKeepingNonBody(t *testing.T) {
 	rules := []*Rule{
 		{ID: "t14.body", Severity: Low, Title: "Memo body marker", Body: []string{t14 + "-[0-9]+"}},
 		{ID: "t14.header", Severity: Info, Title: "Memo header marker", Headers: []string{"X-T14-Hit"}},
@@ -568,22 +568,40 @@ func TestDuplicateBodyFlowsEachRecordTheirOwnFindings(t *testing.T) {
 	for _, id := range []string{"00001", "00002"} {
 		records = append(records, storedFlow(t, dataDir, id, body, storedFlowOpts{contentType: "text/plain", statusCode: 200, query: "t14param=yes"}))
 	}
+	otherHost := storedFlow(t, dataDir, "00003", body, storedFlowOpts{contentType: "text/plain", statusCode: 200, query: "t14param=yes"})
+	otherHost.Host = "other.local"
+	records = append(records, otherHost)
+
 	s := New(dataDir)
 	if err := s.Register(rules...); err != nil {
 		t.Fatal(err)
 	}
-	index := drain(t, s, records, 6)
+	index := drain(t, s, records, 8)
 	byPair := map[string]map[string]any{}
 	for _, rec := range index {
 		byPair[rec["flow_id"].(string)+"/"+rec["rule_id"].(string)] = rec
 	}
-	if len(byPair) != 6 {
+	if len(byPair) != 8 {
 		t.Fatalf("pairs = %v", byPair)
 	}
-	for _, ruleID := range []string{"t14.body", "t14.header", "t14.query"} {
+	if byPair["00002/t14.body"] != nil {
+		t.Fatalf("duplicate same-host body finding must be suppressed: %v", byPair["00002/t14.body"])
+	}
+	if byPair["00001/t14.body"]["host"] != "fixture.local" || byPair["00001/t14.body"]["path"] != "/00001.txt?t14param=yes" {
+		t.Fatalf("host/path on 00001 = %v", byPair["00001/t14.body"])
+	}
+	if byPair["00003/t14.body"] == nil || byPair["00003/t14.body"]["host"] != "other.local" {
+		t.Fatalf("different-host identical body must still emit: %v", byPair["00003/t14.body"])
+	}
+	for _, ruleID := range []string{"t14.header", "t14.query"} {
 		first, second := byPair["00001/"+ruleID], byPair["00002/"+ruleID]
+		if first == nil || second == nil {
+			t.Fatalf("%s: expected non-body finding on both flows", ruleID)
+		}
 		delete(first, "flow_id")
 		delete(second, "flow_id")
+		delete(first, "path")
+		delete(second, "path")
 		if !equalJSON(first, second) {
 			t.Fatalf("%s: %v != %v", ruleID, first, second)
 		}
@@ -612,12 +630,12 @@ func TestMemoizedBodyResultsStayPreGate(t *testing.T) {
 	if err := s.Register(rules...); err != nil {
 		t.Fatal(err)
 	}
-	index := drain(t, s, records, 4)
+	index := drain(t, s, records, 2)
 	fired := map[string]bool{}
 	for _, rec := range index {
 		fired[rec["flow_id"].(string)+"/"+rec["rule_id"].(string)] = true
 	}
-	want := map[string]bool{"00002/t14.status-gated": true, "00003/t14.status-gated": true, "00003/t14.type-gated": true, "00004/t14.type-gated": true}
+	want := map[string]bool{"00002/t14.status-gated": true, "00003/t14.type-gated": true}
 	if !equalJSON(fired, want) {
 		t.Fatalf("fired = %v", fired)
 	}
@@ -665,22 +683,31 @@ func TestDatasetScanMemoizedOnFacetWithPerFlowGating(t *testing.T) {
 	if err := s.Register(rule); err != nil {
 		t.Fatal(err)
 	}
-	drain(t, s, records[:2], 1)
-	index := drain(t, s, records[2:], 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.Run(ctx)
+	}()
+	for _, rec := range records[:2] {
+		s.Observe(rec)
+	}
+	s.Flush()
+	for _, rec := range records[2:] {
+		s.Observe(rec)
+	}
+	s.Flush()
+	cancel()
+	<-done
+	index := findingsIndex(t, dataDir)
 	var fired []string
 	for _, rec := range index {
 		if rec["rule_id"] == "t14.dataset" {
 			fired = append(fired, rec["flow_id"].(string))
 		}
 	}
-	if strings.Join(fired, ",") != "00001,00003" {
+	if strings.Join(fired, ",") != "00001" {
 		t.Fatalf("fired = %v", fired)
-	}
-	first, third := index[0], index[1]
-	delete(first, "flow_id")
-	delete(third, "flow_id")
-	if !equalJSON(first, third) {
-		t.Fatalf("%v != %v", first, third)
 	}
 	if n := scans.Load(); n != 2 {
 		t.Fatalf("scans = %d: flows 1 and 3 share body and facet, so the third must replay from the memo", n)
@@ -748,6 +775,30 @@ func TestRuleInstalledAfterBodySeenMatchesItsRearrival(t *testing.T) {
 	sortStrings(pairs)
 	if strings.Join(pairs, ",") != "t14.installed-late/00002,t14.seen-first/00001,t14.seen-first/00002" {
 		t.Fatalf("pairs = %v", pairs)
+	}
+}
+
+func TestMixedEvidenceFindingIsNotDeduplicatedByBody(t *testing.T) {
+	dataDir := t.TempDir()
+	mixed := &Rule{
+		ID:       "t14.mixed",
+		Severity: High,
+		Title:    "Body and header match",
+		Body:     []string{t14 + "-7"},
+		Headers:  []string{"X-T14-Hit"},
+	}
+	body := []byte(t14 + "-7 body\n")
+	records := []flowstore.Record{
+		storedFlow(t, dataDir, "00001", body, storedFlowOpts{contentType: "text/plain", statusCode: 200, query: "t14param=yes"}),
+		storedFlow(t, dataDir, "00002", body, storedFlowOpts{contentType: "text/plain", statusCode: 200, query: "t14param=yes"}),
+	}
+	s := New(dataDir)
+	if err := s.Register(mixed); err != nil {
+		t.Fatal(err)
+	}
+	index := drain(t, s, records, 2)
+	if len(index) != 2 || index[0]["flow_id"] != "00001" || index[1]["flow_id"] != "00002" {
+		t.Fatalf("mixed-evidence findings = %v", index)
 	}
 }
 

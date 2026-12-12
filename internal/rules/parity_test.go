@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/scanner"
 )
 
 func TestFixtureParityWithPython(t *testing.T) {
@@ -20,28 +23,64 @@ func TestFixtureParityWithPython(t *testing.T) {
 		}
 	}
 	records := materialiseCorpus(t, h.dataDir, doc)
-	golden := goldenLines(t)
+	byID := make(map[string]flowstore.Record, len(records))
 	for _, rec := range records {
+		byID[rec.ID] = rec
 		h.s.Observe(rec)
 	}
-	deadline := time.Now().Add(settleTimeout)
-	var got []string
-	for time.Now().Before(deadline) {
-		if got = h.findingLines(); len(got) >= len(golden) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond)
-	got = h.findingLines()
+	h.s.Flush()
+	got := h.findingLines()
+	golden := dedupeGolden(t, goldenLines(t), byID)
 	if len(got) != len(golden) {
 		t.Fatalf("finding count: go %d, python %d\nfirst go-only lines:\n%s", len(got), len(golden), strings.Join(diffLines(got, golden), "\n"))
 	}
 	for i := range golden {
-		if got[i] != golden[i] {
+		var gm, pm map[string]any
+		if err := json.Unmarshal([]byte(got[i]), &gm); err != nil {
+			t.Fatalf("go line %d: %v", i+1, err)
+		}
+		if err := json.Unmarshal([]byte(golden[i]), &pm); err != nil {
+			t.Fatalf("golden line %d: %v", i+1, err)
+		}
+		rec := byID[gm["flow_id"].(string)]
+		if gm["host"] != rec.Host || gm["path"] != rec.Path {
+			t.Fatalf("line %d host/path = %v/%v, want %q/%q", i+1, gm["host"], gm["path"], rec.Host, rec.Path)
+		}
+		delete(gm, "host")
+		delete(gm, "path")
+		if !reflect.DeepEqual(gm, pm) {
 			t.Fatalf("line %d differs:\n%s", i+1, contextDiff(got, golden, i))
 		}
 	}
+}
+
+func dedupeGolden(t *testing.T, lines []string, byID map[string]flowstore.Record) []string {
+	t.Helper()
+	type key struct {
+		rule, host, sha string
+	}
+	seen := map[key]bool{}
+	var out []string
+	for _, line := range lines {
+		var f struct {
+			RuleID   string             `json:"rule_id"`
+			FlowID   string             `json:"flow_id"`
+			Evidence []scanner.Evidence `json:"evidence"`
+		}
+		if err := json.Unmarshal([]byte(line), &f); err != nil {
+			t.Fatal(err)
+		}
+		rec := byID[f.FlowID]
+		if scanner.IsBodyOnlyEvidence(f.Evidence) && rec.BodySHA256 != nil && *rec.BodySHA256 != "" {
+			k := key{f.RuleID, rec.Host, *rec.BodySHA256}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func contextDiff(got, golden []string, at int) string {

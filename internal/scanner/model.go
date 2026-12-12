@@ -42,6 +42,8 @@ type Evidence struct {
 type Finding struct {
 	RuleID   string
 	FlowID   string
+	Host     string
+	Path     string
 	Severity Severity
 	Title    string
 	Evidence []Evidence
