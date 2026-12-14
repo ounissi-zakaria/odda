@@ -116,11 +116,11 @@ func TestPoolOrderFollowsParamMinerStages(t *testing.T) {
 	want := []string{
 		"verbose", "items", "total", "flippedKey",
 		"q", "page", "sort", "offset", "user[name]", "name", "alpha",
-		"HTTP", "1.1", "200", "OK", "Content-Type", "application", "json", "X-Custom-Thing", "1", "Content", "Type", "X", "Custom", "Thing",
-		"5",
-		"POST", "api", "10", "Host", "h.example.com", "x", "h", "example", "com",
-		"htmlkey", "savedword",
+		"htmlkey",
 		"wl_one", "wl_two",
+		"api", "Host", "Content-Type", "Content", "Type", "x",
+		"X-Custom-Thing", "X", "Custom", "Thing",
+		"savedword",
 	}
 	if got := poolNames(pool[:len(want)]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("pool prefix =\n%v\nwant\n%v", got, want)
@@ -185,9 +185,9 @@ func TestPoolFlagValuedKeysProbedFirstInEncounterOrder(t *testing.T) {
 	})
 	want := []candidate{
 		{name: "debug", value: "true"}, {name: "trace", value: "1"}, {name: "verbose", value: "0"},
-		{name: "other"}, {name: "false"}, {name: "x"}, {name: "0"},
-		{name: "GET"}, {name: "HTTP"}, {name: "1.1"}, {name: "Host"}, {name: "h.example.com"}, {name: "1"}, {name: "h"}, {name: "example"}, {name: "com"},
-		{name: "plain"}, {name: "limit"}, {name: "wlflag"},
+		{name: "other"}, {name: "plain"},
+		{name: "wlflag"},
+		{name: "false"}, {name: "x"}, {name: "Host"}, {name: "limit"},
 	}
 	if got := pool[:len(want)]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("pool = %+v, want %+v", got, want)
@@ -209,11 +209,12 @@ func TestPoolHeaderModeNormalisesKeysAndWords(t *testing.T) {
 	})
 	want := []string{
 		"a", "debug",
-		"http", "ok", "content-type", "text", "html", "x-frame-options", "deny", "content", "type", "x", "frame", "options",
-		"href", "true", "leading-word", "trailing", "leading", "word",
-		"get", "hexamplecom", "probe", "h", "example", "com", "user", "agent",
-		"content-security-policy", "dashed", "under_score",
-		"x-custom",
+		"content-security-policy", "dashed",
+		"x-custom", "x-frame-options",
+		"href", "x", "true", "leading-word", "trailing", "leading", "word",
+		"user", "agent",
+		"content-type", "content", "type", "frame", "options",
+		"under_score",
 	}
 	if got := poolNames(pool[:len(want)]); !reflect.DeepEqual(got, want) {
 		t.Fatalf("header pool =\n%v\nwant\n%v", got, want)
@@ -286,20 +287,38 @@ func TestPoolHeaderModeExcludesHopByHopAndBoringHarvestedHeaders(t *testing.T) {
 	}
 }
 
-func TestPoolTruncatesKeysAndWordsButNotWordlistEntries(t *testing.T) {
-	long := strings.Repeat("l", 40)
+func TestPoolDropsOverlengthWordsAndKeepsStructuralKeysWhole(t *testing.T) {
+	structLong := "filter[exclude_renewal_with_service]"
+	structTooLong := strings.Repeat("s", 129)
+	wordLong := strings.Repeat("w", 40)
+	wlLong := strings.Repeat("l", 140)
 	pool := buildPoolCase(poolCase{
-		where:     WhereURL,
-		request:   "GET / HTTP/1.1\r\nHost: h.example.com\r\n\r\n",
-		respBody:  `{"` + long + `": 1, "short": 2}`,
-		respCT:    "application/json",
-		wordlists: [][]string{{long, "wl"}},
+		where:    WhereURL,
+		request:  "GET / HTTP/1.1\r\nHost: h.example.com\r\n\r\n",
+		respBody: `{"` + structLong + `": 1, "` + structTooLong + `": 2, "short": "` + wordLong + `"}`,
+		respCT:   "application/json",
+		snap: snapshot{
+			words: []string{wordLong, "2026", "user.id"},
+		},
+		wordlists: [][]string{{wlLong, "wl"}},
 	})
-	if pool[0].name != long[:32] || pool[1].name != "short" {
-		t.Fatalf("keys must be truncated to 32: %+v", pool[:2])
+	if !hasName(pool, structLong) {
+		t.Fatalf("structural key >32 runes must stay whole: %+v", pool[:6])
 	}
-	if !hasName(pool, long) {
-		t.Fatalf("wordlist entries are not truncated: %+v", pool)
+	if hasName(pool, structLong[:32]) {
+		t.Fatalf("structural key must not be truncated at 32: %+v", pool[:6])
+	}
+	if hasName(pool, structTooLong) || hasName(pool, structTooLong[:128]) {
+		t.Fatalf("structural key >128 runes must be dropped: %+v", pool[:6])
+	}
+	if hasName(pool, wordLong) || hasName(pool, wordLong[:32]) || hasName(pool, "2026") {
+		t.Fatalf("overlength or pure-digit flat words must be dropped: %+v", pool[:10])
+	}
+	if !hasName(pool, "user.id") {
+		t.Fatalf("dotted word <=32 runes must be kept: %+v", pool[:10])
+	}
+	if !hasName(pool, wlLong) {
+		t.Fatalf("wordlist entries are kept verbatim: %+v", pool[:10])
 	}
 	capped := buildPoolCase(poolCase{where: WhereURL, request: "GET / HTTP/1.1\r\nHost: h.example.com\r\n\r\n", max: 2})
 	if len(capped) != 2 {

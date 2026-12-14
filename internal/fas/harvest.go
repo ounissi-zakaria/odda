@@ -7,10 +7,16 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+)
+
+const (
+	maxWordLength       = 32
+	maxStructuralLength = 128
 )
 
 // See ADR-0046.
@@ -29,13 +35,33 @@ var (
 	excludedScheme  = []string{"data:", "javascript:", "mailto:", "tel:", "blob:", "about:", "chrome:", "file:"}
 )
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validWord(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= maxWordLength && !isAllDigits(s)
+}
+
+func validStructuralKey(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= maxStructuralLength
+}
+
 func Words(data []byte) []string {
 	text := string(data)
 	seen := map[string]bool{}
 	var out []string
 	add := func(tokens []string) {
 		for _, tok := range tokens {
-			if tok == "" || seen[tok] {
+			if !validWord(tok) || seen[tok] {
 				continue
 			}
 			seen[tok] = true
@@ -45,6 +71,33 @@ func Words(data []byte) []string {
 	add(wordSplitHyphen.Split(text, -1))
 	add(wordSplitPlain.Split(text, -1))
 	return out
+}
+
+func headWords(rawHead []byte) []string {
+	_, headers, err := httpx.ParseHead(flowstore.SplitHead(rawHead))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, h := range headers {
+		out = append(out, Words([]byte(h.Name))...)
+	}
+	return dedupe(out)
+}
+
+func requestWords(rawRequest []byte) []string {
+	head := flowstore.SplitHead(rawRequest)
+	req, err := httpx.ParseRequestHead(head)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	out = append(out, Words([]byte(req.Target))...)
+	for _, h := range req.Headers {
+		out = append(out, Words([]byte(h.Name))...)
+	}
+	out = append(out, Words(rawRequest[len(head):])...)
+	return dedupe(out)
 }
 
 func IsTexty(contentType string) bool {

@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func (w Where) valid() bool {
 
 type wafKey struct {
 	status int
-	sha    string
+	sig    string
 }
 
 type discovery struct {
@@ -174,18 +175,10 @@ func injectBody(headers *httpx.Headers, body []byte, cands []candidate) []byte {
 	return []byte(form)
 }
 
-// See ADR-0046.
-type Fingerprint struct {
-	Status int
-	Len    int
-	SHA    string
-}
-
 type Response struct {
 	Status      int
+	HeaderCount int
 	Body        []byte
-	BusterName  string
-	BusterValue string
 }
 
 type RunOptions struct {
@@ -204,26 +197,184 @@ type runOutcome struct {
 	cancelled  bool
 }
 
-func fingerprint(r Response) Fingerprint {
-	sum := sha256.Sum256(r.Body)
-	return Fingerprint{Status: r.Status, Len: len(r.Body), SHA: hex.EncodeToString(sum[:])}
+// See ADR-0046.
+var diffKeywords = [][]byte{
+	[]byte(`","`),
+	[]byte("true"),
+	[]byte("false"),
+	[]byte("null"),
+	[]byte(`""`),
+	[]byte("[]"),
+	[]byte("</html>"),
+	[]byte("error"),
+	[]byte("exception"),
+	[]byte("invalid"),
+	[]byte("warning"),
+	[]byte("stack"),
+	[]byte("sql syntax"),
+	[]byte("divisor"),
+	[]byte("divide"),
+	[]byte("ora-"),
+	[]byte("division"),
+	[]byte("infinity"),
+	[]byte("<script"),
+	[]byte("<div"),
 }
 
-var maskToken = []byte{0}
+type responsePrint map[string]int
 
-func maskedFingerprint(r Response, names []string) Fingerprint {
-	body := r.Body
-	body = bytes.ReplaceAll(body, []byte(r.BusterName), maskToken)
-	body = bytes.ReplaceAll(body, []byte(r.BusterValue), maskToken)
-	for _, n := range names {
-		body = bytes.ReplaceAll(body, []byte(n), maskToken)
+func fingerprintOf(r Response, canary string) responsePrint {
+	p := make(responsePrint, 9+len(diffKeywords)+1)
+	p["status"] = r.Status
+	p["headers"] = r.HeaderCount
+	p["length"] = len(r.Body)
+	p["newlines"] = bytes.Count(r.Body, []byte{'\n'})
+	p["spaces"] = bytes.Count(r.Body, []byte{' '})
+	p["tags"] = bytes.Count(r.Body, []byte{'<'})
+	p["equals"] = bytes.Count(r.Body, []byte{'='})
+	p["words"] = countWords(r.Body)
+	p["start"] = startSignature(r.Body)
+	norm := normalizeBodyForKeywords(r.Body)
+	if canary != "" {
+		p["kw:canary"] = bytes.Count(norm, []byte(strings.ToLower(canary)))
 	}
-	sum := sha256.Sum256(body)
-	return Fingerprint{Status: r.Status, Len: len(body), SHA: hex.EncodeToString(sum[:])}
+	for _, kw := range diffKeywords {
+		p["kw:"+string(kw)] = bytes.Count(norm, kw)
+	}
+	return p
+}
+
+func (p responsePrint) clone() responsePrint {
+	out := make(responsePrint, len(p))
+	for k, v := range p {
+		out[k] = v
+	}
+	return out
+}
+
+func (p responsePrint) intersect(other responsePrint) {
+	for k, v := range p {
+		if ov, ok := other[k]; !ok || ov != v {
+			delete(p, k)
+		}
+	}
+}
+
+func (p responsePrint) matches(other responsePrint) bool {
+	for k, v := range p {
+		if ov, ok := other[k]; !ok || ov != v {
+			return false
+		}
+	}
+	return true
+}
+
+func printsDisagree(a, b responsePrint) bool {
+	for k, av := range a {
+		if bv, ok := b[k]; ok && av != bv {
+			return true
+		}
+	}
+	return false
+}
+
+var bodyStructureKeys = []string{"length", "newlines", "spaces", "tags", "equals", "words", "start"}
+
+func (p responsePrint) noBodyStructure() bool {
+	for _, k := range bodyStructureKeys {
+		if _, ok := p[k]; ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (p responsePrint) signature() string {
+	keys := make([]string, 0, len(p))
+	for k := range p {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	for i, k := range keys {
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(strconv.Itoa(p[k]))
+	}
+	return b.String()
+}
+
+func countWords(body []byte) int {
+	n := 0
+	inWord := false
+	for _, c := range body {
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			inWord = false
+		} else if !inWord {
+			inWord = true
+			n++
+		}
+	}
+	return n
+}
+
+func startSignature(body []byte) int {
+	body = bytes.TrimLeft(body, " \t\r\n")
+	token := "[blank]"
+	if len(body) > 0 {
+		if body[0] == '<' {
+			end := 1
+			for end < len(body) && body[end] != ' ' && body[end] != '\n' && body[end] != '\r' && body[end] != '>' {
+				end++
+			}
+			token = string(body[:end])
+		} else {
+			token = "text"
+		}
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(token))
+	return int(h.Sum32())
+}
+
+func normalizeBodyForKeywords(body []byte) []byte {
+	out := make([]byte, 0, len(body))
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '\\' && i+1 < len(body) {
+			next := body[i+1]
+			switch next {
+			case '/', '"', '\\':
+				out = append(out, next)
+				i++
+				continue
+			case 'u':
+				if i+5 < len(body) {
+					if v, err := strconv.ParseUint(string(body[i+2:i+6]), 16, 16); err == nil && v < 128 {
+						b := byte(v)
+						if b >= 'A' && b <= 'Z' {
+							b += 'a' - 'A'
+						}
+						out = append(out, b)
+						i += 5
+						continue
+					}
+				}
+			}
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 func reflectsInput(body []byte, canary string, names []string) bool {
-	if bytes.Contains(body, []byte(canary)) {
+	if canary != "" && bytes.Contains(body, []byte(canary)) {
 		return true
 	}
 	for _, n := range names {
@@ -249,38 +400,67 @@ func randHex() string {
 	return hex.EncodeToString(b)
 }
 
-func junkFor(name string, pool, used map[string]bool) string {
-	j := name
+func permuteName(name string, where Where, pool, used map[string]bool) string {
+	build := func(suffix string) string {
+		if where != WhereHeaders && strings.HasSuffix(name, "]") {
+			base := name
+			arraySuffix := ""
+			if strings.HasSuffix(base, "[]") {
+				base = base[:len(base)-2]
+				arraySuffix = "[]"
+			}
+			if strings.HasSuffix(base, "]") {
+				return base[:len(base)-1] + suffix + "]" + arraySuffix
+			}
+			return base + suffix + arraySuffix
+		}
+		return name + suffix
+	}
+	p := build(randAlpha(6))
 	for range 9 {
-		candidate := randAlpha(len(name))
-		if !pool[candidate] && !used[candidate] && candidate != name {
-			j = candidate
+		if !pool[p] && !used[p] && p != name {
 			break
 		}
+		p = build(randAlpha(6))
 	}
-	used[j] = true
-	return j
+	used[p] = true
+	return p
+}
+
+func chunkNames(cands []candidate) []string {
+	out := make([]string, len(cands))
+	for i, c := range cands {
+		out[i] = c.name
+	}
+	return out
 }
 
 // See ADR-0046.
 type engine struct {
-	replayer    *request.ReplayClient
-	target      request.Target
-	req         *replayRequest
-	where       Where
-	canary      string
-	bucket      int
-	delay       time.Duration
-	sent        int
-	baselines   []Fingerprint
-	statusOnly  bool
-	pool        map[string]bool
-	ctx         context.Context
-	progress    func(sent int)
-	suppressed  int
-	wafControls int
-	cancelled   bool
+	replayer     *request.ReplayClient
+	target       request.Target
+	req          *replayRequest
+	where        Where
+	canary       string
+	bucket       int
+	delay        time.Duration
+	sent         int
+	base         responsePrint
+	baseStatuses []int
+	statusOnly   bool
+	pool         map[string]bool
+	ctx          context.Context
+	progress     func(sent int)
+	suppressed   int
+	wafControls  int
+	cancelled    bool
 }
+
+const (
+	wafClusterMin = 3
+	wafSampleMax  = 5
+	verifyRounds  = 3
+)
 
 func runGuess(ctx context.Context, rp *request.ReplayClient, t request.Target, req *replayRequest, opts RunOptions) (runOutcome, error) {
 	if ctx == nil {
@@ -318,7 +498,7 @@ func runGuess(ctx context.Context, rp *request.ReplayClient, t request.Target, r
 	}
 	var notes []string
 	out, wafNotes := suppressWAFClusters(out)
-	if e.statusOnly {
+	if e.statusOnly || len(e.baseStatuses) > 1 {
 		notes = append(notes, e.baselineNote())
 	}
 	notes = append(notes, wafNotes...)
@@ -334,30 +514,72 @@ func runGuess(ctx context.Context, rp *request.ReplayClient, t request.Target, r
 	return runOutcome{discovered: out, sent: e.sent, notes: notes, cancelled: e.cancelled}, nil
 }
 
+func (e *engine) freshJunk(n int) string {
+	for range 9 {
+		name := randAlpha(n)
+		if !e.pool[name] {
+			return name
+		}
+	}
+	return randAlpha(n)
+}
+
 func (e *engine) recordBaselines() error {
-	for range 4 {
-		if e.cancelled || len(e.baselines) >= 2 {
-			break
+	specs := [][]int{{1}, {4}, {6}, {9}, {16}}
+	if e.bucket > 1 {
+		specs = append(specs, []int{6, 12})
+	}
+	seenStatus := map[int]bool{}
+	good, failed := 0, 0
+	for _, lens := range specs {
+		if e.cancelled {
+			return nil
 		}
-		resp, _, err := e.send(nil)
-		if err == nil {
-			e.baselines = append(e.baselines, maskedFingerprint(resp, nil))
+		cands := make([]candidate, len(lens))
+		for i, n := range lens {
+			cands[i] = candidate{name: e.freshJunk(n)}
+		}
+		resp, _, err := e.send(cands)
+		if err != nil {
+			failed++
+			if failed >= 4 && good < 2 {
+				break
+			}
+			continue
+		}
+		good++
+		if !seenStatus[resp.Status] {
+			seenStatus[resp.Status] = true
+			e.baseStatuses = append(e.baseStatuses, resp.Status)
+		}
+		p := fingerprintOf(resp, e.canary)
+		if e.base == nil {
+			e.base = p
+		} else {
+			e.base.intersect(p)
 		}
 	}
-	if !e.cancelled && len(e.baselines) < 2 {
-		return fmt.Errorf("target %s%s did not return two baseline responses", baseURL(e.target), e.req.target)
+	if e.cancelled {
+		return nil
 	}
-	if !e.cancelled {
-		e.statusOnly = e.baselines[0] != e.baselines[1]
+	if good < 2 {
+		return fmt.Errorf("target %s did not return two baseline responses", targetURL(e.target, e.req.target))
 	}
+	e.statusOnly = e.base.noBodyStructure()
 	return nil
 }
 
 func (e *engine) baselineNote() string {
-	if e.baselines[0].Status != e.baselines[1].Status {
-		return fmt.Sprintf("baseline replays returned status codes %d and %d: the target rewrites every response, so probes are compared by status code only and even status-level discoveries are unreliable on this flow", e.baselines[0].Status, e.baselines[1].Status)
+	if len(e.base) == 0 {
+		if len(e.baseStatuses) >= 2 {
+			return fmt.Sprintf("baseline replays returned status codes %d and %d and retained no invariant attributes: discoveries are unreliable on this flow", e.baseStatuses[0], e.baseStatuses[1])
+		}
+		return "baseline replays retained no invariant attributes: discoveries are unreliable on this flow"
 	}
-	return "baseline replays differ from each other: the target rewrites every response, so probes are compared by status code only; body-level differences are unrecoverable on this flow"
+	if len(e.baseStatuses) >= 2 {
+		return fmt.Sprintf("baseline replays returned status codes %d and %d: status is unstable on this flow, so status-level differences are ignored", e.baseStatuses[0], e.baseStatuses[1])
+	}
+	return "baseline replays differ in body structure: probes rely on status, headers, and keyword counts only; structural body differences are unrecoverable on this flow"
 }
 
 func (e *engine) send(cands []candidate) (Response, string, error) {
@@ -378,21 +600,21 @@ func (e *engine) send(cands []candidate) (Response, string, error) {
 	if err != nil {
 		return Response{}, "", err
 	}
-	return Response{Status: resp.StatusCode, Body: resp.DecodeBody(), BusterName: busterName, BusterValue: busterValue}, line, nil
+	return Response{
+		Status:      resp.StatusCode,
+		HeaderCount: len(resp.Headers),
+		Body:        resp.DecodeBody(),
+	}, line, nil
 }
 
-type probeResult struct {
-	fp      Fingerprint
-	resp    Response
-	line    string
-	differs bool
-	ok      bool
+func (e *engine) permuteChunk(cands []candidate) []candidate {
+	out := make([]candidate, len(cands))
+	used := make(map[string]bool, len(cands))
+	for i, c := range cands {
+		out[i] = candidate{name: permuteName(c.name, e.where, e.pool, used), value: c.value}
+	}
+	return out
 }
-
-const (
-	wafClusterMin = 3
-	wafSampleMax  = 5
-)
 
 func badStatus(code int) bool {
 	switch code {
@@ -432,7 +654,7 @@ func suppressWAFClusters(in []discovery) ([]discovery, []string) {
 		if len(sample) > wafSampleMax {
 			sample = sample[:wafSampleMax]
 		}
-		if k.sha == "" {
+		if k.sig == "" {
 			notes = append(notes, fmt.Sprintf("suppressed %d candidates returning %d rejection (WAF/allowlist block); sample: %s", len(names), k.status, strings.Join(sample, ", ")))
 		} else {
 			notes = append(notes, fmt.Sprintf("suppressed %d candidates returning identical %d rejection (WAF/allowlist block); sample: %s", len(names), k.status, strings.Join(sample, ", ")))
@@ -451,145 +673,152 @@ func suppressWAFClusters(in []discovery) ([]discovery, []string) {
 	return out, notes
 }
 
-func shapeMatchedJunk(name string) string {
-	b := make([]byte, len(name))
-	_, _ = rand.Read(b)
-	out := make([]byte, len(name))
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c >= 'A' && c <= 'Z':
-			out[i] = 'A' + b[i]%26
-		case c >= 'a' && c <= 'z':
-			out[i] = 'a' + b[i]%26
-		case c >= '0' && c <= '9':
-			out[i] = '0' + b[i]%10
-		default:
-			out[i] = c
-		}
-	}
-	return string(out)
-}
-
-func (e *engine) matchesDiverseJunkControl(cand candidate, wk wafKey) bool {
+func (e *engine) matchesDiverseJunkControl(cand candidate, status int, probeAcc responsePrint) bool {
 	controls := []string{
 		"item" + randAlpha(4) + "1",
 		"Value" + randAlpha(4) + "9",
-	}
-	if shaped := shapeMatchedJunk(cand.name); shaped != cand.name && !e.pool[shaped] {
-		controls = append([]string{shaped}, controls...)
 	}
 	for _, name := range controls {
 		if e.cancelled {
 			return false
 		}
 		resp, _, err := e.send([]candidate{{name: name, value: cand.value}})
-		if err != nil || resp.Status != wk.status {
+		if err != nil || resp.Status != status {
 			continue
 		}
-		if e.statusOnly || maskedFingerprint(resp, []string{name}).SHA == wk.sha {
+		if e.statusOnly || probeAcc.matches(fingerprintOf(resp, e.canary)) {
 			return true
 		}
 	}
 	return false
 }
 
-func (e *engine) probe(cands []candidate) probeResult {
-	resp, line, err := e.send(cands)
-	if err != nil || badStatus(resp.Status) {
-		return probeResult{}
-	}
-	junk := make([]candidate, len(cands))
-	used := make(map[string]bool, len(cands))
-	for i, c := range cands {
-		junk[i] = candidate{name: junkFor(c.name, e.pool, used), value: c.value}
-	}
-	ctl, _, err := e.send(junk)
-	if err != nil || badStatus(ctl.Status) {
-		return probeResult{}
-	}
-	tokens := make([]string, 0, 2*len(cands))
-	names := make([]string, 0, len(cands))
-	for _, c := range cands {
-		names = append(names, c.name)
-		tokens = append(tokens, c.name)
-	}
-	for _, c := range junk {
-		tokens = append(tokens, c.name)
-	}
-	if e.statusOnly {
-		if resp.Status == ctl.Status {
-			return probeResult{ok: true}
-		}
-		return probeResult{fp: fingerprint(resp), resp: resp, line: line, differs: true, ok: true}
-	}
-	fp := maskedFingerprint(resp, tokens)
-	if fp == maskedFingerprint(ctl, tokens) {
-		if reflectsInput(resp.Body, e.canary, names) {
-			e.suppressed++
-		}
-		return probeResult{ok: true}
-	}
-	return probeResult{fp: fp, resp: resp, line: line, differs: true, ok: true}
+func (e *engine) splitChunk(chunk []candidate, out *[]discovery) {
+	mid := len(chunk) / 2
+	e.probeChunk(chunk[:mid], out)
+	e.probeChunk(chunk[mid:], out)
 }
 
 func (e *engine) probeChunk(chunk []candidate, out *[]discovery) {
 	if e.cancelled || len(chunk) == 0 {
 		return
 	}
-	pr := e.probe(chunk)
-	if !pr.ok {
+	resp, _, err := e.send(chunk)
+	if e.cancelled {
+		return
+	}
+	if err != nil || badStatus(resp.Status) {
 		if len(chunk) == 1 {
 			return
 		}
 		if len(chunk) >= e.bucket {
-			e.bucket = len(chunk) / 2
-			if e.bucket < 1 {
-				e.bucket = 1
-			}
+			e.bucket = max(len(chunk)/2, 1)
 		}
-		mid := len(chunk) / 2
-		e.probeChunk(chunk[:mid], out)
-		e.probeChunk(chunk[mid:], out)
+		e.splitChunk(chunk, out)
 		return
 	}
-	if pr.differs {
-		e.bisect(chunk, pr, out)
+	p := fingerprintOf(resp, e.canary)
+	if e.base.matches(p) {
+		if reflectsInput(resp.Body, e.canary, chunkNames(chunk)) {
+			e.suppressed++
+		}
+		return
 	}
-}
 
-func (e *engine) bisect(chunk []candidate, pr probeResult, out *[]discovery) {
-	if len(chunk) == 1 {
-		var wk wafKey
-		if isRejectionStatus(pr.fp.Status) {
-			wk.status = pr.fp.Status
-			if !e.statusOnly {
-				wk.sha = maskedFingerprint(pr.resp, []string{chunk[0].name}).SHA
-			}
-			if e.matchesDiverseJunkControl(chunk[0], wk) {
-				e.wafControls++
+	confirm, confirmLine, err := e.send(chunk)
+	if e.cancelled {
+		return
+	}
+	ctlResp, _, cerr := e.send(e.permuteChunk(chunk))
+	if e.cancelled {
+		return
+	}
+	if err != nil || badStatus(confirm.Status) || cerr != nil || badStatus(ctlResp.Status) {
+		if len(chunk) == 1 {
+			return
+		}
+		e.splitChunk(chunk, out)
+		return
+	}
+
+	confirmPrint := fingerprintOf(confirm, e.canary)
+	ctlPrint := fingerprintOf(ctlResp, e.canary)
+	localBase := e.base.clone()
+	localBase.intersect(ctlPrint)
+
+	if localBase.matches(confirmPrint) {
+		if isRejectionStatus(confirm.Status) && ctlResp.Status == confirm.Status {
+			if len(chunk) > 1 {
+				e.splitChunk(chunk, out)
 				return
 			}
+			e.wafControls++
+			return
 		}
-		*out = append(*out, discovery{
-			Name:     chunk[0].name,
-			Where:    string(e.where),
-			Status:   pr.fp.Status,
-			Evidence: evidence{RequestLine: pr.line, BodyExcerpt: excerpt(pr.resp.Body)},
-			waf:      wk,
-		})
+		if resp.Status == confirm.Status && !isRejectionStatus(resp.Status) {
+			e.base.intersect(p)
+		}
+		if reflectsInput(confirm.Body, e.canary, chunkNames(chunk)) {
+			e.suppressed++
+		}
 		return
 	}
-	mid := len(chunk) / 2
-	for _, half := range [2][]candidate{chunk[:mid], chunk[mid:]} {
-		if len(half) == 0 || e.cancelled {
-			continue
+
+	if len(chunk) > 1 {
+		e.splitChunk(chunk, out)
+		return
+	}
+	e.verifyLeaf(chunk[0], localBase, confirm, confirmLine, out)
+}
+
+func (e *engine) verifyLeaf(cand candidate, localBase responsePrint, initial Response, initialLine string, out *[]discovery) {
+	probeAcc := fingerprintOf(initial, e.canary)
+	ctlAcc := localBase.clone()
+	for range verifyRounds {
+		if e.cancelled {
+			return
 		}
-		hpr := e.probe(half)
-		if hpr.ok && hpr.differs {
-			e.bisect(half, hpr, out)
+		pr, line, err := e.send([]candidate{cand})
+		if e.cancelled || err != nil || badStatus(pr.Status) {
+			return
+		}
+		cr, _, cerr := e.send(e.permuteChunk([]candidate{cand}))
+		if e.cancelled || cerr != nil || badStatus(cr.Status) {
+			return
+		}
+		pp := fingerprintOf(pr, e.canary)
+		cp := fingerprintOf(cr, e.canary)
+		probeAcc.intersect(pp)
+		ctlAcc.intersect(cp)
+		if !printsDisagree(ctlAcc, probeAcc) {
+			return
+		}
+		initial, initialLine = pr, line
+	}
+
+	var wk wafKey
+	if isRejectionStatus(initial.Status) {
+		if e.matchesDiverseJunkControl(cand, initial.Status, probeAcc) {
+			e.wafControls++
+			return
+		}
+		wk.status = initial.Status
+		if !e.statusOnly && !probeAcc.noBodyStructure() {
+			masked := initial
+			masked.Body = bytes.ReplaceAll(initial.Body, []byte(cand.name), []byte{0})
+			mp := fingerprintOf(masked, e.canary)
+			mp.intersect(probeAcc)
+			wk.sig = mp.signature()
 		}
 	}
+
+	*out = append(*out, discovery{
+		Name:     cand.name,
+		Where:    string(e.where),
+		Status:   initial.Status,
+		Evidence: evidence{RequestLine: initialLine, BodyExcerpt: excerpt(initial.Body)},
+		waf:      wk,
+	})
 }
 
 func excerpt(body []byte) string {

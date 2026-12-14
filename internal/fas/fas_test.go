@@ -162,6 +162,12 @@ func TestObserveHarvestsWordsCandidatesAndLinks(t *testing.T) {
 	if got := readJSON(t, filepath.Join(fasDir, "links.jsonl")); len(got) != 1 || got[0]["value"] != "/x?pageSize=2" {
 		t.Fatalf("links.jsonl = %v", got)
 	}
+	snap := f.st.snapshot("b.example.com")
+	for _, noise := range []string{"HTTP", "200", "OK", "DENY", "text"} {
+		if contains(snap.words, noise) {
+			t.Fatalf("words.jsonl must not harvest status/header value %q: %v", noise, snap.words)
+		}
+	}
 	for _, name := range []string{"words.jsonl", "candidates.jsonl", "links.jsonl"} {
 		if _, err := os.Stat(filepath.Join(fasDir, name)); err != nil {
 			t.Fatalf("%s not written: %v", name, err)
@@ -522,8 +528,15 @@ func TestGuessFlagValuedKeyProbedFirstWithInvertedValue(t *testing.T) {
 	if len(seen) != int(r.Sent) {
 		t.Fatalf("server saw %d requests, result says %d", len(seen), r.Sent)
 	}
-	if seen[0] != "" || seen[1] != "" || seen[2] != "true" {
-		t.Fatalf("baselines must be bare and the first probe must carry the inverted flag: %q", seen)
+	firstTrue := -1
+	for i, v := range seen {
+		if v == "true" {
+			firstTrue = i
+			break
+		}
+	}
+	if firstTrue < 2 {
+		t.Fatalf("baselines must be bare before probing the inverted flag: %q", seen)
 	}
 	for _, v := range seen {
 		if v != "" && v != "true" {

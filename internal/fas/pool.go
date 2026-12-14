@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
@@ -15,8 +14,6 @@ type candidate struct {
 	name  string
 	value string
 }
-
-const maxParamLength = 32
 
 type poolInput struct {
 	where     Where
@@ -31,30 +28,28 @@ type poolInput struct {
 }
 
 func buildPool(in poolInput) []candidate {
-	var keys []key
-	keys = append(keys, bodyKeys(in.respCT, in.respBody)...)
-	keys = append(keys, in.flipped...)
-	keys = append(keys, rankedJSONKeys(in.snap.json, requestKeySet(in.request))...)
-	for _, w := range Words(in.respHead) {
-		keys = append(keys, key{name: w})
-	}
-	for _, w := range Words(in.respBody) {
-		keys = append(keys, key{name: w})
-	}
-	for _, w := range Words(in.request) {
-		keys = append(keys, key{name: w})
-	}
+	var structural []key
+	structural = append(structural, bodyKeys(in.respCT, in.respBody)...)
+	structural = append(structural, in.flipped...)
+	structural = append(structural, rankedJSONKeys(in.snap.json, requestKeySet(in.request))...)
 	for _, c := range in.snap.cands {
-		keys = append(keys, key{name: c, flag: in.snap.flags[c]})
+		structural = append(structural, key{name: c, flag: in.snap.flags[c]})
+	}
+
+	var words []key
+	for _, w := range Words(in.respBody) {
+		words = append(words, key{name: w})
+	}
+	for _, w := range requestWords(in.request) {
+		words = append(words, key{name: w})
+	}
+	for _, w := range headWords(in.respHead) {
+		words = append(words, key{name: w})
 	}
 	for _, w := range in.snap.words {
-		keys = append(keys, key{name: w})
+		words = append(words, key{name: w})
 	}
-	if in.where == WhereHeaders {
-		for i := range keys {
-			keys[i].name = normaliseHeaderWord(keys[i].name)
-		}
-	}
+
 	blacklist := requestBlacklist(in.where, in.request)
 	if in.where == WhereHeaders {
 		for h := range framingHeaders {
@@ -76,15 +71,24 @@ func buildPool(in poolInput) []candidate {
 		seen[k.name] = true
 		pool = append(pool, candidate{name: k.name, value: invert(k.flag)})
 	}
-	for _, k := range keys {
-		k.name = truncate(k.name, maxParamLength)
-		add(k)
+	addGroup := func(keys []key, valid func(string) bool) {
+		for _, k := range keys {
+			if !valid(k.name) {
+				continue
+			}
+			if in.where == WhereHeaders {
+				k.name = normaliseHeaderWord(k.name)
+			}
+			add(k)
+		}
 	}
+	addGroup(structural, validStructuralKey)
 	for _, wl := range in.wordlists {
 		for _, name := range wl {
 			add(key{name: name})
 		}
 	}
+	addGroup(words, validWord)
 	for _, name := range basicList(in.where) {
 		add(key{name: name})
 	}
@@ -112,13 +116,6 @@ var leadingHeaderSepRe = regexp.MustCompile(`^[_-]+`)
 func normaliseHeaderWord(name string) string {
 	name = headerCharRe.ReplaceAllString(strings.ToLower(name), "")
 	return leadingHeaderSepRe.ReplaceAllString(name, "")
-}
-
-func truncate(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	return string([]rune(s)[:n])
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }

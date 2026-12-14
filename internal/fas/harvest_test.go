@@ -45,6 +45,43 @@ func TestWordsKeepDotsAndUnderscoresInFirstSplit(t *testing.T) {
 	}
 }
 
+func TestWordsDropsPureDigitsAndOverlengthTokens(t *testing.T) {
+	long := strings.Repeat("a", 33)
+	got := Words([]byte("200 924 2026 " + long + " user.id ok123"))
+	want := []string{"user.id", "ok123", "user", "id"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Words = %v, want %v", got, want)
+	}
+}
+
+func TestHeadAndRequestWordsExcludeStatusLinesAndHeaderValues(t *testing.T) {
+	head := []byte("HTTP/1.1 200 OK\r\nDate: Sun, 13 Dec 2026 12:52:40 GMT\r\nContent-Type: application/json\r\nCF-Ray: a6950c9c4abdf33f-BCN\r\nAccess-Control-Allow-Origin: https://accounts.northwestregisteredagent.com\r\nX-Custom-Thing: secretval\r\n\r\n")
+	gotHead := headWords(head)
+	for _, kept := range []string{"X-Custom-Thing", "Content-Type", "CF-Ray"} {
+		if !contains(gotHead, kept) {
+			t.Fatalf("headWords missing header name %q: %v", kept, gotHead)
+		}
+	}
+	for _, dropped := range []string{"HTTP", "OK", "Sun", "Dec", "GMT", "application", "json", "a6950c9c4abdf33f-BCN", "secretval", "https"} {
+		if contains(gotHead, dropped) {
+			t.Fatalf("headWords must exclude status/value token %q: %v", dropped, gotHead)
+		}
+	}
+
+	req := []byte("POST /api/items?limit=10 HTTP/1.1\r\nHost: h.example.com\r\nUser-Agent: Mozilla/5.0\r\nX-Debug-Mode: hiddenval\r\n\r\n{\"query\": \"bodytok\"}")
+	gotReq := requestWords(req)
+	for _, kept := range []string{"api", "items", "limit", "X-Debug-Mode", "query", "bodytok"} {
+		if !contains(gotReq, kept) {
+			t.Fatalf("requestWords missing %q: %v", kept, gotReq)
+		}
+	}
+	for _, dropped := range []string{"POST", "HTTP", "Mozilla", "hiddenval", "h.example.com"} {
+		if contains(gotReq, dropped) {
+			t.Fatalf("requestWords must exclude method/version/header value %q: %v", dropped, gotReq)
+		}
+	}
+}
+
 func TestJSONKeysNestedParentChild(t *testing.T) {
 	body := []byte(`{"user":{"name":"x","roles":["a"]},"pageSize":10,"users":[{"id":1}]}`)
 	got := keyNames(bodyKeys("application/json", body))

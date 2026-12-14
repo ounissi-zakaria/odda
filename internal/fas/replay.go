@@ -3,6 +3,7 @@ package fas
 import (
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/ounissi-zakaria/odda/internal/request"
 )
@@ -15,3 +16,11 @@ func authority(t request.Target) string {
 }
 
 func baseURL(t request.Target) string { return t.Scheme + "://" + authority(t) }
+
+func targetURL(t request.Target, rawTarget string) string {
+	lower := strings.ToLower(rawTarget)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return rawTarget
+	}
+	return baseURL(t) + rawTarget
+}

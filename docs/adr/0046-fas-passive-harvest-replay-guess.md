@@ -17,9 +17,21 @@ never as flows. The candidate pool follows Param Miner: the request's own
 parameter names are blacklisted per surface (query and body keys for url and
 body, cookie names for cookies, request header names for headers) so observed
 parameters are never reported as hidden, flag-valued keys are probed with the
-inverted observed value (`true`→`false`, `1`→`0`) against a junk control of
-the same shape, candidates are pooled per host in source-precedence order and
-truncated to 32 characters, and wordlist entries are used verbatim. The
+inverted observed value (`true`→`false`, `1`→`0`), structural candidates
+(JSON, form, query, and saved candidates, kept whole up to 128 runes rather
+than sliced mid-bracket) and explicit user wordlists precede harvested flat
+words (filtered to header names only — excluding status lines and header
+values — with pure-digit tokens and words over 32 runes dropped, and no hard
+per-host cap), and wordlist entries are used verbatim. Response comparison
+follows Param Miner's invariant-attribute and keyword-count fingerprinting
+(structural counts plus case-insensitive, JSON-unescaped counts of the canary
+and error/structure keywords) rather than whole-body hashing: baselines probe
+varied random name lengths (`1`, `4`, `6`, `9`, `16`, plus a 2-param baseline)
+and intersect invariants so reflected URLs and ticking timestamps drop noisy
+attributes automatically; differing chunks are confirmed against leaf-permuted
+controls (`permute`, preserving prefix and bracket structure) with adaptive
+baseline fold-in on failed replication; single-candidate leaves must pass
+multi-round alternating verification before reporting. The
 harvest stores flat candidates under `<data dir>/fas/` (`words.jsonl`,
 `candidates.jsonl`, `links.jsonl`, `runs.jsonl`, `progress.json`) and keeps
 JSON key groups in memory for the session only, because they are ranking

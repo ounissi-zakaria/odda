@@ -160,17 +160,19 @@ func (f *FAS) harvest(a fasArrival) {
 		}
 	}
 	host, id := rec.Host, rec.ID
-	for _, w := range Words(request) {
+	for _, w := range requestWords(request) {
 		_ = f.st.appendWord(w, host, id)
 	}
 	for _, k := range requestKeys(request) {
-		_ = f.st.appendCandidate(k, host, id)
+		if validStructuralKey(k.name) {
+			_ = f.st.appendCandidate(k, host, id)
+		}
 	}
 	head := a.cap.Head
 	if head == nil {
 		head, _ = os.ReadFile(filepath.Join(dir, "response_headers"))
 	}
-	for _, w := range Words(head) {
+	for _, w := range headWords(head) {
 		_ = f.st.appendWord(w, host, id)
 	}
 	ct := contentTypeFrom(head)
@@ -201,7 +203,9 @@ func (f *FAS) harvest(a fasArrival) {
 		f.st.addJSONKeys(bodyKey, json)
 	}
 	for _, k := range keys {
-		_ = f.st.appendCandidate(k, host, id)
+		if validStructuralKey(k.name) {
+			_ = f.st.appendCandidate(k, host, id)
+		}
 	}
 	for _, l := range LinksFromBody(ct, body) {
 		_ = f.st.appendLink(l, host, id)

@@ -271,7 +271,7 @@ The fresh random query parameter every replay carries, so no probe lands on a wa
 _Avoid_: nonce, buster param
 
 **Junk control**:
-The same-shape random name sent alongside a candidate bucket; a response that differs from its junk control beyond masking both sides' injected names is the discovery signal, and echo alone is not.
+A leaf-permuted control name (same prefix and bracket structure with a random suffix) used alongside varied-length baselines to verify that a candidate causes a reproducible change in invariant response attributes or keyword counts, rather than echo, query reordering, or body drift.
 _Avoid_: fail attack, control request
 
 ## Agent-facing docs

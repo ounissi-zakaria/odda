@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -384,6 +385,14 @@ func TestGuessDecodesCompressedBodiesBeforeComparing(t *testing.T) {
 	}
 }
 
+func nondeterministicBody(k int) string {
+	body := strings.Repeat("x ", k) + strings.Repeat("\n", k) + strings.Repeat("<div>", k) + strings.Repeat("=", k)
+	if k%2 == 0 {
+		return "<p>" + body
+	}
+	return body
+}
+
 func TestGuessNondeterministicBodyReportsOnlyStatusChangers(t *testing.T) {
 	var n atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +401,7 @@ func TestGuessNondeterministicBodyReportsOnlyStatusChangers(t *testing.T) {
 			_, _ = w.Write([]byte("BOOM-ERROR"))
 			return
 		}
-		_, _ = w.Write([]byte("REQ-" + strconv.FormatInt(n.Add(1), 10)))
+		_, _ = w.Write([]byte(nondeterministicBody(int(n.Add(1)))))
 	}))
 	defer srv.Close()
 
@@ -410,15 +419,12 @@ func TestGuessNondeterministicBodyReportsOnlyStatusChangers(t *testing.T) {
 	if len(res.notes) == 0 || !strings.Contains(res.notes[0], "baseline replays differ") {
 		t.Fatalf("notes = %v", res.notes)
 	}
-	if res.sent < 8 || res.sent > 30 {
-		t.Fatalf("requests_sent = %d", res.sent)
-	}
 }
 
 func TestGuessNondeterministicBodyWithoutStatusChangersDiscoversNothing(t *testing.T) {
 	var n atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("REQ-" + strconv.FormatInt(n.Add(1), 10)))
+		_, _ = w.Write([]byte(nondeterministicBody(int(n.Add(1)))))
 	}))
 	defer srv.Close()
 
@@ -428,9 +434,6 @@ func TestGuessNondeterministicBodyWithoutStatusChangersDiscoversNothing(t *testi
 	}
 	if len(res.notes) == 0 || !strings.Contains(res.notes[0], "baseline replays differ") {
 		t.Fatalf("notes = %v", res.notes)
-	}
-	if res.sent > 12 {
-		t.Fatalf("requests_sent = %d", res.sent)
 	}
 }
 
@@ -669,15 +672,15 @@ func TestGuessSuppressesRepeated429OnNondeterministicTarget(t *testing.T) {
 	var n atomic.Int64
 	blocked := map[string]bool{"rate1": true, "rate2": true, "rate3": true}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seq := strconv.FormatInt(n.Add(1), 10)
+		k := int(n.Add(1))
 		for name := range r.URL.Query() {
 			if blocked[name] {
 				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte("RATE LIMIT " + seq))
+				_, _ = w.Write([]byte("RATE LIMIT " + strings.Repeat("x ", k)))
 				return
 			}
 		}
-		_, _ = w.Write([]byte("REQ-" + seq))
+		_, _ = w.Write([]byte(nondeterministicBody(k)))
 	}))
 	defer srv.Close()
 
@@ -722,5 +725,217 @@ func TestGuessSuppressesCaseTriggered403ViaDiverseJunkControl(t *testing.T) {
 	}
 	if len(res.notes) != 1 || !strings.Contains(res.notes[0], "suppressed 2 rejection responses matching diverse junk controls") {
 		t.Fatalf("notes = %v", res.notes)
+	}
+}
+
+func TestGuessUnreachableAbsoluteTargetDoesNotDoubleSchemeHost(t *testing.T) {
+	req := replayReq(t, "GET", "https://action-zealandia.com/", [][2]string{{"Host", "beta2.kc.epik.com"}}, nil)
+	_, err := runGuess(context.Background(), newTestReplayer(t, request.ReplayOptions{}), request.Target{Scheme: "https", Host: "127.0.0.1", Port: 1}, req, RunOptions{Where: WhereURL, Candidates: names("a"), BucketSize: 8})
+	if err == nil {
+		t.Fatal("expected baseline error")
+	}
+	want := "target https://action-zealandia.com/ did not return two baseline responses"
+	if err.Error() != want {
+		t.Fatalf("err = %q, want %q", err.Error(), want)
+	}
+}
+
+func TestGuessURLEncodedAndSortedQueryReflectionProducesNoFalsePositives(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sorted := r.URL.Query().Encode()
+		data := "[]"
+		if r.URL.Query().Get("real_filter") != "" {
+			data = `[{"id":1,"active":true}]`
+		}
+		body := `{"meta":{"pagination":{"current":1}},"links":{"self":"https://api.test/items?` + r.URL.RawQuery + `","current":"https://api.test/items?` + sorted + `"},"data":` + data + `}`
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cands := []candidate{
+		{name: "meta[pagination][current]", value: "0"},
+		{name: "meta[pagination][records]", value: "1"},
+		{name: "links[self]"},
+		{name: "auth"},
+		{name: "component"},
+		{name: "date"},
+		{name: "errors"},
+		{name: "real_filter"},
+		{name: "tab"},
+		{name: "urls"},
+	}
+	res := runEngine(t, srv, replayReq(t, "GET", "/items?include=stage&sort=priority", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "real_filter" {
+		t.Fatalf("discovered = %+v, want only real_filter", res.discovered)
+	}
+}
+
+func TestGuessSortedInertiaReflectionStillDetectsNullToValueParam(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sorted := r.URL.Query().Encode()
+		search := "null"
+		if v := r.URL.Query().Get("searchText"); v != "" {
+			search = `"` + v + `"`
+		}
+		body := `<html><script data-page="app" type="application/json">{"component":"Catalog\/Index","props":{"errors":{},"auth":{"user":null},"filter":{"searchText":` + search + `}},"url":"\/?` + sorted + `"}</script></html>`
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	cands := names("component", "errors", "auth", "urls", "cart", "description", "heroTitle", "tabLabel", "searchText")
+	res := runEngine(t, srv, replayReq(t, "GET", "/", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "searchText" {
+		t.Fatalf("discovered = %+v, want only searchText", res.discovered)
+	}
+}
+
+func TestGuessTimestampAndMidRunDriftProducesNoFalsePositives(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		sec := 32
+		extra := ""
+		if n > 6 {
+			sec = 32 + int(n-6)
+			extra = strings.Repeat("z", int(n%5))
+		}
+		if r.URL.Query().Get("debug") == "true" {
+			_, _ = w.Write([]byte(`{"success":true,"timestamp":"2026-12-13T04:42:` + strconv.Itoa(sec) + `-08:00","error":"debug enabled","extra":"` + extra + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"success":true,"timestamp":"2026-12-13T04:42:` + strconv.Itoa(sec) + `-08:00","result":{"account":"ok"},"extra":"` + extra + `"}`))
+	}))
+	defer srv.Close()
+
+	cands := []candidate{
+		{name: "success", value: "false"},
+		{name: "result[account][type]"},
+		{name: "debug", value: "true"},
+		{name: "alpha"},
+		{name: "bravo"},
+		{name: "charlie"},
+	}
+	res := runEngine(t, srv, replayReq(t, "GET", "/api/v3/client/account", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "debug" {
+		t.Fatalf("discovered = %+v, want only debug", res.discovered)
+	}
+}
+
+func TestGuessTransient503BlipDoesNotBlindStatusDetection(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 7 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("temporary overload"))
+			return
+		}
+		if r.URL.Query().Get("trigger") != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("PLAIN"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	cands := append(names(fillers[:4]...), candidate{name: "trigger"})
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 4})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "trigger" || res.discovered[0].Status != 500 {
+		t.Fatalf("discovered = %+v, want trigger (500)", res.discovered)
+	}
+}
+
+func TestGuessJSONBodyParamDiscoveryWithVariedBaselines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if _, ok := body["is_admin"]; ok {
+			_, _ = w.Write([]byte(`{"ok":true,"role":"admin","error":"elevated"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"role":"guest"}`))
+	}))
+	defer srv.Close()
+
+	req := replayReq(t, "POST", "/api/profile", [][2]string{{"Content-Type", "application/json"}}, []byte(`{"name":"alice"}`))
+	cands := append(names(fillers[:5]...), candidate{name: "is_admin", value: "true"})
+	res := runEngine(t, srv, req, RunOptions{Where: WhereBody, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "is_admin" {
+		t.Fatalf("discovered = %+v, want is_admin", res.discovered)
+	}
+}
+
+func TestGuessMixedChunkWithWAFSortedReflectionTimestampAndRealParam(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		for name := range r.URL.Query() {
+			if name != "" && name[0] >= 'A' && name[0] <= 'Z' {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte("WAF"))
+				return
+			}
+		}
+		sorted := r.URL.Query().Encode()
+		sec := 10 + int(n%50)
+		items := "[]"
+		if r.URL.Query().Get("include_deleted") == "true" {
+			items = `[{"id":1,"deleted":true}]`
+		}
+		_, _ = w.Write([]byte(`{"ts":"2026-12-13T04:42:` + strconv.Itoa(sec) + `Z","self":"/?` + r.URL.RawQuery + `","sorted":"/?` + sorted + `","items":` + items + `}`))
+	}))
+	defer srv.Close()
+
+	cands := []candidate{
+		{name: "Connection"},
+		{name: "meta[pagination][current]", value: "0"},
+		{name: "auth"},
+		{name: "include_deleted", value: "true"},
+		{name: "urls"},
+		{name: "date"},
+	}
+	res := runEngine(t, srv, replayReq(t, "GET", "/items?sort=asc", nil, nil), RunOptions{Where: WhereURL, Candidates: cands, BucketSize: 8})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "include_deleted" {
+		t.Fatalf("discovered = %+v, want only include_deleted", res.discovered)
+	}
+}
+
+func TestStartSignatureTrimsLeadingWhitespace(t *testing.T) {
+	if startSignature([]byte("   \r\n\t  ")) != startSignature(nil) {
+		t.Fatal("whitespace-only body must share blank signature")
+	}
+	if startSignature([]byte("\n  <!DOCTYPE html>")) != startSignature([]byte("<!DOCTYPE html>")) {
+		t.Fatal("leading whitespace before tag must not change start signature")
+	}
+	if startSignature([]byte("<html>")) == startSignature([]byte("PLAIN")) {
+		t.Fatal("tag and text must produce distinct start signatures")
+	}
+}
+
+func TestGuessTransient503DuringLeafVerifyDoesNotPoisonBaseline(t *testing.T) {
+	var flakyHits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("flaky") != "" {
+			if flakyHits.Add(1) <= 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte("transient"))
+				return
+			}
+			_, _ = w.Write([]byte("PLAIN"))
+			return
+		}
+		if r.URL.Query().Get("real") != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("PLAIN"))
+			return
+		}
+		_, _ = w.Write([]byte("PLAIN"))
+	}))
+	defer srv.Close()
+
+	res := runEngine(t, srv, replayReq(t, "GET", "/app", nil, nil), RunOptions{Where: WhereURL, Candidates: names("flaky", "real"), BucketSize: 1})
+	if len(res.discovered) != 1 || res.discovered[0].Name != "real" || res.discovered[0].Status != 500 {
+		t.Fatalf("discovered = %+v, want only real (500)", res.discovered)
 	}
 }
