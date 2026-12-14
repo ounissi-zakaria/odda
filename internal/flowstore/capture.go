@@ -54,7 +54,7 @@ func (c *Capture) Response(flowID string, resp *httpx.Response, ws bool) (Record
 		return Record{}, nil
 	}
 	dur := Now()*1000 - p.startMS
-	in := ResponseInput{FlowID: flowID, Meta: p.meta, StatusCode: resp.StatusCode, Head: httpx.FormatResponseHead(resp.Version, resp.StatusCode, resp.Reason, resp.Headers), Body: resp.Body, HasBody: true, ContentType: resp.ContentType(), DurationMS: &dur, BrowserID: p.browserID, WS: ws}
+	in := ResponseInput{FlowID: flowID, Meta: p.meta, StatusCode: resp.StatusCode, Head: httpx.FormatResponseHead(resp.Version, resp.StatusCode, resp.Reason, resp.Headers), Body: resp.DecodeBody(), HasBody: true, ContentType: resp.ContentType(), DurationMS: &dur, BrowserID: p.browserID, WS: ws}
 	return c.w.WriteResponse(in)
 }
 

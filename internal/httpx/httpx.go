@@ -444,6 +444,7 @@ func writeHeaders(b *bytes.Buffer, headers Headers) {
 }
 
 func DecodeContentEncoding(data []byte, encoding string) []byte {
+	encoding = strings.ToLower(strings.TrimSpace(encoding))
 	if encoding == "" || len(data) == 0 {
 		return data
 	}

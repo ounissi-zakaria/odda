@@ -5,11 +5,14 @@ package e2e
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
@@ -111,4 +114,58 @@ func TestIdenticalResponseBodiesShareOneObject(t *testing.T) {
 			t.Fatalf("%s link count %d", f, links)
 		}
 	}
+}
+
+func TestProxiedGzipResponseStoredDecodedScannedAndHarvested(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	dyn := e2efix.DynServer(t)
+	proxy := h.ProxyURL()
+
+	h.Call("rule_install", map[string]any{
+		"name": "gz-check",
+		"source": `const RULES = [{
+			id: "test.gzip-sink",
+			severity: Severity.MEDIUM,
+			title: "Gzip decoded body match",
+			body_patterns: ["innerHTML\\s*=\\s*decoded_gz_sink"],
+		}];`,
+	})
+
+	payload := `<a href="/offers/decoded-marker">offers</a><script>el.innerHTML = decoded_gz_sink;</script>`
+	target := fmt.Sprintf("https://127.0.0.1:%d/gz?body=%s&status=200&header=Content-Type:text/html&gzip=1", dyn.Port, url.QueryEscape(payload))
+	r := e2efix.Curl(t, target, proxy, "-k", "--compressed")
+	if r.ExitCode != 0 || !strings.Contains(r.Stdout, "/offers/decoded-marker") {
+		t.Fatalf("curl: code=%d stdout=%q stderr=%q", r.ExitCode, r.Stdout, r.Stderr)
+	}
+
+	flow := h.WaitFlow("/gz?")
+	flowID := asStr(flow["id"])
+	stored := string(flowFile(t, h, flowID, "response_body.html"))
+	if stored != payload {
+		t.Fatalf("stored body = %q, want %q", stored, payload)
+	}
+	if !strings.Contains(strings.ToLower(string(flowFile(t, h, flowID, "response_headers"))), "content-encoding: gzip") {
+		t.Fatalf("response_headers missing content-encoding: %q", flowFile(t, h, flowID, "response_headers"))
+	}
+
+	linksPath := filepath.Join(h.DataDir, "fas", "links.jsonl")
+	findingsPath := filepath.Join(h.DataDir, "scanner", "findings.jsonl")
+	deadline := time.Now().Add(5 * time.Second)
+	var gotLink, gotFinding bool
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(linksPath); err == nil && strings.Contains(string(data), "/offers/decoded-marker") {
+			gotLink = true
+		}
+		if data, err := os.ReadFile(findingsPath); err == nil && strings.Contains(string(data), `"test.gzip-sink"`) {
+			gotFinding = true
+		}
+		if gotLink && gotFinding {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	links, _ := os.ReadFile(linksPath)
+	findings, _ := os.ReadFile(findingsPath)
+	t.Fatalf("gotLink=%v gotFinding=%v\nlinks=%s\nfindings=%s", gotLink, gotFinding, links, findings)
 }

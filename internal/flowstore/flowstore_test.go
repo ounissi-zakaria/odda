@@ -2,11 +2,20 @@ package flowstore
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
+
+	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
 func newWriter(t *testing.T) *Writer {
@@ -218,5 +227,108 @@ func TestLatin1Encode(t *testing.T) {
 	}
 	if _, err := Latin1Encode("ok\u0100bad"); err == nil {
 		t.Fatal("expected error for code point > 0xFF")
+	}
+}
+
+func TestCaptureResponseDecodesContentEncoding(t *testing.T) {
+	plain := []byte(`{"path":"/offers","ok":true}`)
+	sum := sha256.Sum256(plain)
+	wantDigest := hex.EncodeToString(sum[:])
+
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	_, _ = zw.Write(plain)
+	_ = zw.Close()
+
+	zenc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zstdBytes := zenc.EncodeAll(plain, nil)
+	_ = zenc.Close()
+
+	var brBuf bytes.Buffer
+	bw := brotli.NewWriter(&brBuf)
+	_, _ = bw.Write(plain)
+	_ = bw.Close()
+
+	var flBuf bytes.Buffer
+	fw, err := flate.NewWriter(&flBuf, flate.DefaultCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = fw.Write(plain)
+	_ = fw.Close()
+
+	cases := []struct {
+		name     string
+		encoding string
+		wire     []byte
+	}{
+		{name: "gzip", encoding: "gzip", wire: gzBuf.Bytes()},
+		{name: "zstd", encoding: "zstd", wire: zstdBytes},
+		{name: "br", encoding: "br", wire: brBuf.Bytes()},
+		{name: "deflate", encoding: "deflate", wire: flBuf.Bytes()},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWriter(t)
+			var observed *Captured
+			w.SetObserver(func(_ Record, cap *Captured) {
+				cp := *cap
+				observed = &cp
+			})
+			cap := NewCapture(w)
+			req := &httpx.Request{
+				Method:  "GET",
+				Target:  "/offers",
+				Version: "HTTP/1.1",
+				Host:    "example.test",
+				Headers: httpx.Headers{{Name: "Host", Value: "example.test"}},
+			}
+			id, err := cap.Request(req, nil, "https", 443)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wireCopy := append([]byte(nil), tc.wire...)
+			resp := &httpx.Response{
+				Version:    "HTTP/1.1",
+				StatusCode: 200,
+				Reason:     "OK",
+				Headers: httpx.Headers{
+					{Name: "Content-Type", Value: "application/json"},
+					{Name: "Content-Encoding", Value: tc.encoding},
+				},
+				Body: wireCopy,
+			}
+			rec, err := cap.Response(id, resp, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(resp.Body, tc.wire) {
+				t.Fatal("Capture.Response must not mutate resp.Body")
+			}
+			if rec.BodySHA256 == nil || *rec.BodySHA256 != wantDigest {
+				t.Fatalf("body_sha256 = %v, want %s", rec.BodySHA256, wantDigest)
+			}
+			diskBody, err := os.ReadFile(rec.BodyPath(w.DataDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(diskBody, plain) {
+				t.Fatalf("stored body = %q, want %q", diskBody, plain)
+			}
+			if observed == nil || !bytes.Equal(observed.Body, plain) {
+				t.Fatalf("observer body = %v, want %q", observed, plain)
+			}
+			headBytes, err := os.ReadFile(filepath.Join(w.FlowsDir(), id, "response_headers"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.ToLower(string(headBytes)), "content-encoding: "+tc.encoding) {
+				t.Fatalf("response_headers missing content-encoding: %q", headBytes)
+			}
+		})
 	}
 }
