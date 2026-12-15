@@ -362,3 +362,33 @@ func TestReplayRejectsBadProxyURLAndClosedClient(t *testing.T) {
 		t.Fatalf("closed client: %v", err)
 	}
 }
+
+func TestReplayH2ContinuationHeaders(t *testing.T) {
+	srv := tlsRecordingServer(t, alpnH2)
+	c := NewReplayClient(ReplayOptions{Insecure: true, Timeout: 5 * time.Second})
+	defer c.Close()
+	target := Target{Scheme: "https", Host: "127.0.0.1", Port: srv.port, IsH2: true}
+	paths := []string{
+		"/a?body=one&p=" + strings.Repeat("ab", maxFrameSize),
+		"/a?body=two&p=" + strings.Repeat("cd", 2*maxFrameSize),
+	}
+	for i, path := range paths {
+		raw := []byte(fmt.Sprintf("GET %s HTTP/2\r\nHost: 127.0.0.1:%d\r\n\r\n", path, srv.port))
+		resp, _, err := c.Send(context.Background(), target, raw)
+		if err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+		if resp.StatusCode != 200 {
+			t.Fatalf("send %d status %d", i, resp.StatusCode)
+		}
+	}
+	seen := srv.handler.requests()
+	if len(seen) != len(paths) {
+		t.Fatalf("server saw %d requests, want %d", len(seen), len(paths))
+	}
+	for i, want := range paths {
+		if seen[i].path != want {
+			t.Errorf("request %d path len %d, want %d", i, len(seen[i].path), len(want))
+		}
+	}
+}

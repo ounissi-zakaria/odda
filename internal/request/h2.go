@@ -80,11 +80,12 @@ func (c *h2Conn) writeHeaders(streamID uint32, fields []hpack.HeaderField, endSt
 	if err := c.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: streamID, BlockFragment: first, EndStream: endStream, EndHeaders: len(first) == len(frag)}); err != nil {
 		return err
 	}
-	for rest := frag[len(first):]; len(rest) > 0; rest = rest[maxFrameSize:] {
+	for rest := frag[len(first):]; len(rest) > 0; {
 		n := min(len(rest), maxFrameSize)
 		if err := c.fr.WriteContinuation(streamID, n == len(rest), rest[:n]); err != nil {
 			return err
 		}
+		rest = rest[n:]
 	}
 	return nil
 }
