@@ -292,7 +292,7 @@ func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
 		t.Fatalf("self-signed origin succeeded under default verify mode: %+v", r)
 	}
 	res := asMap(h.Call("config_set", map[string]any{"insecure": true}))
-	if res["insecure"] != true || !strings.Contains(asStr(res["note"]), "open connections were closed") {
+	if res["insecure"] != true || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
 		t.Fatalf("config_set insecure=true: %v", res)
 	}
 	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=insecure-flipped", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
@@ -300,7 +300,7 @@ func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
 		t.Fatalf("self-signed origin failed after insecure=true: %+v", r)
 	}
 	res = asMap(h.Call("config_set", map[string]any{"insecure": false}))
-	if res["insecure"] != false || !strings.Contains(asStr(res["note"]), "open connections were closed") {
+	if res["insecure"] != false || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
 		t.Fatalf("config_set insecure=false: %v", res)
 	}
 	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=strict-restored", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")

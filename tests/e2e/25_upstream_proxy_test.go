@@ -4,7 +4,10 @@ package e2e
 
 import (
 	"encoding/json"
+	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,7 +93,7 @@ func TestUpstreamHTTPTrafficTraversesUpstream(t *testing.T) {
 
 	upstreamURL := "http://127.0.0.1:" + strconv.Itoa(fp.Port)
 	r := upstreamSet(h, upstreamURL, "")
-	if r["upstream"] != upstreamURL || !strings.Contains(asStr(r["note"]), "open connections were closed") {
+	if r["upstream"] != upstreamURL || !strings.Contains(asStr(r["note"]), "pooled origin connections were retired") {
 		t.Fatalf("set %v", r)
 	}
 
@@ -201,7 +204,7 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 	}
 
 	r := asMap(h.Call("config_set", map[string]any{"upstream": ""}))
-	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "open connections were closed") {
+	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "pooled origin connections were retired") {
 		t.Fatalf("clear %v", r)
 	}
 
@@ -215,11 +218,24 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 	if r["upstream"] != "" {
 		t.Fatalf("get %v", r)
 	}
+
+	upstreamSet(h, "http://127.0.0.1:"+strconv.Itoa(fp.Port), "")
+	r = asMap(h.Call("config_set", map[string]any{"upstream": nil}))
+	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "pooled origin connections were retired") {
+		t.Fatalf("clear via null %v", r)
+	}
+	if out := curlStatus(t, site.Base()+"/?marker=up-clear-c", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
+		t.Fatalf("c got %q", out)
+	}
+	if n := len(upstreamLog(t, logPath)); n != 1 {
+		t.Fatalf("forward proxy still sees traffic after null clear: %d entries", n)
+	}
 }
 
-func TestUpstreamFlipClosesLivePooledConnection(t *testing.T) {
+func TestUpstreamFlipRetiresPooledOriginAndSparesClientSocket(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
+	site := e2efix.FixtureSite(t, []string{"index.html"}, "pooled-origin-body")
 	proxy := h.ProxyURL()
 	port, err := strconv.Atoi(proxy[strings.LastIndex(proxy, ":")+1:])
 	if err != nil {
@@ -230,20 +246,43 @@ func TestUpstreamFlipClosesLivePooledConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	time.Sleep(250 * time.Millisecond)
+
+	pu, err := url.Parse(proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
+	resp, err := client.Get(site.Base() + "/?marker=keepalive-pre")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("pre-flip status %d", resp.StatusCode)
+	}
+	time.Sleep(150 * time.Millisecond)
 
 	r := upstreamSet(h, "http://127.0.0.1:1", "")
 	if asInt(r["closed_connections"]) < 1 {
-		t.Fatalf("flip closed nothing: %v", r)
+		t.Fatalf("flip retired no idle origin: %v", r)
 	}
 
-	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	buf := make([]byte, 1)
-	n, err := conn.Read(buf)
-	if n != 0 || err == nil {
-		t.Fatalf("pooled connection not closed: %d bytes, %v", n, err)
+	if n, err := conn.Read(buf); err == nil || !err.(net.Error).Timeout() {
+		t.Fatalf("idle client socket unexpectedly closed: n=%d err=%v", n, err)
+	}
+
+	resp, err = client.Get(site.Base() + "/?marker=keepalive-post")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 502 {
+		t.Fatalf("pooled origin survived flip: status %d", resp.StatusCode)
 	}
 }
 

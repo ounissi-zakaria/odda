@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
@@ -22,37 +23,67 @@ import (
 var errH2StreamFinished = errors.New("http/2 stream finished by the peer before its request was sent")
 
 type h2Origin struct {
+	originLifecycle
 	p         *Proxy
-	up        *upstream
+	net       netConfig
 	target    originTarget
+	onClose   func()
 	addr_     string
 	mu        sync.Mutex
 	first     net.Conn
 	firstALPN string
 	cc        *h2ClientConn
 	h1        *h1Origin
+	h1Ptr     atomic.Pointer[h1Origin]
 	closed    bool
+}
+
+func newH2Origin(p *Proxy, nc netConfig, t originTarget, first net.Conn, firstALPN string, onClose func()) *h2Origin {
+	o := &h2Origin{p: p, net: nc, target: t, onClose: onClose, addr_: t.dialAddr(), first: first, firstALPN: firstALPN}
+	o.onRetire = func() {
+		if h1 := o.h1Ptr.Load(); h1 != nil {
+			h1.retire()
+		}
+	}
+	return o
 }
 
 func (o *h2Origin) addr() string { return o.addr_ }
 
 func (o *h2Origin) dead() bool { return false }
 
+func (o *h2Origin) gen() uint64 { return o.net.gen }
+
+func (o *h2Origin) usesTLS() bool { return true }
+
+func (o *h2Origin) retire() bool { return o.originLifecycle.retire(o.close) }
+
 func (o *h2Origin) close() {
 	o.mu.Lock()
 	o.closed = true
-	cc, h1 := o.cc, o.h1
-	o.cc, o.h1 = nil, nil
+	first, cc, h1 := o.first, o.cc, o.h1
+	o.first, o.firstALPN, o.cc, o.h1 = nil, "", nil, nil
+	o.h1Ptr.Store(nil)
 	o.mu.Unlock()
+	if first != nil {
+		first.Close()
+	}
 	if cc != nil {
 		cc.close()
 	}
 	if h1 != nil {
 		h1.close()
 	}
+	if o.onClose != nil {
+		o.onClose()
+	}
 }
 
 func (o *h2Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
+	if !o.begin() {
+		return nil, errOriginRetired
+	}
+	defer o.end(o.close)
 	o.mu.Lock()
 	if o.closed {
 		o.mu.Unlock()
@@ -65,10 +96,14 @@ func (o *h2Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Re
 			return nil, err
 		}
 		o.cc, o.h1 = cc, h1
+		o.h1Ptr.Store(h1)
 	}
 	cc, h1 := o.cc, o.h1
 	o.mu.Unlock()
 	if h1 != nil {
+		if o.isRetired() {
+			h1.retire()
+		}
 		return h1.roundTrip(ctx, req)
 	}
 	return cc.roundTrip(ctx, req)
@@ -79,14 +114,17 @@ func (o *h2Origin) connect(ctx context.Context) (*h2ClientConn, *h1Origin, error
 	alpn := o.firstALPN
 	o.first, o.firstALPN = nil, ""
 	if tconn == nil {
-		t, a, err := tlsDial(ctx, o.up, o.p.isInsecure(), o.target, true)
+		if o.isRetired() {
+			return nil, nil, errOriginRetired
+		}
+		t, a, err := tlsDial(ctx, o.net.up, o.net.insecure, o.target, true)
 		if err != nil {
 			return nil, nil, &dialError{err: err}
 		}
 		tconn, alpn = t, a
 	}
 	if alpn != "h2" {
-		h1 := newH1Origin(o.p, o.up, nil, o.target, true)
+		h1 := newH1Origin(o.p, o.net, nil, o.target, true, nil)
 		h1.conn.Store(connRef{tconn})
 		h1.br = bufio.NewReader(tconn)
 		return nil, h1, nil

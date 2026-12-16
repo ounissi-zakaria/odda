@@ -41,20 +41,23 @@ type listener struct {
 }
 
 type Proxy struct {
-	opts      Options
-	log       *log.Logger
-	ca        *authority
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	mu        sync.Mutex
-	ambient   *listener
-	listeners map[string]*listener
-	conns     map[*clientConn]struct{}
-	up        *upstream
-	insecure  bool
-	next      atomic.Int64
-	closed    bool
+	opts        Options
+	log         *log.Logger
+	ca          *authority
+	ctx         context.Context
+	cancel      context.CancelFunc
+	wg          sync.WaitGroup
+	mu          sync.Mutex
+	ambient     *listener
+	listeners   map[string]*listener
+	conns       map[*clientConn]struct{}
+	up          *upstream
+	insecure    bool
+	netGen      uint64
+	upstreamGen atomic.Uint64
+	tlsGen      atomic.Uint64
+	next        atomic.Int64
+	closed      bool
 }
 
 func New(opts Options) (*Proxy, error) {
@@ -135,10 +138,24 @@ func (p *Proxy) acceptLoop(l *listener) {
 
 func (p *Proxy) logf(format string, args ...any) { p.log.Printf(format, args...) }
 
-func (p *Proxy) networkConfig() (*upstream, bool) {
+type netConfig struct {
+	up       *upstream
+	insecure bool
+	gen      uint64
+}
+
+func (p *Proxy) networkConfig() netConfig {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.up, p.insecure
+	return netConfig{up: p.up, insecure: p.insecure, gen: p.netGen}
+}
+
+func (p *Proxy) staleOrigin(o originConn) bool {
+	g := o.gen()
+	if g < p.upstreamGen.Load() {
+		return true
+	}
+	return o.usesTLS() && g < p.tlsGen.Load()
 }
 
 func (p *Proxy) isInsecure() bool {
@@ -220,12 +237,22 @@ func (p *Proxy) ApplyNetworkConfig(insecure bool, rawUpstream string) (int, bool
 	if p.up != nil {
 		prevRaw = p.up.raw
 	}
-	if p.insecure == insecure && prevRaw == rawUpstream {
+	upstreamChanged := prevRaw != rawUpstream
+	insecureChanged := p.insecure != insecure
+	if !upstreamChanged && !insecureChanged {
 		p.mu.Unlock()
 		return 0, false, nil
 	}
 	p.insecure = insecure
 	p.up = up
+	p.netGen++
+	gen := p.netGen
+	if upstreamChanged {
+		p.upstreamGen.Store(gen)
+	}
+	if insecureChanged {
+		p.tlsGen.Store(gen)
+	}
 	conns := make([]*clientConn, 0, len(p.conns))
 	for cc := range p.conns {
 		conns = append(conns, cc)
@@ -233,19 +260,17 @@ func (p *Proxy) ApplyNetworkConfig(insecure bool, rawUpstream string) (int, bool
 	p.mu.Unlock()
 	closed := 0
 	for _, cc := range conns {
-		if cc.close() {
-			closed++
-		}
+		closed += cc.retireStaleOrigins()
 	}
 	return closed, true, nil
 }
 
 func (p *Proxy) Upstream() string {
-	up, _ := p.networkConfig()
-	if up == nil {
+	nc := p.networkConfig()
+	if nc.up == nil {
 		return ""
 	}
-	return up.raw
+	return nc.up.raw
 }
 
 func (p *Proxy) Insecure() bool { return p.isInsecure() }

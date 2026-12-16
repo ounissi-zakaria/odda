@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -443,8 +444,12 @@ func TestVerifyOriginTLSByDefaultAndFlip(t *testing.T) {
 	if err != nil || !drained || closed < 1 {
 		t.Fatalf("restore verify = %d %v %v", closed, drained, err)
 	}
-	if _, err := c.Get(dyn.TLSBase() + "/?body=strict-again"); err == nil {
-		t.Fatal("self-signed origin succeeded after restoring verify mode")
+	if resp, err := c.Get(dyn.TLSBase() + "/?body=strict-again"); err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 502 {
+			t.Fatalf("self-signed origin returned %d (%q) after restoring verify mode", resp.StatusCode, body)
+		}
 	}
 }
 
@@ -642,43 +647,102 @@ func TestClearUpstreamRestoresDirect(t *testing.T) {
 	}
 }
 
-func TestFlipDrainsLiveClientConnections(t *testing.T) {
+func TestFlipRetiresPooledOriginsWithoutDroppingActiveConnections(t *testing.T) {
 	srv := startPlainServer(t, echoHandler{})
 	rig := newRig(t, nil)
-	ambient := rawDial(t, addrOf(t, rig.p.URL()))
-	browserURL, err := rig.p.Listen("drain")
-	if err != nil {
-		t.Fatal(err)
-	}
-	browser := rawDial(t, addrOf(t, browserURL))
 	c := proxyClient(t, rig.p.URL(), false)
-	if resp, _ := get(t, c, srv.URL+"/?marker=drain-a"); resp.StatusCode != 200 {
+	if resp, _ := get(t, c, srv.URL+"/?marker=retire-a"); resp.StatusCode != 200 {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
 	time.Sleep(100 * time.Millisecond)
-	closed, drainedFlag, err := rig.p.ApplyNetworkConfig(true, "http://127.0.0.1:1")
+
+	closed, changed, err := rig.p.ApplyNetworkConfig(false, "")
+	if err != nil || !changed || closed != 0 {
+		t.Fatalf("insecure flip on plain HTTP = %d %v %v, want 0 true nil", closed, changed, err)
+	}
+
+	wsSrv := startWSServer(t, false)
+	wsConn, _ := wsDial(t, rig.p.URL(), wsSrv.URL+"?marker=ws-survive")
+	defer wsConn.CloseNow()
+	wsCtx, wsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wsCancel()
+	if _, _, err := wsConn.Read(wsCtx); err != nil {
+		t.Fatalf("ws hello 1: %v", err)
+	}
+	if _, _, err := wsConn.Read(wsCtx); err != nil {
+		t.Fatalf("ws hello 2: %v", err)
+	}
+
+	inFlightEntered := make(chan struct{})
+	releaseInFlight := make(chan struct{})
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("slow") == "1" {
+			close(inFlightEntered)
+			<-releaseInFlight
+		}
+		w.WriteHeader(200)
+		io.WriteString(w, "slow-ok")
+	}))
+	t.Cleanup(slowSrv.Close)
+
+	slowClient := proxyClient(t, rig.p.URL(), false)
+	inFlightDone := make(chan error, 1)
+	go func() {
+		resp, err := slowClient.Get(slowSrv.URL + "/?slow=1")
+		if err != nil {
+			inFlightDone <- err
+			return
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(body) != "slow-ok" {
+			inFlightDone <- fmt.Errorf("status=%d body=%q", resp.StatusCode, body)
+			return
+		}
+		inFlightDone <- nil
+	}()
+	<-inFlightEntered
+
+	closed, changed, err = rig.p.ApplyNetworkConfig(true, "http://127.0.0.1:1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !drainedFlag || closed < 3 {
-		t.Fatalf("closed %d connections (drained=%v), want the two idle sockets and the pooled keep-alive one", closed, drainedFlag)
+	if !changed || closed < 1 {
+		t.Fatalf("closed %d idle origins (changed=%v), want >= 1", closed, changed)
 	}
-	if !readEOF(ambient) || !readEOF(browser) {
-		t.Fatal("drained connections did not reach EOF")
+
+	close(releaseInFlight)
+	if err := <-inFlightDone; err != nil {
+		t.Fatalf("in-flight request aborted across config update: %v", err)
 	}
-	resp, err := c.Get(srv.URL + "/?marker=drain-b")
-	if err != nil {
-		t.Fatal(err)
+
+	if err := wsConn.Write(wsCtx, websocket.MessageText, []byte("after-flip")); err != nil {
+		t.Fatalf("ws write after flip: %v", err)
 	}
-	drained, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 502 || !strings.Contains(string(drained), "Connect call failed") {
-		t.Fatalf("pooled connection survived the flip: %d %q", resp.StatusCode, drained)
+	if typ, data, err := wsConn.Read(wsCtx); err != nil || typ != websocket.MessageText || string(data) != "after-flip" {
+		t.Fatalf("ws echo after flip: %v %q %v", typ, data, err)
 	}
+
+	for name, cl := range map[string]*http.Client{"idle": c, "post-inflight": slowClient} {
+		target := srv.URL + "/?marker=retire-b-" + name
+		if name == "post-inflight" {
+			target = slowSrv.URL + "/?marker=retire-b-" + name
+		}
+		resp, err := cl.Get(target)
+		if err != nil {
+			t.Fatalf("%s get: %v", name, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 502 || !strings.Contains(string(body), "Connect call failed") {
+			t.Fatalf("%s pooled origin survived flip: %d %q", name, resp.StatusCode, body)
+		}
+	}
+
 	if _, _, err := rig.p.ApplyNetworkConfig(true, ""); err != nil {
 		t.Fatal(err)
 	}
-	if resp, _ := get(t, c, srv.URL+"/?marker=drain-c"); resp.StatusCode != 200 {
+	if resp, _ := get(t, c, srv.URL+"/?marker=retire-c"); resp.StatusCode != 200 {
 		t.Fatalf("status after clear %d", resp.StatusCode)
 	}
 }
@@ -1644,5 +1708,82 @@ func TestEmptyChunkedRedirectTerminatesOnKeepAlive(t *testing.T) {
 	}
 	if resp2.StatusCode != 200 || string(body2) != "ok" {
 		t.Fatalf("resp2 = %d body=%q", resp2.StatusCode, body2)
+	}
+}
+
+func TestOriginRetirementEdgeCases(t *testing.T) {
+	rig := newRig(t, nil)
+	c1, c2 := net.Pipe()
+	defer c1.Close()
+	defer c2.Close()
+	cc := rig.p.track(c1, rig.p.ambient)
+	defer func() {
+		rig.p.removeConn(cc)
+		cc.close()
+	}()
+
+	ot := originTarget{scheme: "http", dialHost: "127.0.0.1", port: 1}
+	o1Left, o1Right := net.Pipe()
+	defer o1Right.Close()
+	var o1 *h1Origin
+	o1 = newH1Origin(rig.p, rig.p.networkConfig(), nil, ot, false, func() { cc.dropDetached(o1) })
+	o1.conn.Store(connRef{o1Left})
+	o1.br = bufio.NewReader(o1Left)
+	if state := cc.setOrigin(ot.poolKey(), o1); state != poolStored {
+		t.Fatalf("setOrigin o1 = %v", state)
+	}
+
+	o2Left, o2Right := net.Pipe()
+	defer o2Right.Close()
+	var o2 *h1Origin
+	o2 = newH1Origin(rig.p, rig.p.networkConfig(), nil, ot, false, func() { cc.dropDetached(o2) })
+	o2.conn.Store(connRef{o2Left})
+	o2.br = bufio.NewReader(o2Left)
+	if state := cc.setOrigin(ot.poolKey(), o2); state != poolStored {
+		t.Fatalf("setOrigin o2 = %v", state)
+	}
+	if !o1.isRetired() {
+		t.Fatal("overwritten origin was not retired")
+	}
+	if _, err := o1Right.Write([]byte("x")); err == nil {
+		t.Fatal("overwritten idle origin socket was not closed")
+	}
+	cc.mu.Lock()
+	detachedLen := len(cc.detached)
+	cc.mu.Unlock()
+	if detachedLen != 0 {
+		t.Fatalf("detached leaked after overwriting idle origin: %d", detachedLen)
+	}
+
+	if cc.detachOrigin(ot.poolKey(), o1) {
+		t.Fatal("detachOrigin succeeded for already-evicted origin")
+	}
+	if !cc.detachOrigin(ot.poolKey(), o2) {
+		t.Fatal("detachOrigin failed for pooled origin")
+	}
+	cc.reattachOrClose(ot.poolKey(), o2)
+	cc.mu.Lock()
+	repooled := cc.pool[ot.poolKey()] == o2 && len(cc.detached) == 0
+	cc.mu.Unlock()
+	if !repooled {
+		t.Fatal("reattachOrClose did not return fresh origin to pool")
+	}
+
+	o3 := newH1Origin(rig.p, rig.p.networkConfig(), nil, ot, false, nil)
+	o3.retire()
+	if err := o3.dial(context.Background()); !errors.Is(err, errOriginRetired) {
+		t.Fatalf("retired h1Origin.dial = %v, want errOriginRetired", err)
+	}
+
+	h2 := newH2Origin(rig.p, rig.p.networkConfig(), originTarget{scheme: "https", dialHost: "127.0.0.1", port: 1}, nil, "", nil)
+	fallback := newH1Origin(rig.p, rig.p.networkConfig(), nil, ot, true, nil)
+	h2.h1 = fallback
+	h2.h1Ptr.Store(fallback)
+	h2.retire()
+	if !fallback.isRetired() {
+		t.Fatal("h2Origin.retire did not retire fallback h1Origin")
+	}
+	if _, _, err := h2.connect(context.Background()); !errors.Is(err, errOriginRetired) {
+		t.Fatalf("retired h2Origin.connect = %v, want errOriginRetired", err)
 	}
 }

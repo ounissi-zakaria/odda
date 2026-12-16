@@ -188,8 +188,8 @@ func wsForwardHeaders(req *httpx.Request) http.Header {
 
 func (cc *clientConn) handleWebSocket(ex *exchange.Exchange, w clientWriter, target originTarget) {
 	req := ex.Request
-	up, insecure := cc.p.networkConfig()
-	t := &wsTransport{up: up, insecure: insecure, target: target}
+	nc := cc.p.networkConfig()
+	t := &wsTransport{up: nc.up, insecure: nc.insecure, target: target}
 	u := &url.URL{Scheme: "ws", Host: net.JoinHostPort(req.Host, strconv.Itoa(req.Port))}
 	if req.Scheme == "https" {
 		u.Scheme = "wss"

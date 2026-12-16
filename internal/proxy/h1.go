@@ -20,33 +20,101 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 )
 
+var errOriginRetired = errors.New("origin connection retired")
+
 type originConn interface {
 	roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error)
 	dead() bool
 	addr() string
 	close()
+	retire() bool
+	gen() uint64
+	usesTLS() bool
+}
+
+type originLifecycle struct {
+	mu       sync.Mutex
+	inFlight int
+	retired  bool
+	onRetire func()
+}
+
+func (l *originLifecycle) begin() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.retired {
+		return false
+	}
+	l.inFlight++
+	return true
+}
+
+func (l *originLifecycle) end(closeFn func()) {
+	l.mu.Lock()
+	l.inFlight--
+	shouldClose := l.retired && l.inFlight == 0
+	l.mu.Unlock()
+	if shouldClose {
+		closeFn()
+	}
+}
+
+func (l *originLifecycle) isRetired() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.retired
+}
+
+func (l *originLifecycle) retire(closeFn func()) bool {
+	l.mu.Lock()
+	if l.retired {
+		l.mu.Unlock()
+		return false
+	}
+	l.retired = true
+	idle := l.inFlight == 0
+	onRetire := l.onRetire
+	l.mu.Unlock()
+	if onRetire != nil {
+		onRetire()
+	}
+	if idle {
+		closeFn()
+		return true
+	}
+	return false
 }
 
 type h1Origin struct {
-	p      *Proxy
-	up     *upstream
-	via    *upstream
-	target originTarget
-	tls    bool
-	mu     sync.Mutex
-	conn   atomic.Value
-	br     *bufio.Reader
-	addr_  string
-	idle   chan bool
+	originLifecycle
+	p       *Proxy
+	net     netConfig
+	via     *upstream
+	target  originTarget
+	tls     bool
+	onClose func()
+	mu      sync.Mutex
+	conn    atomic.Value
+	br      *bufio.Reader
+	addr_   string
+	idle    chan bool
 }
 
-func newH1Origin(p *Proxy, up, via *upstream, t originTarget, useTLS bool) *h1Origin {
-	return &h1Origin{p: p, up: up, via: via, target: t, tls: useTLS, addr_: t.dialAddr()}
+func newH1Origin(p *Proxy, nc netConfig, via *upstream, t originTarget, useTLS bool, onClose func()) *h1Origin {
+	return &h1Origin{p: p, net: nc, via: via, target: t, tls: useTLS, onClose: onClose, addr_: t.dialAddr()}
 }
 
 func (o *h1Origin) addr() string { return o.addr_ }
 
 func (o *h1Origin) dead() bool { return false }
+
+func (o *h1Origin) gen() uint64 { return o.net.gen }
+
+func (o *h1Origin) usesTLS() bool {
+	return o.tls || (o.net.up != nil && o.net.up.scheme == "https") || (o.via != nil && o.via.scheme == "https")
+}
+
+func (o *h1Origin) retire() bool { return o.originLifecycle.retire(o.close) }
 
 type connRef struct{ c net.Conn }
 
@@ -58,6 +126,9 @@ func (o *h1Origin) loaded() net.Conn {
 func (o *h1Origin) close() {
 	if c := o.loaded(); c != nil {
 		c.Close()
+	}
+	if o.onClose != nil {
+		o.onClose()
 	}
 }
 
@@ -78,16 +149,18 @@ func (o *h1Origin) dial(ctx context.Context) error {
 		}
 		o.kill()
 	}
+	if o.isRetired() {
+		return errOriginRetired
+	}
 	var conn net.Conn
 	var err error
-	insecure := o.p.isInsecure()
 	switch {
 	case o.via != nil:
-		conn, err = o.via.dialProxy(ctx, insecure)
+		conn, err = o.via.dialProxy(ctx, o.net.insecure)
 	case o.tls:
-		conn, _, err = tlsDial(ctx, o.up, insecure, o.target, false)
+		conn, _, err = tlsDial(ctx, o.net.up, o.net.insecure, o.target, false)
 	default:
-		conn, err = dialTarget(ctx, o.up, insecure, o.target.dialHost, o.target.port)
+		conn, err = dialTarget(ctx, o.net.up, o.net.insecure, o.target.dialHost, o.target.port)
 	}
 	if err != nil {
 		return err
@@ -153,6 +226,10 @@ func (o *h1Origin) exchange(req *httpx.Request) (*httpx.Response, error) {
 }
 
 func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Response, error) {
+	if !o.begin() {
+		return nil, errOriginRetired
+	}
+	defer o.end(o.close)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	pooled := o.loaded()
@@ -166,6 +243,9 @@ func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Re
 		if !reused || !idempotentMethod(req.Method) {
 			return nil, err
 		}
+		if o.isRetired() {
+			return nil, errOriginRetired
+		}
 		if err := o.dial(ctx); err != nil {
 			return nil, err
 		}
@@ -174,7 +254,7 @@ func (o *h1Origin) roundTrip(ctx context.Context, req *httpx.Request) (*httpx.Re
 			return nil, err
 		}
 	}
-	if connectionClose(resp.Version, resp.Headers) {
+	if connectionClose(resp.Version, resp.Headers) || o.isRetired() {
 		o.kill()
 	} else {
 		o.watch()

@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -48,6 +50,40 @@ var navigateSchema = map[string]any{
 	},
 	"required":             []any{"browser_id", "tab_id", "url"},
 	"additionalProperties": false,
+}
+
+var configSetSchema = map[string]any{
+	"type": "object",
+	"properties": map[string]any{
+		"max_browsers":          map[string]any{"type": "integer"},
+		"stale_browser_timeout": map[string]any{"type": "integer"},
+		"vnc_bind":              map[string]any{"type": "string"},
+		"insecure":              map[string]any{"type": "boolean"},
+		"upstream":              map[string]any{"type": []any{"string", "null"}},
+	},
+	"additionalProperties": false,
+}
+
+type optString struct {
+	set bool
+	val string
+}
+
+func (o *optString) UnmarshalJSON(data []byte) error {
+	o.set = true
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		o.val = ""
+		return nil
+	}
+	return json.Unmarshal(data, &o.val)
+}
+
+type configSetIn struct {
+	MaxBrowsers         *int      `json:"max_browsers,omitempty"`
+	StaleBrowserTimeout *int      `json:"stale_browser_timeout,omitempty"`
+	VNCBind             *string   `json:"vnc_bind,omitempty"`
+	Insecure            *bool     `json:"insecure,omitempty"`
+	Upstream            optString `json:"upstream,omitempty"`
 }
 
 type browserIDIn struct {
@@ -455,13 +491,11 @@ func registerTools(s *mcp.Server, st *State) {
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL. The proxy's CA certificate (PEM) is at `"+p.CACertPath()+"`.", func(struct{}) (any, error) { return p.URL(), nil })
 	add(s, "config_get", "Return the effective session configuration (upstream credentials redacted).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
-	add(s, "config_set", "Override session configuration for this MCP session only (never writes config.toml).\n\nChanging insecure or upstream closes open proxy connections so the change takes effect immediately. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n", func(in struct {
-		MaxBrowsers         *int    `json:"max_browsers,omitempty"`
-		StaleBrowserTimeout *int    `json:"stale_browser_timeout,omitempty"`
-		VNCBind             *string `json:"vnc_bind,omitempty"`
-		Insecure            *bool   `json:"insecure,omitempty"`
-		Upstream            *string `json:"upstream,omitempty"`
-	}) (any, error) {
+	addCtx(s, &mcp.Tool{
+		Name:        "config_set",
+		Description: "Override session configuration for this MCP session only (never writes config.toml).\n\nSetting upstream to \"\" or null restores direct egress. Changing insecure or upstream retires affected pooled origin connections so subsequent requests use the new setting immediately while in-flight requests and active tunnels finish. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n",
+		InputSchema: configSetSchema,
+	}, func(_ context.Context, in configSetIn) (any, error) {
 		patch := config.Overrides{}
 		if in.MaxBrowsers != nil {
 			patch["max_browsers"] = *in.MaxBrowsers
@@ -475,8 +509,8 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Insecure != nil {
 			patch["insecure"] = *in.Insecure
 		}
-		if in.Upstream != nil {
-			patch["upstream"] = *in.Upstream
+		if in.Upstream.set {
+			patch["upstream"] = in.Upstream.val
 		}
 		return st.SetConfig(patch)
 	})

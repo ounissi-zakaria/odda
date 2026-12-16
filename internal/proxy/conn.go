@@ -89,6 +89,7 @@ type clientConn struct {
 	conn      net.Conn
 	br        *bufio.Reader
 	pool      map[string]originConn
+	detached  map[originConn]struct{}
 	tunnel    tunnelInfo
 	noProbe   bool
 	closed    bool
@@ -98,7 +99,7 @@ type clientConn struct {
 
 func (p *Proxy) track(c net.Conn, l *listener) *clientConn {
 	ctx, cancel := context.WithCancel(p.ctx)
-	cc := &clientConn{p: p, listener: l, browserID: l.browserID, ctx: ctx, cancel: cancel, conn: c, br: bufio.NewReader(c), pool: map[string]originConn{}}
+	cc := &clientConn{p: p, listener: l, browserID: l.browserID, ctx: ctx, cancel: cancel, conn: c, br: bufio.NewReader(c), pool: map[string]originConn{}, detached: map[originConn]struct{}{}}
 	p.mu.Lock()
 	p.conns[cc] = struct{}{}
 	p.mu.Unlock()
@@ -120,16 +121,76 @@ func (cc *clientConn) close() bool {
 	cc.closed = true
 	origins := cc.pool
 	cc.pool = nil
+	detached := cc.detached
+	cc.detached = nil
 	conn := cc.conn
 	cc.mu.Unlock()
 	cc.cancel()
 	for _, o := range origins {
 		o.close()
 	}
+	for o := range detached {
+		o.close()
+	}
 	if conn != nil {
 		conn.Close()
 	}
 	return true
+}
+
+func (cc *clientConn) dropDetached(o originConn) {
+	cc.mu.Lock()
+	delete(cc.detached, o)
+	cc.mu.Unlock()
+}
+
+func (cc *clientConn) detachOrigin(key string, o originConn) bool {
+	cc.mu.Lock()
+	if cc.closed || cc.pool[key] != o {
+		cc.mu.Unlock()
+		return false
+	}
+	delete(cc.pool, key)
+	cc.detached[o] = struct{}{}
+	cc.mu.Unlock()
+	return true
+}
+
+func (cc *clientConn) reattachOrClose(key string, o originConn) {
+	cc.mu.Lock()
+	if !cc.closed && !cc.p.staleOrigin(o) && cc.pool[key] == nil {
+		delete(cc.detached, o)
+		cc.pool[key] = o
+		cc.mu.Unlock()
+		return
+	}
+	delete(cc.detached, o)
+	cc.mu.Unlock()
+	o.close()
+}
+
+func (cc *clientConn) retireStaleOrigins() int {
+	cc.mu.Lock()
+	if cc.closed {
+		cc.mu.Unlock()
+		return 0
+	}
+	var stale []originConn
+	for k, o := range cc.pool {
+		if cc.p.staleOrigin(o) {
+			delete(cc.pool, k)
+			cc.detached[o] = struct{}{}
+			stale = append(stale, o)
+		}
+	}
+	cc.mu.Unlock()
+	closed := 0
+	for _, o := range stale {
+		if o.retire() {
+			closed++
+		}
+	}
+	return closed
 }
 
 func (cc *clientConn) rawConn() net.Conn {
@@ -333,23 +394,34 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 		if cc.tunnel.active && req.Host == origHost && req.Port == origPort && req.Scheme == origScheme {
 			target = cc.tunnel.target
 		}
-		origin, err := cc.originFor(target)
-		if err != nil {
-			return cc.fail(w, ex, req, err)
+		for {
+			origin, err := cc.originFor(target)
+			if err != nil {
+				return cc.fail(w, ex, req, err)
+			}
+			ex.ServerAddr = origin.addr()
+			if ex.WS {
+				cc.handleWebSocket(ex, w, target)
+				return false
+			}
+			if isUpgrade(req) {
+				if h1, ok := origin.(*h1Origin); ok {
+					if !cc.detachOrigin(target.poolKey(), origin) {
+						continue
+					}
+					return cc.upgradeTunnel(w, ex, req, target.poolKey(), h1)
+				}
+			}
+			resp, err := origin.roundTrip(cc.ctx, req)
+			if errors.Is(err, errOriginRetired) {
+				continue
+			}
+			if err != nil {
+				return cc.fail(w, ex, req, err)
+			}
+			ex.Response = resp
+			break
 		}
-		ex.ServerAddr = origin.addr()
-		if ex.WS {
-			cc.handleWebSocket(ex, w, target)
-			return false
-		}
-		if isUpgrade(req) {
-			return cc.upgradeTunnel(w, ex, req, origin)
-		}
-		resp, err := origin.roundTrip(cc.ctx, req)
-		if err != nil {
-			return cc.fail(w, ex, req, err)
-		}
-		ex.Response = resp
 	}
 	return cc.respond(w, ex, req)
 }
@@ -414,79 +486,106 @@ func cannotConnect(host string, port int, msg string) string {
 	return fmt.Sprintf("Cannot connect to %s:%d: %s If you plan to route traffic through odda, adjust the connection settings.", host, port, msg)
 }
 
-func (cc *clientConn) setOrigin(key string, o originConn) bool {
+type poolState int
+
+const (
+	poolStored poolState = iota
+	poolStale
+	poolClosed
+)
+
+func (cc *clientConn) setOrigin(key string, o originConn) poolState {
 	cc.mu.Lock()
-	defer cc.mu.Unlock()
 	if cc.closed {
+		cc.mu.Unlock()
 		o.close()
-		return false
+		return poolClosed
+	}
+	if cc.p.staleOrigin(o) {
+		cc.mu.Unlock()
+		o.close()
+		return poolStale
+	}
+	prev := cc.pool[key]
+	if prev != nil && prev != o {
+		cc.detached[prev] = struct{}{}
 	}
 	cc.pool[key] = o
-	return true
+	cc.mu.Unlock()
+	if prev != nil && prev != o {
+		prev.retire()
+	}
+	return poolStored
 }
 
 func (cc *clientConn) originFor(t originTarget) (originConn, error) {
 	key := t.poolKey()
 	cc.dialMu.Lock()
 	defer cc.dialMu.Unlock()
-	cc.mu.Lock()
-	o := cc.pool[key]
-	cc.mu.Unlock()
-	if o != nil && !o.dead() {
-		return o, nil
-	}
-	o, err := cc.dialOrigin(t)
-	if err != nil {
-		if errors.Is(err, errClientGone) {
-			return nil, err
+	for {
+		cc.mu.Lock()
+		o := cc.pool[key]
+		cc.mu.Unlock()
+		if o != nil && !o.dead() && !cc.p.staleOrigin(o) {
+			return o, nil
 		}
-		return nil, &dialError{err: err}
+		o, err := cc.dialOrigin(t)
+		if err != nil {
+			if errors.Is(err, errClientGone) {
+				return nil, err
+			}
+			return nil, &dialError{err: err}
+		}
+		switch cc.setOrigin(key, o) {
+		case poolStored:
+			return o, nil
+		case poolClosed:
+			return nil, errClientGone
+		}
 	}
-	if !cc.setOrigin(key, o) {
-		return nil, errClientGone
-	}
-	return o, nil
 }
 
 func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
-	up, insecure := cc.p.networkConfig()
+	nc := cc.p.networkConfig()
 	if t.scheme == "http" {
-		via := up
-		o := newH1Origin(cc.p, up, via, t, false)
+		var o *h1Origin
+		o = newH1Origin(cc.p, nc, nc.up, t, false, func() { cc.dropDetached(o) })
 		return o, cc.watch(func(ctx context.Context) error { return o.dial(ctx) })
 	}
 	var tconn net.Conn
 	var alpn string
 	err := cc.watch(func(ctx context.Context) error {
-		tc, a, err := tlsDial(ctx, up, insecure, t, true)
+		tc, a, err := tlsDial(ctx, nc.up, nc.insecure, t, true)
 		tconn, alpn = tc, a
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cc.originOverTLS(tconn, alpn, t), nil
+	return cc.originOverTLS(tconn, alpn, t, nc), nil
 }
 
-func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, t originTarget) originConn {
-	up, _ := cc.p.networkConfig()
+func (cc *clientConn) originOverTLS(tconn net.Conn, alpn string, t originTarget, nc netConfig) originConn {
 	if alpn != "h2" {
-		o := newH1Origin(cc.p, up, nil, t, true)
+		var o *h1Origin
+		o = newH1Origin(cc.p, nc, nil, t, true, func() { cc.dropDetached(o) })
 		o.conn.Store(connRef{tconn})
 		o.br = bufio.NewReader(tconn)
 		return o
 	}
-	return &h2Origin{p: cc.p, up: up, target: t, addr_: t.dialAddr(), first: tconn, firstALPN: alpn}
+	var o *h2Origin
+	o = newH2Origin(cc.p, nc, t, tconn, alpn, func() { cc.dropDetached(o) })
+	return o
 }
 
 func (cc *clientConn) handleConnect(req *httpx.Request) {
 	host, port := httpx.SplitHostPort(req.Target, 443)
 	req.Host, req.Port = host, port
 	target := net.JoinHostPort(host, strconv.Itoa(port))
-	up, insecure := cc.p.networkConfig()
+	nc := cc.p.networkConfig()
 	var conn net.Conn
 	err := cc.watch(func(ctx context.Context) error {
-		c, err := dialTarget(ctx, up, insecure, host, port)
+		c, err := dialTarget(ctx, nc.up, nc.insecure, host, port)
 		conn = c
 		return err
 	})
@@ -518,10 +617,11 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	}
 	if !startsLikeTLSRecord(first) {
 		ot := originTarget{scheme: "http", dialHost: host, port: port}
-		origin := newH1Origin(cc.p, up, nil, ot, false)
+		var origin *h1Origin
+		origin = newH1Origin(cc.p, nc, nil, ot, false, func() { cc.dropDetached(origin) })
 		origin.conn.Store(connRef{conn})
 		origin.br = bufio.NewReader(conn)
-		if !cc.setOrigin(ot.poolKey(), origin) {
+		if cc.setOrigin(ot.poolKey(), origin) == poolClosed {
 			return
 		}
 		cc.tunnel = tunnelInfo{captureHost: host, target: ot, active: true}
@@ -546,7 +646,7 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	var tconn net.Conn
 	var alpn string
 	err = cc.watch(func(ctx context.Context) error {
-		t, a, err := tlsHandshake(ctx, conn, sniHost, true, insecure)
+		t, a, err := tlsHandshake(ctx, conn, sniHost, true, nc.insecure)
 		tconn, alpn = t, a
 		return err
 	})
@@ -559,8 +659,8 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		cc.p.recordConnectError(req, cc.browserID, msg)
 		return
 	}
-	origin := cc.originOverTLS(tconn, alpn, ot)
-	if !cc.setOrigin(ot.poolKey(), origin) {
+	origin := cc.originOverTLS(tconn, alpn, ot, nc)
+	if cc.setOrigin(ot.poolKey(), origin) == poolClosed {
 		return
 	}
 	clientTLS, err := cc.mitmHandshake(sniHost, alpn == "h2")
@@ -651,22 +751,15 @@ func (cc *clientConn) mitmHandshake(host string, originH2 bool) (*tls.Conn, erro
 	return clientTLS, nil
 }
 
-func (cc *clientConn) upgradeTunnel(w clientWriter, ex *exchange.Exchange, req *httpx.Request, origin originConn) bool {
-	o, ok := origin.(*h1Origin)
-	if !ok {
-		resp, err := origin.roundTrip(cc.ctx, req)
-		if err != nil {
-			return cc.fail(w, ex, req, err)
-		}
-		ex.Response = resp
-		return cc.respond(w, ex, req)
-	}
+func (cc *clientConn) upgradeTunnel(w clientWriter, ex *exchange.Exchange, req *httpx.Request, key string, o *h1Origin) bool {
 	resp, err := o.roundTrip(cc.ctx, req)
 	if err != nil {
+		o.close()
 		return cc.fail(w, ex, req, err)
 	}
 	ex.Response = resp
 	if resp.StatusCode != 101 {
+		cc.reattachOrClose(key, o)
 		return cc.respond(w, ex, req)
 	}
 	if _, err := cc.p.opts.Capture.Response(ex.FlowID, resp, false); err != nil {

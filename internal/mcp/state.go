@@ -117,7 +117,7 @@ func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
 		return nil, errs.Param("%s", err.Error())
 	}
 	prev := s.Config
-	closed, drained, err := s.Proxy.ApplyNetworkConfig(next.Insecure, next.Upstream)
+	closed, retired, err := s.Proxy.ApplyNetworkConfig(next.Insecure, next.Upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -125,9 +125,9 @@ func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
 	s.Browsers.UpdateConfig(next)
 	res := next.Map()
 	var notes []string
-	if drained {
+	if retired {
 		res["closed_connections"] = closed
-		notes = append(notes, "open connections were closed so the new proxy configuration applies immediately; in-flight requests on them are aborted")
+		notes = append(notes, "affected pooled origin connections were retired so the new proxy configuration applies to subsequent requests immediately; in-flight requests and active tunnels are left running")
 	}
 	if next.VNCBind != prev.VNCBind && s.Browsers.OpenCount() > 0 {
 		notes = append(notes, "vnc_bind applies to newly opened browsers; already-open virtual displays keep their existing endpoints")
