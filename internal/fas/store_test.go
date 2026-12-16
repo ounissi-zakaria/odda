@@ -250,3 +250,34 @@ func TestStoreSnapshotReturnsOnlyThatHost(t *testing.T) {
 		t.Fatalf("other host snapshot = %+v", other)
 	}
 }
+
+func TestStoreLoadsWordsJITFromDisk(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.appendWord("alpha", "a.example.com", "00001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.appendWord("beta", "b.example.com", "00002"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.appendWord("gamma", "a.example.com", "00003"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.appendWord("alpha", "a.example.com", "00004"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.snapshot("a.example.com").words; !reflect.DeepEqual(got, []string{"alpha", "gamma"}) {
+		t.Fatalf("a words = %v", got)
+	}
+	if got := s.snapshot("b.example.com").words; !reflect.DeepEqual(got, []string{"beta"}) {
+		t.Fatalf("b words = %v", got)
+	}
+	if got := s.snapshot("missing.example.com").words; got != nil {
+		t.Fatalf("missing host words = %v, want nil", got)
+	}
+	if err := os.Remove(filepath.Join(s.dir, wordsFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.snapshot("a.example.com").words; got != nil {
+		t.Fatalf("words should be read JIT from disk, got %v after removal", got)
+	}
+}

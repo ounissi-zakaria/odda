@@ -289,7 +289,6 @@ type rulesetEpoch struct {
 	layout       [][]int
 	corpusLayout [][]int
 	scansBody    bool
-	memoizable   bool
 	memo         *memo
 	emitted      map[dedupeKey]struct{}
 	lanes        []*laneEntry
@@ -317,7 +316,6 @@ func newRulesetEpoch(rules []*Rule, serial int) *rulesetEpoch {
 	}
 	e.fast = newFastScan(flat)
 	e.scansBody = len(flat) > 0 || e.structural
-	e.memoizable = e.scansBody || e.hasScan
 	byKey := map[any]*laneEntry{}
 	for index, r := range rules {
 		if r.Scan == nil || r.Serial == nil {
@@ -445,11 +443,17 @@ func (s *Scanner) scanRecord(a arrival, epoch *rulesetEpoch) []pendingFinding {
 	view := NewFlowView(s.dataDir, rec)
 	view.cap = a.cap
 	view.index = s.index
+	needStage, mode := epoch.bodyStagePlan(view)
 	var digest []byte
-	if epoch.memoizable {
+	if needStage || epoch.hasScan {
 		digest = s.bodyDigest(view)
 	}
-	stage := s.bodyStage(view, epoch, digest)
+	var stage *bodyStage
+	if needStage {
+		stage = s.bodyStage(view, epoch, digest, mode)
+	} else {
+		stage = emptyBodyStage(len(epoch.rules))
+	}
 	type scanResult struct {
 		ran     bool
 		failed  bool
@@ -568,12 +572,42 @@ func (s *Scanner) bodyDigest(view *FlowView) []byte {
 	return h.Sum(nil)
 }
 
-func (s *Scanner) bodyStage(view *FlowView, epoch *rulesetEpoch, digest []byte) *bodyStage {
-	if !epoch.scansBody {
-		return &bodyStage{corpusSpans: make([][][]Span, len(epoch.rules))}
+func emptyBodyStage(n int) *bodyStage {
+	return &bodyStage{
+		bodyEvidence: make([][]Evidence, n),
+		structural:   make([][]Evidence, n),
+		corpusSpans:  make([][][]Span, n),
 	}
-	mode := ""
-	if epoch.structural {
+}
+
+func (e *rulesetEpoch) bodyStagePlan(view *FlowView) (needStage bool, mode string) {
+	if !e.scansBody {
+		return false, ""
+	}
+	needBody := false
+	needStructural := false
+	for _, r := range e.rules {
+		c := r.compiled
+		if r.Scan != nil && len(c.corpus) > 0 {
+			needBody = true
+		}
+		if len(c.body) == 0 && !c.structural() {
+			continue
+		}
+		if !passesGates(r, view) {
+			continue
+		}
+		if len(c.body) > 0 {
+			needBody = true
+		}
+		if c.structural() {
+			needStructural = true
+		}
+		if needBody && (!e.structural || needStructural) {
+			break
+		}
+	}
+	if needStructural {
 		ct, _ := view.ContentType()
 		suffix := ""
 		if view.rec.BodyFile != nil {
@@ -581,6 +615,10 @@ func (s *Scanner) bodyStage(view *FlowView, epoch *rulesetEpoch, digest []byte) 
 		}
 		mode = bodyMode(ct, suffix)
 	}
+	return needBody || mode != "", mode
+}
+
+func (s *Scanner) bodyStage(view *FlowView, epoch *rulesetEpoch, digest []byte, mode string) *bodyStage {
 	if digest != nil {
 		key := stageKey{epoch: epoch.serial, digest: bytesToDigest(digest), mode: mode}
 		if cached, ok := epoch.memo.get(epoch.memo.stage, key); ok {

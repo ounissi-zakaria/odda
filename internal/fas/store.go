@@ -2,9 +2,14 @@
 package fas
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/maphash"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,12 +28,14 @@ const (
 
 var valueFiles = []string{linksFile, wordsFile, candidatesFile}
 
+type seenDigest [2]uint64
+
 type store struct {
 	dir       string
 	mu        sync.Mutex
 	files     map[string]*os.File
-	seen      map[string]map[string]bool
-	words     map[string][]string
+	seeds     [2]maphash.Seed
+	seen      map[string]map[seenDigest]struct{}
 	cands     map[string][]string
 	flags     map[string]string
 	jsonKeys  map[string][]key
@@ -39,14 +46,14 @@ func newStore(dir string) (*store, error) {
 	s := &store{
 		dir:      dir,
 		files:    map[string]*os.File{},
-		seen:     map[string]map[string]bool{},
-		words:    map[string][]string{},
+		seeds:    [2]maphash.Seed{maphash.MakeSeed(), maphash.MakeSeed()},
+		seen:     map[string]map[seenDigest]struct{}{},
 		cands:    map[string][]string{},
 		flags:    map[string]string{},
 		jsonKeys: map[string][]key{},
 	}
 	for _, f := range valueFiles {
-		s.seen[f] = map[string]bool{}
+		s.seen[f] = map[seenDigest]struct{}{}
 		if err := s.load(f); err != nil {
 			return nil, err
 		}
@@ -61,40 +68,69 @@ type valueLine struct {
 	Flag          string `json:"flag"`
 }
 
-func (s *store) load(file string) error {
-	data, err := os.ReadFile(filepath.Join(s.dir, file))
+func forEachValueLine(path string, needle []byte, strict bool, fn func(valueLine)) error {
+	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := br.ReadBytes('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
 		}
-		var rec valueLine
-		if err := json.Unmarshal(line, &rec); err != nil {
-			return fmt.Errorf("%s: bad line: %w", file, err)
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && (len(needle) == 0 || bytes.Contains(trimmed, needle)) {
+			var rec valueLine
+			if uerr := json.Unmarshal(trimmed, &rec); uerr != nil {
+				if strict {
+					return uerr
+				}
+			} else {
+				fn(rec)
+			}
 		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+	}
+}
+
+func (s *store) load(file string) error {
+	err := forEachValueLine(filepath.Join(s.dir, file), nil, true, func(rec valueLine) {
 		s.record(file, rec)
+	})
+	if err != nil {
+		return fmt.Errorf("%s: bad line: %w", file, err)
 	}
 	return nil
 }
 
 func dedupeKey(value, host string) string { return value + "\x00" + host }
 
+func (s *store) keyHash(value, host string) seenDigest {
+	var out seenDigest
+	for i, seed := range s.seeds {
+		var h maphash.Hash
+		h.SetSeed(seed)
+		_, _ = h.WriteString(value)
+		_ = h.WriteByte(0)
+		_, _ = h.WriteString(host)
+		out[i] = h.Sum64()
+	}
+	return out
+}
+
 func (s *store) record(file string, rec valueLine) {
-	key := dedupeKey(rec.Value, rec.Host)
-	s.seen[file][key] = true
-	switch file {
-	case wordsFile:
-		s.words[rec.Host] = append(s.words[rec.Host], rec.Value)
-	case candidatesFile:
+	s.seen[file][s.keyHash(rec.Value, rec.Host)] = struct{}{}
+	if file == candidatesFile {
 		s.cands[rec.Host] = append(s.cands[rec.Host], rec.Value)
 		if rec.Flag != "" {
-			s.flags[key] = rec.Flag
+			s.flags[dedupeKey(rec.Value, rec.Host)] = rec.Flag
 		}
 	}
 }
@@ -124,8 +160,7 @@ func (s *store) addJSONKeys(bodyKey string, keys []key) {
 func (s *store) appendValue(file, value, host, flowID, flag string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := dedupeKey(value, host)
-	if s.seen[file][key] {
+	if _, seen := s.seen[file][s.keyHash(value, host)]; seen {
 		return nil
 	}
 	obj := pyjson.Obj{{Key: "value", Value: value}, {Key: "host", Value: host}, {Key: "first_seen_flow", Value: flowID}}
@@ -203,20 +238,38 @@ type snapshot struct {
 	json  [][]key
 }
 
+func (s *store) loadHostWords(host string) []string {
+	needle, _ := pyjson.Marshal(host)
+	if bytes.ContainsRune(needle, '\\') {
+		needle = nil
+	}
+	var out []string
+	if err := forEachValueLine(filepath.Join(s.dir, wordsFile), needle, false, func(rec valueLine) {
+		if rec.Host == host {
+			out = append(out, rec.Value)
+		}
+	}); err != nil {
+		slog.Warn("fas: reading words.jsonl", "host", host, "err", err)
+	}
+	return out
+}
+
 func (s *store) snapshot(host string) snapshot {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	snap := snapshot{words: s.words[host], cands: s.cands[host], flags: map[string]string{}}
+	cands := append([]string(nil), s.cands[host]...)
+	flags := map[string]string{}
 	prefix := host + "\x00"
-	for _, k := range s.cands[host] {
+	for _, k := range cands {
 		if flag, ok := s.flags[dedupeKey(k, host)]; ok {
-			snap.flags[k] = flag
+			flags[k] = flag
 		}
 	}
+	var jsonGroups [][]key
 	for _, id := range s.jsonOrder {
 		if strings.HasPrefix(id, prefix) {
-			snap.json = append(snap.json, s.jsonKeys[id])
+			jsonGroups = append(jsonGroups, s.jsonKeys[id])
 		}
 	}
-	return snap
+	s.mu.Unlock()
+	return snapshot{words: s.loadHostWords(host), cands: cands, flags: flags, json: jsonGroups}
 }

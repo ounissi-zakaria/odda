@@ -238,6 +238,28 @@ func TestObserveSkipsBinaryBodies(t *testing.T) {
 	}
 }
 
+func TestObserveSkipsMislabelledBinaryBodies(t *testing.T) {
+	dataDir := t.TempDir()
+	f := newFAS(t, dataDir)
+	crx := "Cr24\x03\x00\x00\x00fakeCrxWord https://cdn.example.com/crx.bin"
+	recHTML := writeFlow(t, dataDir, flowSpec{id: "00010", method: "GET", scheme: "http", host: "crx.example.com", port: 80, path: "/dl?target=embed", status: 200,
+		request: "GET /dl?target=embed HTTP/1.1\r\nHost: crx.example.com\r\n\r\n", head: "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n", body: crx, bodySHA: "sha-crx"})
+	recNoCT := writeFlow(t, dataDir, flowSpec{id: "00011", method: "GET", scheme: "http", host: "noct.example.com", port: 80, path: "/raw?fmt=bin", status: 200,
+		request: "GET /raw?fmt=bin HTTP/1.1\r\nHost: noct.example.com\r\n\r\n", head: "HTTP/1.1 200 OK\r\n\r\n", body: "PK\x03\x04\x00\x00NoCTWord", bodySHA: "sha-noct"})
+	f.Observe(recHTML)
+	f.Observe(recNoCT)
+	f.drainPending()
+	if snap := f.st.snapshot("crx.example.com"); !contains(snap.cands, "target") || contains(snap.words, "fakeCrxWord") {
+		t.Fatalf("mislabelled text/html binary harvested: %+v", snap)
+	}
+	if snap := f.st.snapshot("noct.example.com"); !contains(snap.cands, "fmt") || contains(snap.words, "NoCTWord") {
+		t.Fatalf("missing-Content-Type binary harvested: %+v", snap)
+	}
+	if lines := readJSON(t, filepath.Join(dataDir, "fas", "links.jsonl")); len(lines) != 0 {
+		t.Fatalf("links harvested from mislabelled binary body: %v", lines)
+	}
+}
+
 func TestObserveSkipsRepeatBodiesPerHost(t *testing.T) {
 	dataDir := t.TempDir()
 	f := newFAS(t, dataDir)

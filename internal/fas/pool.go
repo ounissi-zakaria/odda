@@ -37,8 +37,10 @@ func buildPool(in poolInput) []candidate {
 	}
 
 	var words []key
-	for _, w := range Words(in.respBody) {
-		words = append(words, key{name: w})
+	if isTextBody(in.respCT, in.respBody) {
+		for _, w := range Words(in.respBody) {
+			words = append(words, key{name: w})
+		}
 	}
 	for _, w := range requestWords(in.request) {
 		words = append(words, key{name: w})

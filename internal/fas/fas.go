@@ -3,7 +3,9 @@ package fas
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,6 +16,8 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/pyjson"
 	"github.com/ounissi-zakaria/odda/internal/request"
 )
+
+var errBinaryBody = errors.New("binary body")
 
 type GuessInput struct {
 	FlowID        string
@@ -189,11 +193,19 @@ func (f *FAS) harvest(a fasArrival) {
 		return
 	}
 	body := a.cap.Body
-	if body == nil {
-		var err error
-		if body, err = os.ReadFile(rec.BodyPath(f.dataDir)); err != nil {
-			return
+	var err error
+	if body != nil {
+		if looksBinary(body) {
+			err = errBinaryBody
 		}
+	} else {
+		body, err = readTextBody(rec.BodyPath(f.dataDir))
+	}
+	if err != nil {
+		if errors.Is(err, errBinaryBody) && bodyKey != "" {
+			f.seenBody[bodyKey] = true
+		}
+		return
 	}
 	for _, w := range Words(body) {
 		_ = f.st.appendWord(w, host, id)
@@ -213,6 +225,34 @@ func (f *FAS) harvest(a fasArrival) {
 	if len(body) > 0 && bodyKey != "" {
 		f.seenBody[bodyKey] = true
 	}
+}
+
+func readTextBody(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, binarySniffBytes)
+	n, err := io.ReadFull(f, buf)
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return nil, err
+	}
+	prefix := buf[:n]
+	if looksBinary(prefix) {
+		return nil, errBinaryBody
+	}
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return prefix, nil
+	}
+	rest, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, len(prefix)+len(rest))
+	copy(out, prefix)
+	copy(out[len(prefix):], rest)
+	return out, nil
 }
 
 // See ADR-0046.

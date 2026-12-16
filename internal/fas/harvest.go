@@ -17,6 +17,7 @@ import (
 const (
 	maxWordLength       = 32
 	maxStructuralLength = 128
+	binarySniffBytes    = 8192
 )
 
 // See ADR-0046.
@@ -96,20 +97,51 @@ func requestWords(rawRequest []byte) []string {
 	for _, h := range req.Headers {
 		out = append(out, Words([]byte(h.Name))...)
 	}
-	out = append(out, Words(rawRequest[len(head):])...)
+	body := rawRequest[len(head):]
+	if isTextBody(req.Headers.ContentType(), body) {
+		out = append(out, Words(body)...)
+	}
 	return dedupe(out)
 }
 
-func IsTexty(contentType string) bool {
-	if contentType == "" {
+func isTextBody(contentType string, body []byte) bool {
+	return IsTexty(contentType) && !looksBinary(body)
+}
+
+func looksBinary(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	sample := data
+	if len(sample) > binarySniffBytes {
+		sample = sample[:binarySniffBytes]
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
 		return true
 	}
-	return strings.HasPrefix(contentType, "text/") ||
+	ctrl := 0
+	for _, b := range sample {
+		if (b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' && b != '\v') || b == 0x7f {
+			ctrl++
+		}
+	}
+	return ctrl*10 > len(sample)
+}
+
+func IsTexty(contentType string) bool {
+	contentType = mediaType(contentType)
+	if contentType == "" || strings.HasPrefix(contentType, "text/") {
+		return true
+	}
+	if !strings.HasPrefix(contentType, "application/") {
+		return false
+	}
+	return contentType == "application/x-www-form-urlencoded" ||
+		contentType == "application/xml" ||
+		strings.HasSuffix(contentType, "+xml") ||
 		strings.Contains(contentType, "json") ||
 		strings.Contains(contentType, "javascript") ||
-		strings.Contains(contentType, "ecmascript") ||
-		strings.Contains(contentType, "xml") ||
-		contentType == "application/x-www-form-urlencoded"
+		strings.Contains(contentType, "ecmascript")
 }
 
 func mediaType(contentType string) string {
@@ -158,6 +190,9 @@ func looksJSON(body []byte) bool {
 }
 
 func bodyKeys(contentType string, body []byte) []key {
+	if looksBinary(body) {
+		return nil
+	}
 	contentType = mediaType(contentType)
 	if keys, ok := jsonBodyKeys(contentType, body); ok {
 		return keys

@@ -333,3 +333,24 @@ func TestLeaf(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolSkipsBinaryResponseBody(t *testing.T) {
+	pool := buildPoolCase(poolCase{
+		where:    WhereURL,
+		request:  "GET /dl HTTP/1.1\r\nHost: h.example.com\r\n\r\n",
+		respBody: "Cr24\x03\x00\x00\x00UniqueBinaryToken",
+		respCT:   "text/html",
+	})
+	if hasName(pool, "UniqueBinaryToken") {
+		t.Fatalf("binary response body leaked into pool")
+	}
+	poolBinCT := buildPoolCase(poolCase{
+		where:    WhereURL,
+		request:  "GET /img HTTP/1.1\r\nHost: h.example.com\r\n\r\n",
+		respBody: "UniqueImageToken",
+		respCT:   "image/png",
+	})
+	if hasName(poolBinCT, "UniqueImageToken") {
+		t.Fatalf("non-texty response body leaked into pool")
+	}
+}

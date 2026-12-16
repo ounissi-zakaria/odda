@@ -192,18 +192,65 @@ func TestCandidatesFromRequestJSONBodyAddsNoFormKeys(t *testing.T) {
 }
 
 func TestIsTexty(t *testing.T) {
-	for _, ct := range []string{"", "text/html", "application/json", "application/javascript", "text/xml", "application/x-www-form-urlencoded", "application/vnd.api+json"} {
+	for _, ct := range []string{
+		"", "text/html", "application/json", "application/javascript", "text/xml",
+		"application/xml", "application/xml; charset=utf-8", "application/xhtml+xml",
+		"application/soap+xml", "application/x-www-form-urlencoded", "application/vnd.api+json",
+	} {
 		if !IsTexty(ct) {
 			t.Fatalf("%q must be texty", ct)
 		}
 	}
-	for _, ct := range []string{"image/png", "application/octet-stream", "font/woff2", "video/mp4"} {
+	for _, ct := range []string{
+		"image/png", "image/svg+xml", "application/octet-stream", "font/woff2", "video/mp4",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	} {
 		if IsTexty(ct) {
 			t.Fatalf("%q must not be texty", ct)
 		}
 	}
 	if mediaType("Text/HTML; Charset=UTF-8") != "text/html" {
 		t.Fatalf("mediaType = %q", mediaType("Text/HTML; Charset=UTF-8"))
+	}
+}
+
+func TestLooksBinary(t *testing.T) {
+	for _, sample := range [][]byte{
+		[]byte("Cr24\x03\x00\x00\x00E\x04\x00\x00"),
+		[]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"),
+		[]byte("PK\x03\x04\x14\x00\x00\x00"),
+		[]byte("\x01\x02\x03\x04\x05\x06\x07\x08hello"),
+	} {
+		if !looksBinary(sample) {
+			t.Fatalf("looksBinary(%q) = false, want true", sample)
+		}
+	}
+	for _, sample := range [][]byte{
+		nil,
+		[]byte(""),
+		[]byte("<html><body>hello\t\r\n</body></html>"),
+		[]byte("{\"title\": \"쿠팡 로켓배송 🚀 日本語 中文\"}"),
+		append([]byte(strings.Repeat("a", binarySniffBytes)), 0),
+	} {
+		if looksBinary(sample) {
+			t.Fatalf("looksBinary(%q) = true, want false", sample[:min(len(sample), 40)])
+		}
+	}
+}
+
+func TestRequestWordsSkipsBinaryBody(t *testing.T) {
+	reqOctet := []byte("POST /upload?kind=apk HTTP/1.1\r\nHost: h.example.com\r\nContent-Type: application/octet-stream\r\n\r\nBinaryBodyToken")
+	got := requestWords(reqOctet)
+	if !contains(got, "upload") || !contains(got, "kind") || contains(got, "BinaryBodyToken") {
+		t.Fatalf("octet-stream requestWords = %v", got)
+	}
+	reqNul := []byte("POST /upload?kind=bin HTTP/1.1\r\nHost: h.example.com\r\n\r\nCr24\x03\x00\x00\x00NulBodyToken")
+	got = requestWords(reqNul)
+	if !contains(got, "upload") || contains(got, "NulBodyToken") {
+		t.Fatalf("binary-sniffed requestWords = %v", got)
+	}
+	if keys := bodyKeys("text/html", []byte("Cr24\x03\x00<input name=\"x\">")); keys != nil {
+		t.Fatalf("binary bodyKeys = %v, want nil", keys)
 	}
 }
 

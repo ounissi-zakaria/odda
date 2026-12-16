@@ -646,6 +646,58 @@ func TestMemoizedBodyResultsStayPreGate(t *testing.T) {
 	}
 }
 
+func TestBodyStageSkippedWhenAllBodyRulesFailGates(t *testing.T) {
+	dataDir := t.TempDir()
+	s := New(dataDir)
+	if err := s.Register(
+		&Rule{ID: "gated.js-body", Severity: Low, Title: "JS body", Body: []string{`secret-[0-9]+`}, ContentTypes: []string{"text/javascript"}},
+		&Rule{ID: "gated.html-dom", Severity: Low, Title: "HTML dom", DOM: []DOMMatcher{{Selector: "script"}}, ContentTypes: []string{"text/html"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	rec := storedFlow(t, dataDir, "00001", []byte("secret-99 <script>alert(1)</script>"), storedFlowOpts{contentType: "image/png", statusCode: 200})
+	if err := os.Chmod(filepath.Join(dataDir, *rec.BodyFile), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dataDir, *rec.BodyFile), 0o644) })
+	findings := runUntil(t, s, func() {
+		s.Observe(rec)
+		s.Flush()
+	})
+	if len(findings) != 0 {
+		t.Fatalf("findings = %v", findings)
+	}
+	if entries, _ := s.MemoStats(); entries != 0 {
+		t.Fatalf("memo entries = %d, want 0 when body stage skipped", entries)
+	}
+}
+
+func TestStructuralParsingSkippedWhenStructuralRulesFailGates(t *testing.T) {
+	dataDir := t.TempDir()
+	s := New(dataDir)
+	if err := s.Register(
+		&Rule{ID: "body.any", Severity: Low, Title: "Any body", Body: []string{`marker-hit`}},
+		&Rule{ID: "ast.js", Severity: Low, Title: "JS ast", AST: []ASTMatcher{{Query: `(call_expression function: (identifier) @fn)`, Capture: "fn", Pattern: `^eval$`}}, ContentTypes: []string{"text/javascript"}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("marker-hit; eval('x');")
+	r1 := storedFlow(t, dataDir, "00001", body, storedFlowOpts{contentType: "text/html", statusCode: 200})
+	r2 := storedFlow(t, dataDir, "00002", body, storedFlowOpts{contentType: "text/javascript", statusCode: 200})
+	findings := drain(t, s, []flowstore.Record{r1, r2}, 2)
+	got := map[string]bool{}
+	for _, f := range findings {
+		got[f["flow_id"].(string)+"/"+f["rule_id"].(string)] = true
+	}
+	want := map[string]bool{"00001/body.any": true, "00002/ast.js": true}
+	if !equalJSON(got, want) {
+		t.Fatalf("findings = %v, want %v", got, want)
+	}
+	if entries, _ := s.MemoStats(); entries != 2 {
+		t.Fatalf("memo entries = %d, want 2 (mode '' then mode 'js')", entries)
+	}
+}
+
 func TestDatasetScanMemoizedOnFacetWithPerFlowGating(t *testing.T) {
 	dataDir := t.TempDir()
 	body := []byte("/*! jquery v1.6.1 */\n" + t14 + "-7\n")
