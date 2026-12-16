@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,14 +13,21 @@ func TestLoadPrecedenceAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	global := filepath.Join(dir, "global.toml")
 	project := filepath.Join(dir, "project.toml")
-	os.WriteFile(global, []byte("max_browsers = 5\nvnc_bind = \"0.0.0.0\"\ninsecure = true\nupstream = \"http://alice:secret@127.0.0.1:8080\"\n"), 0o644)
-	os.WriteFile(project, []byte("max_browsers = 2\nupstream = \"http://bob@127.0.0.1:8081\"\n"), 0o644)
-	cfg, err := Load(Overrides{"stale_browser_timeout": 30, "insecure": false}, global, project)
+	os.WriteFile(global, []byte("max_browsers = 5\nvnc_bind = \"0.0.0.0\"\ninsecure = true\nupstream = \"http://alice:secret@127.0.0.1:8080\"\nignore_hosts = [\"*.GVT1.com\", \"data.winudf.com\", \"*.gvt1.com\"]\n"), 0o644)
+	os.WriteFile(project, []byte("max_browsers = 2\nupstream = \"http://bob@127.0.0.1:8081\"\nignore_hosts = [\"cdn.example.com\"]\n"), 0o644)
+	cfg, err := Load(global, project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.MaxBrowsers != 2 || cfg.VNCBind != "0.0.0.0" || cfg.StaleBrowserTimeout != 30 || cfg.Insecure || cfg.Upstream != "http://bob@127.0.0.1:8081" {
+	if cfg.MaxBrowsers != 2 || cfg.VNCBind != "0.0.0.0" || !cfg.Insecure || cfg.Upstream != "http://bob@127.0.0.1:8081" || !slices.Equal(cfg.IgnoreHosts, []string{"cdn.example.com"}) {
 		t.Fatalf("%+v", cfg)
+	}
+	onlyGlobal, err := Load(global, filepath.Join(dir, "missing.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(onlyGlobal.IgnoreHosts, []string{"*.gvt1.com", "data.winudf.com"}) {
+		t.Fatalf("normalized/deduped global ignore_hosts = %v", onlyGlobal.IgnoreHosts)
 	}
 	if got := RedactUpstream("http://alice:secret@127.0.0.1:8080"); got != "http://alice:xxxxx@127.0.0.1:8080" {
 		t.Fatalf("RedactUpstream = %q", got)
@@ -29,48 +38,115 @@ func TestLoadPrecedenceAndValidation(t *testing.T) {
 	if got := RedactUpstream(""); got != "" {
 		t.Fatalf("RedactUpstream empty = %q", got)
 	}
-	cleared, err := Load(Overrides{"upstream": ""}, global, project)
-	if err != nil || cleared.Upstream != "" {
-		t.Fatalf("clear upstream via override: %+v %v", cleared, err)
-	}
 	os.WriteFile(project, []byte("max_browsers = true\n"), 0o644)
-	_, err = Load(nil, global, project)
+	_, err = Load(global, project)
 	if err == nil || !strings.Contains(err.Error(), "must be a non-negative integer, got True") {
 		t.Fatalf("err %v", err)
 	}
 	os.WriteFile(project, []byte("insecure = \"yes\"\n"), 0o644)
-	_, err = Load(nil, global, project)
+	_, err = Load(global, project)
 	if err == nil || !strings.Contains(err.Error(), "must be a boolean, got 'yes'") {
 		t.Fatalf("err %v", err)
 	}
 	os.WriteFile(project, []byte("upstream = \"socks5://127.0.0.1:1080\"\n"), 0o644)
-	_, err = Load(nil, global, project)
+	_, err = Load(global, project)
 	if err == nil || !strings.Contains(err.Error(), "unsupported upstream proxy scheme") {
 		t.Fatalf("err %v", err)
 	}
 	os.WriteFile(project, []byte("typo = 1\n"), 0o644)
-	_, err = Load(nil, global, project)
-	if err == nil || !strings.Contains(err.Error(), "unknown config key 'typo'; valid keys: insecure, max_browsers, stale_browser_timeout, upstream, vnc_bind") || !strings.Contains(err.Error(), project) {
-		t.Fatalf("err %v", err)
-	}
-	_, err = Load(Overrides{"vnc_bind": "localhost"}, global, "")
-	if err == nil || !strings.Contains(err.Error(), "command line flag --vnc-bind") || !strings.Contains(err.Error(), "must be an IP address literal") {
+	_, err = Load(global, project)
+	if err == nil || !strings.Contains(err.Error(), "unknown config key 'typo'; valid keys: ignore_hosts, insecure, max_browsers, stale_browser_timeout, upstream, vnc_bind") || !strings.Contains(err.Error(), project) {
 		t.Fatalf("err %v", err)
 	}
 	os.WriteFile(global, []byte("max_browsers = \n"), 0o644)
-	_, err = Load(nil, global, "")
+	_, err = Load(global, "")
 	if err == nil || !strings.Contains(err.Error(), "invalid TOML") {
 		t.Fatalf("err %v", err)
 	}
-	cfg, err = Load(nil, filepath.Join(dir, "missing"), filepath.Join(dir, "missing2"))
-	if err != nil || cfg != Defaults() {
+	cfg, err = Load(filepath.Join(dir, "missing"), filepath.Join(dir, "missing2"))
+	if err != nil || !reflect.DeepEqual(cfg, Defaults()) {
 		t.Fatalf("defaults: %+v %v", cfg, err)
 	}
-	applied, err := Apply(Defaults(), Overrides{"insecure": true, "upstream": "http://u:p@127.0.0.1:9000"}, "")
-	if err != nil || !applied.Insecure || applied.Map()["upstream"] != "http://u:xxxxx@127.0.0.1:9000" {
+	applied, err := Apply(Defaults(), Overrides{"insecure": true, "upstream": "http://u:p@127.0.0.1:9000", "ignore_hosts": []string{"*.GVT1.com", "127.0.0.1", "2001:0DB8::1"}}, "")
+	if err != nil || !applied.Insecure || applied.Map()["upstream"] != "http://u:xxxxx@127.0.0.1:9000" || !slices.Equal(applied.IgnoreHosts, []string{"*.gvt1.com", "127.0.0.1", "2001:db8::1"}) {
 		t.Fatalf("Apply = %+v %v", applied, err)
+	}
+	cleared, err := Apply(applied, Overrides{"upstream": "", "ignore_hosts": []string{}}, "")
+	if err != nil || cleared.Upstream != "" || len(cleared.IgnoreHosts) != 0 || cleared.IgnoreHosts == nil {
+		t.Fatalf("clear via Apply: %+v %v", cleared, err)
 	}
 	if _, err := Apply(Defaults(), Overrides{"insecure": true, "upstream": "127.0.0.1:9000"}, ""); err == nil {
 		t.Fatal("Apply accepted schemeless upstream")
+	}
+}
+
+func TestIgnoreHostsValidationAndMatching(t *testing.T) {
+	for _, bad := range []any{
+		"example.com",
+		[]any{123},
+		[]string{""},
+		[]string{" "},
+		[]string{"example.com "},
+		[]string{"https://example.com"},
+		[]string{"example.com/path"},
+		[]string{"example.com?a=1"},
+		[]string{"example.com:443"},
+		[]string{"[::1]"},
+		[]string{"[::1]:443"},
+		[]string{"*"},
+		[]string{"*."},
+		[]string{"*.*"},
+		[]string{"*.a.*.com"},
+		[]string{"img*.example.com"},
+		[]string{"*example.com"},
+		[]string{"*.127.0.0.1"},
+		[]string{".example.com"},
+		[]string{"example.com."},
+		[]string{"a..b.com"},
+		[]string{"-foo.com"},
+		[]string{"foo-.com"},
+		[]string{"-"},
+		[]string{"*.-foo.com"},
+		[]string{"fe80::1%eth0"},
+		[]string{"bad!host.com"},
+	} {
+		if _, err := Apply(Defaults(), Overrides{"ignore_hosts": bad}, ""); err == nil {
+			t.Fatalf("Apply accepted invalid ignore_hosts %#v", bad)
+		}
+	}
+	if _, err := NormalizeIgnoreHost("-foo.com"); err == nil || !strings.Contains(err.Error(), "starting or ending with '-'") {
+		t.Fatalf("hyphen error = %v", err)
+	}
+	if _, err := NormalizeIgnoreHost("fe80::1%eth0"); err == nil || !strings.Contains(err.Error(), "zone identifier") {
+		t.Fatalf("zone error = %v", err)
+	}
+
+	patterns := []string{"*.gvt1.com", "data.winudf.com", "127.0.0.1", "2001:db8::1"}
+	for _, match := range []string{
+		"edgedl.me.gvt1.com",
+		"A.GVT1.COM",
+		"sub.gvt1.com.",
+		"data.winudf.com",
+		"DATA.WINUDF.COM",
+		"127.0.0.1",
+		"2001:0DB8::1",
+		"[2001:db8::1]",
+	} {
+		if !MatchIgnoreHost(patterns, match) {
+			t.Fatalf("MatchIgnoreHost(%q) = false, want true", match)
+		}
+	}
+	for _, miss := range []string{
+		"",
+		"gvt1.com",
+		"notgvt1.com",
+		"a.data.winudf.com",
+		"winudf.com",
+		"127.0.0.2",
+		"::1",
+	} {
+		if MatchIgnoreHost(patterns, miss) {
+			t.Fatalf("MatchIgnoreHost(%q) = true, want false", miss)
+		}
 	}
 }

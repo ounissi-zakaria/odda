@@ -60,6 +60,10 @@ var configSetSchema = map[string]any{
 		"vnc_bind":              map[string]any{"type": "string"},
 		"insecure":              map[string]any{"type": "boolean"},
 		"upstream":              map[string]any{"type": []any{"string", "null"}},
+		"ignore_hosts": map[string]any{
+			"type":  "array",
+			"items": map[string]any{"type": "string"},
+		},
 	},
 	"additionalProperties": false,
 }
@@ -84,6 +88,7 @@ type configSetIn struct {
 	VNCBind             *string   `json:"vnc_bind,omitempty"`
 	Insecure            *bool     `json:"insecure,omitempty"`
 	Upstream            optString `json:"upstream,omitempty"`
+	IgnoreHosts         *[]string `json:"ignore_hosts,omitempty"`
 }
 
 type browserIDIn struct {
@@ -493,7 +498,7 @@ func registerTools(s *mcp.Server, st *State) {
 	add(s, "config_get", "Return the effective session configuration (upstream credentials redacted).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
 	addCtx(s, &mcp.Tool{
 		Name:        "config_set",
-		Description: "Override session configuration for this MCP session only (never writes config.toml).\n\nSetting upstream to \"\" or null restores direct egress. Changing insecure or upstream retires affected pooled origin connections so subsequent requests use the new setting immediately while in-flight requests and active tunnels finish. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n",
+		Description: "Override session configuration for this MCP session only (never writes config.toml).\n\nSetting upstream to \"\" or null restores direct egress. Setting ignore_hosts replaces the list of exact hosts or leading-wildcard subdomain patterns (*.example.com, subdomains only) passed through the proxy without MITM or capture ([] clears it). Changing insecure or upstream retires affected pooled origin connections so subsequent requests use the new setting immediately while in-flight requests and active tunnels finish; changing ignore_hosts applies to new connections and subsequent plain-HTTP requests. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n",
 		InputSchema: configSetSchema,
 	}, func(_ context.Context, in configSetIn) (any, error) {
 		patch := config.Overrides{}
@@ -511,6 +516,9 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		if in.Upstream.set {
 			patch["upstream"] = in.Upstream.val
+		}
+		if in.IgnoreHosts != nil {
+			patch["ignore_hosts"] = *in.IgnoreHosts
 		}
 		return st.SetConfig(patch)
 	})

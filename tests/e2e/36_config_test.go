@@ -1,11 +1,12 @@
 package e2e
 
-// See ADR-0062, ADR-0063.
+// See ADR-0062, ADR-0063, ADR-0066.
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,30 +15,20 @@ import (
 	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
-func loadFrom(t *testing.T, overrides config.Overrides, dir, global, project string) config.Config {
+func loadFrom(t *testing.T, dir, global, project string) config.Config {
 	t.Helper()
-	cfg, err := config.Load(overrides, filepath.Join(dir, global), filepath.Join(dir, project))
+	cfg, err := config.Load(filepath.Join(dir, global), filepath.Join(dir, project))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return cfg
 }
 
-func seedProjectConfig(t *testing.T, content string) string {
-	t.Helper()
-	dataDir := t.TempDir()
-	os.MkdirAll(filepath.Join(dataDir, ".odda"), 0o755)
-	if err := os.WriteFile(filepath.Join(dataDir, ".odda", "config.toml"), []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dataDir
-}
-
 func TestConfigDefaultsWhenNoConfigExists(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	cfg := loadFrom(t, nil, dir, "global.toml", "project.toml")
-	if cfg.MaxBrowsers != 3 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "127.0.0.1" || cfg.Insecure || cfg.Upstream != "" {
+	cfg := loadFrom(t, dir, "global.toml", "project.toml")
+	if !reflect.DeepEqual(cfg, config.Defaults()) {
 		t.Fatalf("%+v", cfg)
 	}
 }
@@ -45,20 +36,10 @@ func TestConfigDefaultsWhenNoConfigExists(t *testing.T) {
 func TestConfigProjectOverridesGlobal(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "global.toml"), []byte("max_browsers = 7\nvnc_bind = \"10.0.0.1\"\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "project.toml"), []byte("max_browsers = 2\n"), 0o644)
-	cfg := loadFrom(t, nil, dir, "global.toml", "project.toml")
-	if cfg.MaxBrowsers != 2 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "10.0.0.1" {
-		t.Fatalf("%+v", cfg)
-	}
-}
-
-func TestConfigCLIOverridesFiles(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "project.toml"), []byte("vnc_bind = \"10.0.0.1\"\nstale_browser_timeout = 60\n"), 0o644)
-	cfg := loadFrom(t, config.Overrides{"vnc_bind": "192.168.1.5", "stale_browser_timeout": 0}, dir, "global.toml", "project.toml")
-	if cfg.MaxBrowsers != 3 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "192.168.1.5" {
+	os.WriteFile(filepath.Join(dir, "global.toml"), []byte("max_browsers = 7\nvnc_bind = \"10.0.0.1\"\nignore_hosts = [\"*.gvt1.com\"]\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "project.toml"), []byte("max_browsers = 2\nignore_hosts = [\"cdn.example.com\"]\n"), 0o644)
+	cfg := loadFrom(t, dir, "global.toml", "project.toml")
+	if cfg.MaxBrowsers != 2 || cfg.StaleBrowserTimeout != 0 || cfg.VNCBind != "10.0.0.1" || !reflect.DeepEqual(cfg.IgnoreHosts, []string{"cdn.example.com"}) {
 		t.Fatalf("%+v", cfg)
 	}
 }
@@ -67,7 +48,7 @@ func TestConfigGlobalDefaultPathIsConfigHome(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ODDA_CONFIG_HOME", dir)
 	os.WriteFile(filepath.Join(dir, "config.toml"), []byte("max_browsers = 9\n"), 0o644)
-	cfg, err := config.Load(nil, "", filepath.Join(dir, "none.toml"))
+	cfg, err := config.Load("", filepath.Join(dir, "none.toml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +62,11 @@ func TestConfigUnknownKeyFailsNamingFileAndKey(t *testing.T) {
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.toml")
 	os.WriteFile(project, []byte("max_browser = 2\n"), 0o644)
-	_, err := config.Load(nil, filepath.Join(dir, "none.toml"), project)
+	_, err := config.Load(filepath.Join(dir, "none.toml"), project)
 	if err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	for _, want := range []string{project, "max_browser", "max_browsers"} {
+	for _, want := range []string{project, "max_browser", "max_browsers", "ignore_hosts"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q lacks %q", err, want)
 		}
@@ -97,7 +78,7 @@ func TestConfigInvalidTOMLFailsNamingFile(t *testing.T) {
 	dir := t.TempDir()
 	project := filepath.Join(dir, "project.toml")
 	os.WriteFile(project, []byte("max_browsers = \n"), 0o644)
-	_, err := config.Load(nil, filepath.Join(dir, "none.toml"), project)
+	_, err := config.Load(filepath.Join(dir, "none.toml"), project)
 	if err == nil || !strings.Contains(err.Error(), project) {
 		t.Fatalf("err %v", err)
 	}
@@ -112,9 +93,10 @@ func TestConfigBadValuesFailNamingFileKeyAndValue(t *testing.T) {
 		{"max_browsers = \"lots\"\n", "max_browsers", "'lots'"},
 		{"stale_browser_timeout = true\n", "stale_browser_timeout", "True"},
 		{"vnc_bind = \"localhost\"\n", "vnc_bind", "'localhost'"},
+		{"ignore_hosts = [\"https://example.com\"]\n", "ignore_hosts", "'https://example.com'"},
 	} {
 		os.WriteFile(project, []byte(bad.content), 0o644)
-		_, err := config.Load(nil, filepath.Join(dir, "none.toml"), project)
+		_, err := config.Load(filepath.Join(dir, "none.toml"), project)
 		if err == nil {
 			t.Fatalf("%s: accepted", bad.content)
 		}
@@ -123,23 +105,6 @@ func TestConfigBadValuesFailNamingFileKeyAndValue(t *testing.T) {
 				t.Fatalf("%s: error %q lacks %q", bad.content, err, want)
 			}
 		}
-	}
-}
-
-func TestConfigCLIOverrideErrorNamesTheFlag(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	_, err := config.Load(config.Overrides{"vnc_bind": "localhost"}, filepath.Join(dir, "none.toml"), filepath.Join(dir, "none.toml"))
-	if err == nil || !strings.Contains(err.Error(), "--vnc-bind") {
-		t.Fatalf("err %v", err)
-	}
-}
-
-func TestConfigNoneOverrideContributesNothing(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	if cfg := loadFrom(t, config.Overrides{"max_browsers": nil, "vnc_bind": nil}, dir, "none.toml", "none.toml"); cfg != config.Defaults() {
-		t.Fatalf("%+v", cfg)
 	}
 }
 
@@ -240,29 +205,6 @@ func TestVNCBindRidesConfig(t *testing.T) {
 	t.Fatalf("browser %s not listed", bid)
 }
 
-func TestCLIFlagsOverrideProjectConfig(t *testing.T) {
-	t.Parallel()
-	dataDir := seedProjectConfig(t, "max_browsers = 2\nstale_browser_timeout = 0\n")
-	h := StartSubprocess(t, dataDir, "--max-browsers", "1", "--stale-browser-timeout", "2", "--vnc-bind", "127.0.0.2")
-	bid, _ := h.OpenBrowser()
-	if err := h.CallErr("browser_open", map[string]any{}); !strings.Contains(err, "Browser limit reached (1 open)") {
-		t.Fatalf("--max-browsers 1 not applied over max_browsers = 2: %q", err)
-	}
-	for _, r := range asList(h.Call("browser_list", map[string]any{})) {
-		m := asMap(r)
-		if asStr(m["browser_id"]) == bid && !strings.HasPrefix(asStr(m["novnc_url"]), "http://127.0.0.2:") {
-			t.Fatalf("--vnc-bind not applied: novnc_url = %q", m["novnc_url"])
-		}
-	}
-	if state := waitClosed(h, bid, 8*time.Second); state != "closed" {
-		t.Fatalf("--stale-browser-timeout 2 not applied over 0: state = %q", state)
-	}
-	bid2, _ := h.OpenBrowser()
-	if bid2 == bid {
-		t.Fatalf("reopen reused id %s", bid)
-	}
-}
-
 func TestStaleCloseSparesAnInFlightCall(t *testing.T) {
 	t.Parallel()
 	h := StartWithConfig(t, "stale_browser_timeout = 5\n")
@@ -342,23 +284,52 @@ func TestConfigSetLiveSessionAndValidation(t *testing.T) {
 	}
 }
 
-func TestCLIFlagsInsecureAndUpstreamOverrideFiles(t *testing.T) {
+func TestConfigIgnoreHostsPassthroughAndLiveToggle(t *testing.T) {
 	t.Parallel()
-	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
-	fp := e2efix.ForwardProxy(t, logPath, "me:secret")
-	upURL := "http://me:secret@127.0.0.1:" + strconv.Itoa(fp.Port)
-	dataDir := seedProjectConfig(t, "insecure = false\nupstream = \"\"\n")
-	h := StartSubprocess(t, dataDir, "--insecure", "--upstream", upURL)
-	cfg := asMap(h.Call("config_get", map[string]any{}))
-	if cfg["insecure"] != true || cfg["upstream"] != "http://me:xxxxx@127.0.0.1:"+strconv.Itoa(fp.Port) {
-		t.Fatalf("CLI config_get = %v", cfg)
-	}
+	h := StartWithConfig(t, "ignore_hosts = [\"127.0.0.1\"]\n")
 	dyn := e2efix.DynServer(t)
-	r := e2efix.Curl(t, dyn.TLSBase()+"/?body=cli-flags-ok", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
-	if r.Stdout != "200" {
-		t.Fatalf("CLI --insecure/--upstream request failed: %+v", r)
+	plain := e2efix.FileServer(t, e2efix.FixturesDir())
+
+	cfg := asMap(h.Call("config_get", map[string]any{}))
+	if got := asList(cfg["ignore_hosts"]); len(got) != 1 || asStr(got[0]) != "127.0.0.1" {
+		t.Fatalf("initial ignore_hosts = %v", cfg["ignore_hosts"])
 	}
-	if len(upstreamLog(t, logPath)) == 0 {
-		t.Fatal("traffic did not traverse CLI --upstream")
+
+	r := e2efix.Curl(t, dyn.TLSBase()+"/?body=ignored-https", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout != "200" {
+		t.Fatalf("ignored HTTPS request failed: %+v", r)
+	}
+	r = e2efix.Curl(t, plain.Base()+"/index.html", h.ProxyURL(), "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout != "200" {
+		t.Fatalf("ignored HTTP request failed: %+v", r)
+	}
+	if recs := h.Records(); len(recs) != 0 {
+		t.Fatalf("ignored host produced flows: %+v", recs)
+	}
+
+	res := asMap(h.Call("config_set", map[string]any{"ignore_hosts": []string{}}))
+	if len(asList(res["ignore_hosts"])) != 0 || !strings.Contains(asStr(res["note"]), "ignore_hosts applies to new connections") {
+		t.Fatalf("clear ignore_hosts = %v", res)
+	}
+	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=captured-now", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
+	if r.Stdout != "200" {
+		t.Fatalf("post-clear HTTPS request failed: %+v", r)
+	}
+	if recs := h.Records(); len(recs) != 1 {
+		t.Fatalf("expected 1 flow after clearing ignore_hosts, got %+v", recs)
+	}
+}
+
+func TestMCPRejectsCLIFlagsAndArgs(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{
+		{"mcp", "--insecure"},
+		{"mcp", "--max-browsers", "1"},
+		{"mcp", "unexpected"},
+	} {
+		out, err := exec.Command(binPath, args...).CombinedOutput()
+		if err == nil {
+			t.Fatalf("odda %v exited 0; output=%s", args, out)
+		}
 	}
 }

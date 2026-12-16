@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -16,7 +17,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/paths"
 )
 
-// See ADR-0062, ADR-0063.
+// See ADR-0062, ADR-0063, ADR-0066.
 
 type Config struct {
 	MaxBrowsers         int
@@ -24,18 +25,137 @@ type Config struct {
 	VNCBind             string
 	Insecure            bool
 	Upstream            string
+	IgnoreHosts         []string
 }
 
-func Defaults() Config { return Config{MaxBrowsers: 3, StaleBrowserTimeout: 0, VNCBind: "127.0.0.1"} }
+func Defaults() Config {
+	return Config{
+		MaxBrowsers:         3,
+		StaleBrowserTimeout: 0,
+		VNCBind:             "127.0.0.1",
+		IgnoreHosts:         []string{},
+	}
+}
 
 func (c Config) Map() map[string]any {
+	ignore := make([]string, len(c.IgnoreHosts))
+	copy(ignore, c.IgnoreHosts)
 	return map[string]any{
 		"max_browsers":          c.MaxBrowsers,
 		"stale_browser_timeout": c.StaleBrowserTimeout,
 		"vnc_bind":              c.VNCBind,
 		"insecure":              c.Insecure,
 		"upstream":              RedactUpstream(c.Upstream),
+		"ignore_hosts":          ignore,
 	}
+}
+
+func NormalizeIgnoreHost(raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("ignore_hosts entry must not be empty (use an exact host like 'example.com' or wildcard '*.example.com')")
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return "", fmt.Errorf("ignore_hosts entry %s must not contain whitespace", repr(raw))
+	}
+	if strings.Contains(raw, "://") {
+		return "", fmt.Errorf("ignore_hosts entry %s must be a host pattern, not a URL (omit scheme)", repr(raw))
+	}
+	if strings.ContainsAny(raw, "/?#") {
+		return "", fmt.Errorf("ignore_hosts entry %s must not contain a path, query, or fragment", repr(raw))
+	}
+	s := strings.ToLower(raw)
+	if strings.HasPrefix(s, "*.") {
+		rest := s[2:]
+		if rest == "" || strings.Contains(rest, "*") {
+			return "", fmt.Errorf("invalid wildcard ignore_hosts entry %s: use '*.domain'", repr(raw))
+		}
+		if _, err := netip.ParseAddr(rest); err == nil {
+			return "", fmt.Errorf("wildcard ignore_hosts entry %s cannot target an IP address", repr(raw))
+		}
+		if err := validateHostPattern(rest, raw); err != nil {
+			return "", err
+		}
+		return "*." + rest, nil
+	}
+	if strings.Contains(s, "*") {
+		return "", fmt.Errorf("invalid wildcard ignore_hosts entry %s: only a leading '*.' wildcard is supported", repr(raw))
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		if addr.Zone() != "" {
+			return "", fmt.Errorf("ignore_hosts IP address %s must not include a zone identifier (use %s)", repr(raw), repr(addr.WithZone("").String()))
+		}
+		return addr.String(), nil
+	}
+	if err := validateHostPattern(s, raw); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+func NormalizeIgnoreHosts(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		norm, err := NormalizeIgnoreHost(item)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out, nil
+}
+
+func validateHostPattern(host, raw string) error {
+	if strings.ContainsAny(host, ":[]") {
+		return fmt.Errorf("ignore_hosts entry %s must not include a port or brackets (use a bare host or IP literal)", repr(raw))
+	}
+	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return fmt.Errorf("ignore_hosts entry %s must not start or end with '.' (use 'example.com' or '*.example.com')", repr(raw))
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" {
+			return fmt.Errorf("ignore_hosts entry %s contains an empty label ('..')", repr(raw))
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("ignore_hosts entry %s has label %s starting or ending with '-'", repr(raw), repr(label))
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+				return fmt.Errorf("ignore_hosts entry %s contains invalid character %q (use letters, digits, '-', '_', and '.')", repr(raw), c)
+			}
+		}
+	}
+	return nil
+}
+
+func MatchIgnoreHost(patterns []string, host string) bool {
+	if len(patterns) == 0 || host == "" {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if h == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		h = addr.String()
+	}
+	for _, p := range patterns {
+		if strings.HasPrefix(p, "*.") {
+			suffix := p[1:]
+			if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
+				return true
+			}
+			continue
+		}
+		if h == p {
+			return true
+		}
+	}
+	return false
 }
 
 func ParseUpstream(raw string) (*url.URL, error) {
@@ -133,10 +253,36 @@ func validate(key string, value any, source string) (any, error) {
 			return "", &ConfigError{fmt.Sprintf("%s%s: %s", prefix, repr(key), err.Error())}
 		}
 		return s, nil
+	case "ignore_hosts":
+		return validateIgnoreHosts(value, prefix)
 	}
-	keys := []string{"insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
+	keys := []string{"ignore_hosts", "insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
 	sort.Strings(keys)
 	return nil, &ConfigError{fmt.Sprintf("%sunknown config key %s; valid keys: %s", prefix, repr(key), strings.Join(keys, ", "))}
+}
+
+func validateIgnoreHosts(value any, prefix string) ([]string, error) {
+	var raw []string
+	switch v := value.(type) {
+	case []string:
+		raw = v
+	case []any:
+		raw = make([]string, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts' entries must be strings, got %s", prefix, repr(item))}
+			}
+			raw[i] = s
+		}
+	default:
+		return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts' must be a list of strings, got %s", prefix, repr(value))}
+	}
+	out, err := NormalizeIgnoreHosts(raw)
+	if err != nil {
+		return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts': %s", prefix, err.Error())}
+	}
+	return out, nil
 }
 
 func applyKey(cfg *Config, key string, raw any, source string) error {
@@ -155,12 +301,15 @@ func applyKey(cfg *Config, key string, raw any, source string) error {
 		cfg.Insecure = v.(bool)
 	case "upstream":
 		cfg.Upstream = v.(string)
+	case "ignore_hosts":
+		cfg.IgnoreHosts = v.([]string)
 	}
 	return nil
 }
 
 func Apply(base Config, overrides Overrides, source string) (Config, error) {
 	next := base
+	next.IgnoreHosts = append([]string{}, base.IgnoreHosts...)
 	for key, raw := range overrides {
 		if raw == nil {
 			continue
@@ -177,7 +326,7 @@ func Apply(base Config, overrides Overrides, source string) (Config, error) {
 
 type Overrides map[string]any
 
-func Load(overrides Overrides, globalPath, projectPath string) (Config, error) {
+func Load(globalPath, projectPath string) (Config, error) {
 	if globalPath == "" {
 		globalPath = paths.ConfigHome() + string(os.PathSeparator) + paths.ConfigFileName
 	}
@@ -191,23 +340,6 @@ func Load(overrides Overrides, globalPath, projectPath string) (Config, error) {
 			return cfg, err
 		}
 		if cfg, err = Apply(cfg, Overrides(table), path); err != nil {
-			return cfg, err
-		}
-	}
-	for key, raw := range overrides {
-		if raw == nil {
-			continue
-		}
-		switch x := raw.(type) {
-		case int:
-			raw = int64(x)
-		case string:
-			if n, err := strconv.Atoi(x); err == nil && (key == "max_browsers" || key == "stale_browser_timeout") {
-				raw = int64(n)
-			}
-		}
-		source := "command line flag --" + strings.ReplaceAll(key, "_", "-")
-		if err := applyKey(&cfg, key, raw, source); err != nil {
 			return cfg, err
 		}
 	}

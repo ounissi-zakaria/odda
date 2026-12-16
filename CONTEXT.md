@@ -23,11 +23,11 @@ The machine-global state root of odda: `~/.config/odda`, unless the `ODDA_CONFIG
 _Avoid_: config dir, odda home, global dir
 
 **Session configuration**:
-The five settings governing one MCP session — `max_browsers`, `stale_browser_timeout`, `vnc_bind`, `insecure`, and `upstream` — resolved across four levels in ascending precedence: Config home `config.toml`, Data dir `config.toml`, `odda mcp` CLI flags, and ephemeral runtime overrides via `config_set` (never written back to disk).
+The six settings governing one MCP session — `max_browsers`, `stale_browser_timeout`, `vnc_bind`, `insecure`, `upstream`, and `ignore_hosts` — resolved across three levels in ascending precedence (strict replace at every level): Config home `config.toml`, Data dir `config.toml`, and ephemeral runtime overrides via `config_set` (never written back to disk).
 _Avoid_: runtime options, server settings, preferences
 
 **Flow**:
-One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. A 101 WebSocket handshake is a Flow too — whether proxied or opened directly by single-name `request_send` — its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
+One captured HTTP exchange — a request, its response (or network error, including a failed CONNECT tunnel whose upstream resolution or connection failed) — recorded as a read-only directory under the Data dir (named by the flow id) plus one line in the flows index (`flows.jsonl`). Written exactly once, when the exchange completes; attributed to the Browser whose listener accepted it, when it rode one. Traffic to hosts matching `ignore_hosts` passes through the proxy without MITM or capture and produces no Flow (nor Object, error Flow, scanner finding, or FAS harvest). A 101 WebSocket handshake is a Flow too — whether proxied or opened directly by single-name `request_send` — its index line carries `"ws": true` and the socket's messages stream into its WebSocket sidecar.
 _Avoid_: transaction, request/response pair, capture entry, traffic entry
 
 **Object**:

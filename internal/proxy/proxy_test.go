@@ -1787,3 +1787,336 @@ func TestOriginRetirementEdgeCases(t *testing.T) {
 		t.Fatalf("retired h2Origin.connect = %v, want errOriginRetired", err)
 	}
 }
+
+type countingChain struct {
+	requests  atomic.Int32
+	responses atomic.Int32
+}
+
+func (c *countingChain) Request(*exchange.Exchange) error                       { c.requests.Add(1); return nil }
+func (c *countingChain) Response(*exchange.Exchange) error                      { c.responses.Add(1); return nil }
+func (c *countingChain) WSMessage(*exchange.Exchange, exchange.WSMessage) error { return nil }
+
+func TestIgnoreHostsHTTPSPassthroughByHostAndSNI(t *testing.T) {
+	srv := startTLSH2Server(t, echoHandler{})
+	originCert := srv.Certificate()
+	chain := &countingChain{}
+	rig := newRigWithOptions(t, Options{Chain: chain, Insecure: true, IgnoreHosts: []string{"127.0.0.1"}})
+	c := proxyClient(t, rig.p.URL(), true)
+
+	resp, err := c.Post(srv.URL+"/direct-ip", "text/plain", strings.NewReader("direct-ip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != "direct-ip" {
+		t.Fatalf("passthrough status=%d body=%s", resp.StatusCode, body)
+	}
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || string(resp.TLS.PeerCertificates[0].Raw) != string(originCert.Raw) {
+		t.Fatalf("HTTPS passthrough must present origin cert directly without MITM")
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("ignored HTTPS host recorded flows: %+v", recs)
+	}
+	if chain.requests.Load() != 0 || chain.responses.Load() != 0 {
+		t.Fatalf("proxy scripts ran on ignored HTTPS host: req=%d resp=%d", chain.requests.Load(), chain.responses.Load())
+	}
+
+	if changed, err := rig.p.SetIgnoreHosts([]string{"*.gvt1.com"}); err != nil || !changed {
+		t.Fatalf("SetIgnoreHosts = %v, %v", changed, err)
+	}
+	u, _ := url.Parse(rig.p.URL())
+	sniClient := &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(u),
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true,
+				ServerName:         "edgedl.me.gvt1.com",
+			},
+			ForceAttemptHTTP2: true,
+		},
+		Timeout: 15 * time.Second,
+	}
+	defer sniClient.CloseIdleConnections()
+	resp, err = sniClient.Post(srv.URL+"/via-sni", "text/plain", strings.NewReader("via-sni"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != "via-sni" {
+		t.Fatalf("SNI passthrough status=%d body=%s", resp.StatusCode, body)
+	}
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || string(resp.TLS.PeerCertificates[0].Raw) != string(originCert.Raw) {
+		t.Fatalf("IP-literal CONNECT with ignored SNI must passthrough without MITM")
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("ignored SNI recorded flows: %+v", recs)
+	}
+
+	if changed, err := rig.p.SetIgnoreHosts([]string{}); err != nil || !changed {
+		t.Fatalf("clear SetIgnoreHosts = %v, %v", changed, err)
+	}
+	c2 := proxyClient(t, rig.p.URL(), true)
+	resp, err = c2.Get(srv.URL + "/captured-after-clear")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || string(resp.TLS.PeerCertificates[0].Raw) == string(originCert.Raw) {
+		t.Fatalf("clearing ignore_hosts must resume MITM")
+	}
+	if recs := waitRecords(t, rig, 1); len(recs) != 1 || recs[0].Path != "/captured-after-clear" {
+		t.Fatalf("post-clear flows = %+v", recs)
+	}
+}
+
+func TestIgnoreHostsPlainHTTPAndErrorSkipCapture(t *testing.T) {
+	srv := startPlainServer(t, echoHandler{})
+	chain := &countingChain{}
+	rig := newRigWithOptions(t, Options{Chain: chain, Insecure: true, IgnoreHosts: []string{"127.0.0.1"}})
+	c := proxyClient(t, rig.p.URL(), false)
+
+	resp, err := c.Post(srv.URL+"/plain-ignored", "text/plain", strings.NewReader("plain-ignored"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != "plain-ignored" {
+		t.Fatalf("plain ignored status=%d body=%s", resp.StatusCode, body)
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("ignored plain HTTP recorded flows: %+v", recs)
+	}
+	if chain.requests.Load() != 0 || chain.responses.Load() != 0 {
+		t.Fatalf("proxy scripts ran on ignored plain HTTP host")
+	}
+
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	dead.Close()
+
+	resp, err = c.Get("http://" + deadAddr + "/fail-plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 502 {
+		t.Fatalf("dead plain ignored status = %d, want 502", resp.StatusCode)
+	}
+
+	if _, err := c.Get("https://" + deadAddr + "/fail-connect"); err == nil {
+		t.Fatal("expected CONNECT failure to dead port")
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("ignored host errors must not record flows: %+v", recs)
+	}
+}
+
+func TestIgnoreHostsHTTPSPassthroughUsesUpstream(t *testing.T) {
+	srv := startTLSH2Server(t, echoHandler{})
+	originCert := srv.Certificate()
+	logPath := filepath.Join(t.TempDir(), "upstream.jsonl")
+	fp := testfix.ForwardProxy(t, logPath, "")
+	upURL := "http://127.0.0.1:" + strconv.Itoa(fp.Port)
+	rig := newRigWithOptions(t, Options{Insecure: true, Upstream: upURL, IgnoreHosts: []string{"127.0.0.1"}})
+	c := proxyClient(t, rig.p.URL(), true)
+
+	resp, err := c.Post(srv.URL+"/via-upstream", "text/plain", strings.NewReader("via-upstream"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != "via-upstream" {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logData), "CONNECT") {
+		t.Fatalf("ignored HTTPS passthrough bypassed configured upstream: %q %v", string(logData), err)
+	}
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || string(resp.TLS.PeerCertificates[0].Raw) != string(originCert.Raw) {
+		t.Fatal("ignored HTTPS passthrough over upstream must not MITM")
+	}
+	if recs := rig.records(); len(recs) != 0 {
+		t.Fatalf("ignored HTTPS host recorded flows: %+v", recs)
+	}
+}
+
+func TestIgnoreHostsRuntimeToggleKeepAliveAndActiveTunnel(t *testing.T) {
+	plainSrv := startPlainServer(t, echoHandler{})
+	tlsSrv := startTLSH2Server(t, echoHandler{})
+	originCert := tlsSrv.Certificate()
+	rig := newRig(t, nil)
+
+	plainClient := proxyClient(t, rig.p.URL(), false)
+	resp, err := plainClient.Post(plainSrv.URL+"/p1", "text/plain", strings.NewReader("p1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	tlsClient := proxyClient(t, rig.p.URL(), true)
+	resp, err = tlsClient.Post(tlsSrv.URL+"/t1", "text/plain", strings.NewReader("t1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	waitRecords(t, rig, 2)
+
+	if changed, err := rig.p.SetIgnoreHosts([]string{"127.0.0.1"}); err != nil || !changed {
+		t.Fatalf("SetIgnoreHosts = %v, %v", changed, err)
+	}
+
+	resp, err = plainClient.Post(plainSrv.URL+"/p2-ignored", "text/plain", strings.NewReader("p2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || decodeEcho(t, string(body))["body"] != "p2" {
+		t.Fatalf("keep-alive plain ignored: %d %s", resp.StatusCode, body)
+	}
+
+	resp, err = tlsClient.Post(tlsSrv.URL+"/t2-existing-tunnel", "text/plain", strings.NewReader("t2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	recs := waitRecords(t, rig, 3)
+	if recs[2].Path != "/t2-existing-tunnel" {
+		t.Fatalf("expected existing MITM tunnel to keep capturing, got %+v", recs)
+	}
+
+	freshTLS := proxyClient(t, rig.p.URL(), true)
+	resp, err = freshTLS.Post(tlsSrv.URL+"/t3-fresh-passthrough", "text/plain", strings.NewReader("t3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || string(resp.TLS.PeerCertificates[0].Raw) != string(originCert.Raw) {
+		t.Fatal("fresh HTTPS connection after SetIgnoreHosts must passthrough")
+	}
+	if len(rig.records()) != 3 {
+		t.Fatalf("fresh ignored HTTPS connection recorded flow: %+v", rig.records())
+	}
+
+	if changed, err := rig.p.SetIgnoreHosts([]string{}); err != nil || !changed {
+		t.Fatalf("clear SetIgnoreHosts = %v, %v", changed, err)
+	}
+	resp, err = plainClient.Post(plainSrv.URL+"/p3-captured", "text/plain", strings.NewReader("p3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	recs = waitRecords(t, rig, 4)
+	if recs[3].Path != "/p3-captured" {
+		t.Fatalf("keep-alive plain after clear did not resume capture: %+v", recs)
+	}
+}
+
+func TestIgnoreHostsUpstreamPassthroughHalfClose(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		in, _ := io.ReadAll(c)
+		_, _ = c.Write([]byte("echo:" + string(in)))
+	}()
+
+	upLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { upLn.Close() })
+	go func() {
+		c, err := upLn.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		br := bufio.NewReader(c)
+		first, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		for {
+			line, err := br.ReadString('\n')
+			if err != nil || line == "\r\n" {
+				break
+			}
+		}
+		parts := strings.Fields(first)
+		if len(parts) < 2 {
+			return
+		}
+		dst, err := net.Dial("tcp", parts[1])
+		if err != nil {
+			return
+		}
+		defer dst.Close()
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n")
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(dst, br)
+			closeWrite(dst)
+		}()
+		go func() {
+			defer wg.Done()
+			_, _ = io.Copy(c, dst)
+			closeWrite(c)
+		}()
+		wg.Wait()
+	}()
+
+	upURL := "http://" + upLn.Addr().String()
+	rig := newRigWithOptions(t, Options{Insecure: true, Upstream: upURL, IgnoreHosts: []string{"127.0.0.1"}})
+
+	conn, err := net.Dial("tcp", addrOf(t, rig.p.URL()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", ln.Addr().String(), ln.Addr().String())
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "200") {
+		t.Fatalf("CONNECT status = %q err = %v", statusLine, err)
+	}
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil || line == "\r\n" {
+			break
+		}
+	}
+	_, _ = conn.Write([]byte("halfclose-payload"))
+	_ = conn.(*net.TCPConn).CloseWrite()
+	got, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "echo:halfclose-payload" {
+		t.Fatalf("half-close passthrough over upstream = %q, want %q", string(got), "echo:halfclose-payload")
+	}
+}

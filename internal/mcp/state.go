@@ -22,7 +22,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0034, ADR-0036, ADR-0061, ADR-0062, ADR-0063.
+// See ADR-0034, ADR-0036, ADR-0061, ADR-0062, ADR-0063, ADR-0066.
 
 type State struct {
 	Config   config.Config
@@ -53,12 +53,13 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 	st.Scripts = proxyscript.NewManager()
 	var err error
 	st.Proxy, err = proxy.New(proxy.Options{
-		Capture:  flowstore.NewCapture(st.Writer),
-		Chain:    st.Scripts,
-		WS:       st.WS,
-		CARoot:   filepath.Join(cfgHome, "ca"),
-		Insecure: cfg.Insecure,
-		Upstream: cfg.Upstream,
+		Capture:     flowstore.NewCapture(st.Writer),
+		Chain:       st.Scripts,
+		WS:          st.WS,
+		CARoot:      filepath.Join(cfgHome, "ca"),
+		Insecure:    cfg.Insecure,
+		Upstream:    cfg.Upstream,
+		IgnoreHosts: cfg.IgnoreHosts,
 	})
 	if err != nil {
 		cancel()
@@ -121,6 +122,10 @@ func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	ignoreChanged, err := s.Proxy.SetIgnoreHosts(next.IgnoreHosts)
+	if err != nil {
+		return nil, err
+	}
 	s.Config = next
 	s.Browsers.UpdateConfig(next)
 	res := next.Map()
@@ -128,6 +133,9 @@ func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
 	if retired {
 		res["closed_connections"] = closed
 		notes = append(notes, "affected pooled origin connections were retired so the new proxy configuration applies to subsequent requests immediately; in-flight requests and active tunnels are left running")
+	}
+	if ignoreChanged {
+		notes = append(notes, "ignore_hosts applies to new connections and subsequent plain-HTTP requests; already-open tunnels and in-flight requests are left running")
 	}
 	if next.VNCBind != prev.VNCBind && s.Browsers.OpenCount() > 0 {
 		notes = append(notes, "vnc_bind applies to newly opened browsers; already-open virtual displays keep their existing endpoints")

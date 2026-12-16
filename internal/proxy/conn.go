@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0062, ADR-0063.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0062, ADR-0063, ADR-0066.
 package proxy
 
 import (
@@ -379,15 +379,18 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 		ClientAddr: cc.clientAddr(),
 		StartTime:  time.Now(),
 		WS:         isWebSocketUpgrade(req),
+		Ignored:    !cc.tunnel.active && cc.p.shouldIgnore(req.Host),
 	}
-	flowID, err := cc.p.opts.Capture.Request(req, cc.browserID, scheme, port)
-	if err != nil {
-		cc.p.logf("capture request failed: %v", err)
-	}
-	ex.FlowID = flowID
-	cc.runHook("request", func(c Chain) error { return c.Request(ex) })
-	if ex.Err != nil {
-		return cc.fail(w, ex, req, ex.Err)
+	if !ex.Ignored {
+		flowID, err := cc.p.opts.Capture.Request(req, cc.browserID, scheme, port)
+		if err != nil {
+			cc.p.logf("capture request failed: %v", err)
+		}
+		ex.FlowID = flowID
+		cc.runHook("request", func(c Chain) error { return c.Request(ex) })
+		if ex.Err != nil {
+			return cc.fail(w, ex, req, ex.Err)
+		}
 	}
 	if ex.Response == nil {
 		target := originTarget{scheme: req.Scheme, dialHost: req.Host, sniHost: req.Host, port: req.Port}
@@ -400,7 +403,7 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 				return cc.fail(w, ex, req, err)
 			}
 			ex.ServerAddr = origin.addr()
-			if ex.WS {
+			if ex.WS && !ex.Ignored {
 				cc.handleWebSocket(ex, w, target)
 				return false
 			}
@@ -427,12 +430,14 @@ func (cc *clientConn) exchange(w clientWriter, req *httpx.Request) bool {
 }
 
 func (cc *clientConn) respond(w clientWriter, ex *exchange.Exchange, req *httpx.Request) bool {
-	if _, err := cc.p.opts.Capture.Response(ex.FlowID, ex.Response, ex.WS); err != nil {
-		cc.p.logf("capture response failed: %v", err)
-	}
-	cc.runHook("response", func(c Chain) error { return c.Response(ex) })
-	if ex.Err != nil {
-		return cc.fail(w, ex, req, ex.Err)
+	if !ex.Ignored {
+		if _, err := cc.p.opts.Capture.Response(ex.FlowID, ex.Response, ex.WS); err != nil {
+			cc.p.logf("capture response failed: %v", err)
+		}
+		cc.runHook("response", func(c Chain) error { return c.Response(ex) })
+		if ex.Err != nil {
+			return cc.fail(w, ex, req, ex.Err)
+		}
 	}
 	if err := w.writeResponse(req, ex.Response); err != nil {
 		cc.p.logf("write to %s failed: %v", ex.ClientAddr, err)
@@ -465,8 +470,10 @@ func (cc *clientConn) fail(w clientWriter, ex *exchange.Exchange, req *httpx.Req
 		msg = clientDisconnected
 	}
 	ex.Err = err
-	if _, err := cc.p.opts.Capture.Error(ex.FlowID, msg); err != nil {
-		cc.p.logf("capture error failed: %v", err)
+	if !ex.Ignored {
+		if _, err := cc.p.opts.Capture.Error(ex.FlowID, msg); err != nil {
+			cc.p.logf("capture error failed: %v", err)
+		}
 	}
 	if drained || msg == clientDisconnected {
 		return false
@@ -582,6 +589,7 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	host, port := httpx.SplitHostPort(req.Target, 443)
 	req.Host, req.Port = host, port
 	target := net.JoinHostPort(host, strconv.Itoa(port))
+	ignored := cc.p.shouldIgnore(host)
 	nc := cc.p.networkConfig()
 	var conn net.Conn
 	err := cc.watch(func(ctx context.Context) error {
@@ -602,12 +610,18 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		if msg == clientDisconnected {
 			return
 		}
-		cc.p.recordConnectError(req, cc.browserID, msg)
+		if !ignored {
+			cc.p.recordConnectError(req, cc.browserID, msg)
+		}
 		cc.writeRaw(wireResponse("HTTP/1.1", badGateway(cannotConnect(host, port, msg))))
 		return
 	}
 	if err := cc.writeRaw([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
 		conn.Close()
+		return
+	}
+	if ignored {
+		cc.passthrough(conn)
 		return
 	}
 	first, err := cc.br.Peek(3)
@@ -631,6 +645,10 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 	sni, err := cc.peekClientHelloSNI()
 	if err != nil {
 		conn.Close()
+		return
+	}
+	if isIPLiteral(host) && sni != "" && cc.p.shouldIgnore(sni) {
+		cc.passthrough(conn)
 		return
 	}
 	captureHost := host
@@ -751,6 +769,42 @@ func (cc *clientConn) mitmHandshake(host string, originH2 bool) (*tls.Conn, erro
 	return clientTLS, nil
 }
 
+type closeWriter interface {
+	CloseWrite() error
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(closeWriter); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
+}
+
+func (cc *clientConn) passthrough(origin net.Conn) {
+	client := cc.rawConn()
+	if client == nil {
+		origin.Close()
+		return
+	}
+	stop := context.AfterFunc(cc.ctx, func() {
+		origin.Close()
+		client.Close()
+	})
+	defer stop()
+	defer origin.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(origin, cc.br)
+		closeWrite(origin)
+	}()
+	_, _ = io.Copy(client, origin)
+	closeWrite(client)
+	_ = client.SetReadDeadline(time.Now())
+	<-done
+}
+
 func (cc *clientConn) upgradeTunnel(w clientWriter, ex *exchange.Exchange, req *httpx.Request, key string, o *h1Origin) bool {
 	resp, err := o.roundTrip(cc.ctx, req)
 	if err != nil {
@@ -762,10 +816,12 @@ func (cc *clientConn) upgradeTunnel(w clientWriter, ex *exchange.Exchange, req *
 		cc.reattachOrClose(key, o)
 		return cc.respond(w, ex, req)
 	}
-	if _, err := cc.p.opts.Capture.Response(ex.FlowID, resp, false); err != nil {
-		cc.p.logf("capture response failed: %v", err)
+	if !ex.Ignored {
+		if _, err := cc.p.opts.Capture.Response(ex.FlowID, resp, false); err != nil {
+			cc.p.logf("capture response failed: %v", err)
+		}
+		cc.runHook("response", func(c Chain) error { return c.Response(ex) })
 	}
-	cc.runHook("response", func(c Chain) error { return c.Response(ex) })
 	if err := w.writeResponse(req, resp); err != nil {
 		return false
 	}

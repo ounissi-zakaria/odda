@@ -81,22 +81,22 @@ This opens a visible Chrome window pointed at odda's base profile directory. Log
 
 ### Session configuration
 
-Sessions take settings from four places — later wins:
+Sessions take settings from three places — later wins (strict replace per key):
 
 1. **Global** — `~/.config/odda/config.toml` (`ODDA_CONFIG_HOME` redirects the whole config home)
 2. **Project** — `.odda/config.toml` under the MCP process's working directory
-3. **Flags** — `odda mcp --max-browsers 5 --stale-browser-timeout 1800 --vnc-bind 0.0.0.0 --insecure --upstream http://127.0.0.1:8080`
-4. **Session tools** — `config_get` / `config_set` override any setting for the current MCP session without writing `config.toml`
+3. **Session tools** — `config_get` / `config_set` override any setting for the current MCP session without writing `config.toml`
 
 TOML files are read at session boot; an unknown key or invalid value fails boot (or fails `config_set` atomically) with the key named.
 
-| Key | Flag | Default | Meaning |
-|---|---|---|---|
-| `max_browsers` | `--max-browsers` | `3` | Most browsers open at once in the session (`0` = unlimited); over the limit, `browser_open` errors until one is closed |
-| `stale_browser_timeout` | `--stale-browser-timeout` | `0` (off) | Seconds without a tool call targeting a browser before odda auto-closes it — closed records stay reopenable, and read-only calls (`browser_list`, unfiltered `tabs_list`) don't count as targeting |
-| `vnc_bind` | `--vnc-bind` | `127.0.0.1` | IP address the per-browser noVNC endpoints bind (raw VNC ports stay loopback-only) |
-| `insecure` | `--insecure` | `false` | Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default `request_send` / `fas_guess` to insecure (overridable per call) |
-| `upstream` | `--upstream` | `""` (direct) | Chained upstream HTTP(S) proxy URL (`http://[user:pass@]host:port` or `https://...`) used by the proxy and `fas_guess`; empty restores direct egress; credentials are redacted in `config_get` / `config_set` |
+| Key | Default | Meaning |
+|---|---|---|
+| `max_browsers` | `3` | Most browsers open at once in the session (`0` = unlimited); over the limit, `browser_open` errors until one is closed |
+| `stale_browser_timeout` | `0` (off) | Seconds without a tool call targeting a browser before odda auto-closes it — closed records stay reopenable, and read-only calls (`browser_list`, unfiltered `tabs_list`) don't count as targeting |
+| `vnc_bind` | `127.0.0.1` | IP address the per-browser noVNC endpoints bind (raw VNC ports stay loopback-only) |
+| `insecure` | `false` | Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default `request_send` / `fas_guess` to insecure (overridable per call) |
+| `upstream` | `""` (direct) | Chained upstream HTTP(S) proxy URL (`http://[user:pass@]host:port` or `https://...`) used by the proxy and `fas_guess`; empty restores direct egress; credentials are redacted in `config_get` / `config_set` |
+| `ignore_hosts` | `[]` | Exact hosts (`data.winudf.com`) or leading subdomain wildcards (`*.gvt1.com`, subdomains only) passed straight through the proxy without MITM, capture, proxy-scripts, scanner, or FAS |
 
 Example `config.toml`:
 
@@ -106,6 +106,7 @@ stale_browser_timeout = 1800
 vnc_bind = "127.0.0.1"
 insecure = false
 upstream = ""
+ignore_hosts = ["*.gvt1.com", "optimizationguide-pa.googleapis.com"]
 ```
 
 ## Usage
@@ -137,7 +138,7 @@ A real Chrome (patchright over an embedded Node driver), always headed, each on 
 - **Ref-driven page interaction** — `page_snapshot` returns the accessibility tree with `[ref=eN]` tags; pass the ref to `page_click` / `page_fill` / `page_hover` / `page_upload`. `page_snapshot` caps render depth — when the tree actually reaches the cap, cut points carry their hidden subtree depth (`[deeper=k]`) and the result ends with a note stating the real depth; `page_find` regex-searches the snapshot and returns matches with context instead of the whole tree (the cheap way to locate a ref on a large page); `diff: true` returns only the `-`/`+` lines that changed since the tab's previous same-depth snapshot (fresh refs on `+` lines are directly actionable; scrolling never reads as change; navigation clears the baseline); `boxes: true` adds element geometry for coordinate clicks. `page_click` and `page_hover` also accept viewport coordinates as a raw trusted event for targets the a11y tree can't name. `screenshot(annotate=true)` draws a numbered marker on every ref's box and returns a CSV legend mapping each number to its ref and viewport box — pixels, refs, and coordinates in one artifact for coordinate targeting (canvas, overlays, anything the a11y tree can't name). Cross-iframe is transparent.
 - **Per-browser userscripts** — JS that auto-runs at `document_start` on every navigation, before the page's own scripts.
 - **Dialog blocking** — `alert` / `confirm` / `prompt` / `beforeunload` stay open until handled: the action that opens one returns its details, other tools on that tab wait, and every same-browser result lists open dialogs. Resolve with `dialog_handle` (accept/dismiss, prompt text); a human closing it in a headed window works too.
-- **Virtual displays (VNC + noVNC)** — `browser_open` / `browser_list` report `vnc_url` (native client, loopback) and `novnc_url` (open in any browser — the client is built in). One display per browser: the endpoint you connect to *is* the browser, which is how you find the one the agent means when it asks for help with a captcha or login. Endpoints bind localhost by default; `odda mcp --vnc-bind` (or `vnc_bind` in a config.toml) exposes the noVNC endpoint on another interface (trusted-network posture: no auth — everything that can reach it can drive the browsers; remote boxes: SSH-tunnel). Raw VNC ports stay loopback-only.
+- **Virtual displays (VNC + noVNC)** — `browser_open` / `browser_list` report `vnc_url` (native client, loopback) and `novnc_url` (open in any browser — the client is built in). One display per browser: the endpoint you connect to *is* the browser, which is how you find the one the agent means when it asks for help with a captcha or login. Endpoints bind localhost by default; `vnc_bind` in `config.toml` (or `config_set`) exposes the noVNC endpoint on another interface (trusted-network posture: no auth — everything that can reach it can drive the browsers; remote boxes: SSH-tunnel). Raw VNC ports stay loopback-only.
 
 ### Capture every flow
 

@@ -132,6 +132,13 @@ type bufferedConn struct {
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
+func (c *bufferedConn) CloseWrite() error {
+	if cw, ok := c.Conn.(closeWriter); ok {
+		return cw.CloseWrite()
+	}
+	return c.Conn.Close()
+}
+
 func connectFailure(err error, host string, port int) string {
 	var rejected *upstreamRejected
 	if errors.As(err, &rejected) {

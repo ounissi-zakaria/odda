@@ -86,4 +86,28 @@ func TestConfigSetOptStringAndSchema(t *testing.T) {
 	if !res.IsError || !strings.Contains(res.Content[0].(*sdkmcp.TextContent).Text, "validating") {
 		t.Fatalf("expected schema rejection for max_browsers:null, got %+v", res)
 	}
+
+	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{Name: "config_set", Arguments: map[string]any{"ignore_hosts": []string{"*.gvt1.com"}}})
+	if err != nil || res.IsError {
+		t.Fatalf("ignore_hosts array failed: %v %+v", err, res)
+	}
+	if got.IgnoreHosts == nil || len(*got.IgnoreHosts) != 1 || (*got.IgnoreHosts)[0] != "*.gvt1.com" {
+		t.Fatalf("handler got ignore_hosts %+v", got.IgnoreHosts)
+	}
+
+	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{Name: "config_set", Arguments: map[string]any{"ignore_hosts": []string{}}})
+	if err != nil || res.IsError {
+		t.Fatalf("ignore_hosts empty array failed: %v %+v", err, res)
+	}
+	if got.IgnoreHosts == nil || len(*got.IgnoreHosts) != 0 {
+		t.Fatalf("handler got ignore_hosts %+v", got.IgnoreHosts)
+	}
+
+	res, err = cs.CallTool(ctx, &sdkmcp.CallToolParams{Name: "config_set", Arguments: map[string]any{"ignore_hosts": nil}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError || !strings.Contains(res.Content[0].(*sdkmcp.TextContent).Text, "validating") {
+		t.Fatalf("expected schema rejection for ignore_hosts:null, got %+v", res)
+	}
 }

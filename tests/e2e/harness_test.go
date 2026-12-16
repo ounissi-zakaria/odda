@@ -76,7 +76,7 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 
 func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 	t.Helper()
-	cfg, err := config.Load(nil, filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
+	cfg, err := config.Load(filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -116,22 +116,6 @@ func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 }
 
 func (h *Harness) Shutdown() { h.shutdown() }
-
-func StartSubprocess(t *testing.T, dataDir string, args ...string) *Harness {
-	t.Helper()
-	h := &Harness{T: t, Ctx: context.Background(), DataDir: dataDir, CfgHome: e2efix.TempConfigHome(t)}
-	cmd := exec.Command(binPath, append([]string{"mcp"}, args...)...)
-	cmd.Dir = h.DataDir
-	cmd.Env = append(os.Environ(), "ODDA_CONFIG_HOME="+h.CfgHome)
-	client := mcp.NewClient(&mcp.Implementation{Name: "odda-e2e", Version: "0"}, nil)
-	session, err := client.Connect(h.Ctx, &mcp.CommandTransport{Command: cmd}, nil)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	h.session = session
-	t.Cleanup(func() { session.Close() })
-	return h
-}
 
 func (h *Harness) CallRaw(tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	h.T.Helper()

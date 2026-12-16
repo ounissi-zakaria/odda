@@ -1,4 +1,4 @@
-// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0061, ADR-0062, ADR-0063.
+// See ADR-0012, ADR-0013, ADR-0018, ADR-0050, ADR-0041, ADR-0061, ADR-0062, ADR-0063, ADR-0066.
 package proxy
 
 import (
@@ -7,9 +7,11 @@ import (
 	"log"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 
+	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
@@ -19,13 +21,14 @@ import (
 )
 
 type Options struct {
-	Capture  *flowstore.Capture
-	Chain    Chain
-	WS       *ws.Registry
-	CARoot   string
-	Log      *log.Logger
-	Insecure bool
-	Upstream string
+	Capture     *flowstore.Capture
+	Chain       Chain
+	WS          *ws.Registry
+	CARoot      string
+	Log         *log.Logger
+	Insecure    bool
+	Upstream    string
+	IgnoreHosts []string
 }
 
 type Chain interface {
@@ -53,6 +56,7 @@ type Proxy struct {
 	conns       map[*clientConn]struct{}
 	up          *upstream
 	insecure    bool
+	ignoreHosts []string
 	netGen      uint64
 	upstreamGen atomic.Uint64
 	tlsGen      atomic.Uint64
@@ -65,6 +69,10 @@ func New(opts Options) (*Proxy, error) {
 		return nil, errors.New("proxy: Options.Capture is required")
 	}
 	up, err := parseUpstream(opts.Upstream)
+	if err != nil {
+		return nil, err
+	}
+	ignoreHosts, err := config.NormalizeIgnoreHosts(opts.IgnoreHosts)
 	if err != nil {
 		return nil, err
 	}
@@ -88,15 +96,16 @@ func New(opts Options) (*Proxy, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Proxy{
-		opts:      opts,
-		log:       logger,
-		ca:        ca,
-		ctx:       ctx,
-		cancel:    cancel,
-		listeners: map[string]*listener{},
-		conns:     map[*clientConn]struct{}{},
-		up:        up,
-		insecure:  opts.Insecure,
+		opts:        opts,
+		log:         logger,
+		ca:          ca,
+		ctx:         ctx,
+		cancel:      cancel,
+		listeners:   map[string]*listener{},
+		conns:       map[*clientConn]struct{}{},
+		up:          up,
+		insecure:    opts.Insecure,
+		ignoreHosts: ignoreHosts,
 	}
 	ambient, err := p.listen(nil)
 	if err != nil {
@@ -162,6 +171,30 @@ func (p *Proxy) isInsecure() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.insecure
+}
+
+func (p *Proxy) shouldIgnore(host string) bool {
+	p.mu.Lock()
+	patterns := p.ignoreHosts
+	p.mu.Unlock()
+	return config.MatchIgnoreHost(patterns, host)
+}
+
+func (p *Proxy) SetIgnoreHosts(hosts []string) (bool, error) {
+	next, err := config.NormalizeIgnoreHosts(hosts)
+	if err != nil {
+		return false, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false, errs.Browser("Proxy is closed")
+	}
+	if slices.Equal(p.ignoreHosts, next) {
+		return false, nil
+	}
+	p.ignoreHosts = next
+	return true, nil
 }
 
 func (p *Proxy) recordConnectError(req *httpx.Request, browserID *string, msg string) {

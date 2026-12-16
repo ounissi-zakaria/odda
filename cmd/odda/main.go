@@ -54,33 +54,16 @@ func main() {
 func runMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Run the odda MCP server over stdio. The flags below override the session config files: the global ~/.config/odda/config.toml, then the project .odda/config.toml.")
-		fs.PrintDefaults()
+		fmt.Fprintln(os.Stderr, "Run the odda MCP server over stdio. Session settings are read from ~/.config/odda/config.toml and .odda/config.toml (and may be overridden live via config_set).")
 	}
-	maxBrowsers := fs.Int("max-browsers", -1, "Maximum concurrently open browsers, 0 for unlimited (default 3).")
-	stale := fs.Int("stale-browser-timeout", -1, "Auto-close a browser no tool call has targeted for this many seconds, 0 to disable (default 0).")
-	vncBind := fs.String("vnc-bind", "", "IP address the per-browser noVNC endpoints bind (default 127.0.0.1). Raw VNC ports stay loopback-only.")
-	insecure := fs.Bool("insecure", false, "Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default request_send and fas_guess to insecure (default false).")
-	upstream := fs.String("upstream", "", "Upstream HTTP(S) proxy URL for the proxy and fas_guess, e.g. http://[user:pass@]host:port (empty for direct egress).")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	overrides := config.Overrides{}
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "max-browsers":
-			overrides["max_browsers"] = int64(*maxBrowsers)
-		case "stale-browser-timeout":
-			overrides["stale_browser_timeout"] = int64(*stale)
-		case "vnc-bind":
-			overrides["vnc_bind"] = *vncBind
-		case "insecure":
-			overrides["insecure"] = *insecure
-		case "upstream":
-			overrides["upstream"] = *upstream
-		}
-	})
-	cfg, err := config.Load(overrides, "", "")
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "odda mcp: unexpected arguments: %v\n", fs.Args())
+		return 2
+	}
+	cfg, err := config.Load("", "")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		return 2

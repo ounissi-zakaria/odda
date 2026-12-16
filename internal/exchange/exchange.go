@@ -18,6 +18,7 @@ type Exchange struct {
 	ServerAddr string
 	Err        error
 	WS         bool
+	Ignored    bool
 	FlowID     string
 	StartTime  time.Time
 }
