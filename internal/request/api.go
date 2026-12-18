@@ -1,6 +1,6 @@
 package request
 
-// See ADR-0019, ADR-0020, ADR-0061.
+// See ADR-0019, ADR-0020, ADR-0061, ADR-0067.
 
 import (
 	"encoding/json"
@@ -17,6 +17,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
@@ -24,6 +25,7 @@ type SendOptions struct {
 	FixContentLength bool
 	Timeout          float64
 	Insecure         bool
+	Upstream         string
 	WS               *ws.Registry
 }
 
@@ -231,15 +233,19 @@ func writeError(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMeta,
 	return recordMap(rec, err)
 }
 
-func sendLoaded(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool) (*RawResponse, *websocket.Conn, error) {
+func sendLoaded(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool, proxy *up.Upstream) (*RawResponse, *websocket.Conn, error) {
 	if req.isH2 {
-		raw, err := sendH2(req.meta.Host, req.meta.Port, req.meta.Scheme, req.parsed, deadline, insecure)
+		raw, err := sendH2(req.meta.Host, req.meta.Port, req.meta.Scheme, req.parsed, deadline, insecure, proxy)
 		return raw, nil, err
 	}
-	return sendH1(req, deadline, insecure, allowWSUpgrade)
+	return sendH1(req, deadline, insecure, allowWSUpgrade, proxy)
 }
 
 func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, error) {
+	proxy, err := up.Parse(opts.Upstream)
+	if err != nil {
+		return nil, err
+	}
 	req, err := loadRequest(w, name, opts.FixContentLength)
 	if err != nil {
 		return nil, err
@@ -249,7 +255,7 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 		return nil, err
 	}
 	start := time.Now()
-	raw, wsConn, sendErr := sendLoaded(req, start.Add(seconds(opts.Timeout)), opts.Insecure, opts.WS != nil)
+	raw, wsConn, sendErr := sendLoaded(req, start.Add(seconds(opts.Timeout)), opts.Insecure, opts.WS != nil, proxy)
 	if sendErr != nil {
 		return writeError(w, pw[0].flowID, req.rmeta, errnoRepr(sendErr))
 	}
@@ -268,6 +274,10 @@ func Send(w *flowstore.Writer, name string, opts SendOptions) (map[string]any, e
 
 // See ADR-0019.
 func SendMultiName(w *flowstore.Writer, names []string, opts SendOptions, pipelining bool) ([]any, error) {
+	proxy, err := up.Parse(opts.Upstream)
+	if err != nil {
+		return nil, err
+	}
 	if opts.FixContentLength {
 		return nil, errs.Param("%s", "fix_content_length mutates request bytes and would overwrite the intentionally-wrong Content-Length that smuggling payloads depend on; send each request separately with fix_content_length or omit it for multi-name send")
 	}
@@ -309,7 +319,7 @@ func SendMultiName(w *flowstore.Writer, names []string, opts SendOptions, pipeli
 		for i, r := range loaded {
 			parsed[i] = r.parsed
 		}
-		raws, cerr := sendH2Concurrent(first.meta.Host, first.meta.Port, first.meta.Scheme, parsed, deadline, opts.Insecure)
+		raws, cerr := sendH2Concurrent(first.meta.Host, first.meta.Port, first.meta.Scheme, parsed, deadline, opts.Insecure, proxy)
 		if cerr != nil {
 			var cce *concurrentConnError
 			if !errors.As(cerr, &cce) {
@@ -322,7 +332,7 @@ func SendMultiName(w *flowstore.Writer, names []string, opts SendOptions, pipeli
 	for i, r := range loaded {
 		items[i] = pipelineItem{bytes: r.bytes, parsed: r.parsed}
 	}
-	raws, perr := sendH1Pipeline(first.meta.Host, first.meta.Port, first.meta.Scheme, items, deadline, opts.Insecure, pipelining)
+	raws, perr := sendH1Pipeline(first.meta.Host, first.meta.Port, first.meta.Scheme, items, deadline, opts.Insecure, pipelining, proxy)
 	if perr != nil {
 		var pe *pipelineError
 		if errors.As(perr, &pe) {
@@ -387,6 +397,10 @@ func writeConcurrentResults(w *flowstore.Writer, pw []prewritten, results []conc
 
 // See ADR-0020.
 func SendRepeat(w *flowstore.Writer, name string, repeat int, opts SendOptions) ([]any, error) {
+	proxy, err := up.Parse(opts.Upstream)
+	if err != nil {
+		return nil, err
+	}
 	if repeat < 2 {
 		return nil, errs.Param("repeat must be >= 2 (got %d); for a single request use `request_send` with one name and no repeat", repeat)
 	}
@@ -411,7 +425,7 @@ func SendRepeat(w *flowstore.Writer, name string, repeat int, opts SendOptions) 
 		for i := range parsed {
 			parsed[i] = req.parsed
 		}
-		results, cerr = sendH2Concurrent(req.meta.Host, req.meta.Port, req.meta.Scheme, parsed, deadline, opts.Insecure)
+		results, cerr = sendH2Concurrent(req.meta.Host, req.meta.Port, req.meta.Scheme, parsed, deadline, opts.Insecure, proxy)
 		if cerr != nil {
 			var cce *concurrentConnError
 			if !errors.As(cerr, &cce) {
@@ -423,7 +437,7 @@ func SendRepeat(w *flowstore.Writer, name string, repeat int, opts SendOptions) 
 		for i := range items {
 			items[i] = pipelineItem{bytes: req.bytes, parsed: req.parsed}
 		}
-		results = sendH1Parallel(req.meta.Host, req.meta.Port, req.meta.Scheme, items, deadline, opts.Insecure)
+		results = sendH1Parallel(req.meta.Host, req.meta.Port, req.meta.Scheme, items, deadline, opts.Insecure, proxy)
 	}
 	return writeConcurrentResults(w, pw, results, start)
 }

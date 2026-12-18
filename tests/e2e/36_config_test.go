@@ -257,7 +257,7 @@ func TestConfigSetLiveSessionAndValidation(t *testing.T) {
 	if err := h.CallErr("config_set", map[string]any{}); !strings.Contains(err, "at least one config key") {
 		t.Fatalf("empty config_set = %q", err)
 	}
-	if err := h.CallErr("config_set", map[string]any{"max_browsers": 5, "upstream": "socks5://127.0.0.1:1080"}); !strings.Contains(err, "unsupported upstream proxy scheme") {
+	if err := h.CallErr("config_set", map[string]any{"max_browsers": 5, "upstream": "socks4://127.0.0.1:1080"}); !strings.Contains(err, "unsupported upstream proxy scheme") {
 		t.Fatalf("bad batch = %q", err)
 	}
 	if got := asMap(h.Call("config_get", map[string]any{})); asInt(got["max_browsers"]) != 1 {

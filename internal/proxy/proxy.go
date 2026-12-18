@@ -17,6 +17,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
 	"github.com/ounissi-zakaria/odda/internal/proxyscript"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
@@ -54,7 +55,7 @@ type Proxy struct {
 	ambient     *listener
 	listeners   map[string]*listener
 	conns       map[*clientConn]struct{}
-	up          *upstream
+	up          *up.Upstream
 	insecure    bool
 	ignoreHosts []string
 	netGen      uint64
@@ -148,7 +149,7 @@ func (p *Proxy) acceptLoop(l *listener) {
 func (p *Proxy) logf(format string, args ...any) { p.log.Printf(format, args...) }
 
 type netConfig struct {
-	up       *upstream
+	up       *up.Upstream
 	insecure bool
 	gen      uint64
 }
@@ -268,7 +269,7 @@ func (p *Proxy) ApplyNetworkConfig(insecure bool, rawUpstream string) (int, bool
 	}
 	prevRaw := ""
 	if p.up != nil {
-		prevRaw = p.up.raw
+		prevRaw = p.up.Raw
 	}
 	upstreamChanged := prevRaw != rawUpstream
 	insecureChanged := p.insecure != insecure
@@ -303,7 +304,7 @@ func (p *Proxy) Upstream() string {
 	if nc.up == nil {
 		return ""
 	}
-	return nc.up.raw
+	return nc.up.Raw
 }
 
 func (p *Proxy) Insecure() bool { return p.isInsecure() }

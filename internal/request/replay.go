@@ -1,24 +1,21 @@
 package request
 
-// See ADR-0020.
+// See ADR-0020, ADR-0067.
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/tls"
 	"errors"
 	"net"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/chrometls"
-	"github.com/ounissi-zakaria/odda/internal/config"
-	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 const defaultReplayTimeout = 15 * time.Second
@@ -49,15 +46,9 @@ type replayConn struct {
 	h2   *h2Conn
 }
 
-type upstreamProxy struct {
-	addr string
-	tls  bool
-	auth string
-}
-
 type ReplayClient struct {
 	opts     ReplayOptions
-	proxy    *upstreamProxy
+	proxy    *up.Upstream
 	proxyErr error
 	mu       sync.Mutex
 	idle     map[targetKey][]*replayConn
@@ -72,27 +63,13 @@ func NewReplayClient(o ReplayOptions) *ReplayClient {
 	if o.ProxyURL == "" {
 		return c
 	}
-	u, err := url.Parse(o.ProxyURL)
-	switch {
-	case err != nil:
-		c.proxyErr = errs.Param("bad proxy URL: %s", err)
-	case u.Scheme != "http" && u.Scheme != "https":
-		c.proxyErr = errs.Param("unsupported proxy scheme: %s", u.Scheme)
-	default:
-		c.proxy = &upstreamProxy{tls: u.Scheme == "https", addr: canonicalAddr(u.Hostname(), u.Port(), u.Scheme), auth: config.UpstreamBasicAuth(u)}
+	u, err := up.Parse(o.ProxyURL)
+	if err != nil {
+		c.proxyErr = err
+		return c
 	}
+	c.proxy = u
 	return c
-}
-
-func canonicalAddr(host string, port string, scheme string) string {
-	if port == "" {
-		if scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	return net.JoinHostPort(host, port)
 }
 
 func targetPort(t Target) int {
@@ -119,8 +96,8 @@ func (c *ReplayClient) Send(ctx context.Context, t Target, raw []byte) (*httpx.R
 	if err != nil {
 		return nil, nil, err
 	}
-	if c.proxy != nil && t.Scheme != "https" {
-		raw = absoluteForm(raw, t, c.proxy.auth)
+	if c.proxy.UsesHTTPForwarding() && t.Scheme != "https" {
+		raw = absoluteForm(raw, t, c.proxy.AuthHeader)
 	}
 	deadline := time.Now().Add(c.opts.Timeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
@@ -325,7 +302,7 @@ func (c *ReplayClient) connect(ctx context.Context, t Target) (*replayConn, erro
 		if t.IsH2 {
 			alpn = alpnH2
 		}
-		tc, negotiated, err := dialTLS(ctx, host, port, c.opts.Insecure, alpn)
+		tc, negotiated, err := dialTLS(ctx, host, port, c.opts.Insecure, alpn, nil)
 		if err != nil {
 			return nil, dialError(err)
 		}
@@ -359,33 +336,24 @@ func wrapReplayConn(conn net.Conn, isH2 bool) (*replayConn, error) {
 }
 
 func (c *ReplayClient) connectViaProxy(ctx context.Context, t Target) (*replayConn, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", c.proxy.addr)
-	if err != nil {
-		return nil, dialError(err)
-	}
-	if c.proxy.tls {
-		tc := tls.Client(conn, &tls.Config{ServerName: hostOf(c.proxy.addr), InsecureSkipVerify: c.opts.Insecure})
-		if err := tc.HandshakeContext(ctx); err != nil {
-			conn.Close()
+	host, port := t.Host, targetPort(t)
+	var conn net.Conn
+	var err error
+	if !c.proxy.UsesHTTPForwarding() || t.Scheme == "https" || t.IsH2 {
+		conn, err = up.DialTunnel(ctx, c.proxy, c.opts.Timeout, c.opts.Timeout, c.opts.Insecure, host, port)
+		if err != nil {
+			var rejected *up.RejectedError
+			if errors.As(err, &rejected) {
+				return nil, err
+			}
 			return nil, dialError(err)
 		}
-		conn = tc
-	}
-	host, port := t.Host, targetPort(t)
-	if t.Scheme == "https" || t.IsH2 {
-		tunnel, err := c.connectTunnel(ctx, conn, host, port)
-		if err != nil {
-			conn.Close()
-			return nil, err
-		}
-		conn = tunnel
 		if t.Scheme == "https" {
 			alpn := alpnH1
 			if t.IsH2 {
 				alpn = alpnH2
 			}
-			tc, negotiated, err := chrometls.Handshake(ctx, tunnel, host, []string{alpn}, c.opts.Insecure)
+			tc, negotiated, err := chrometls.Handshake(ctx, conn, host, []string{alpn}, c.opts.Insecure)
 			if err != nil {
 				conn.Close()
 				return nil, dialError(err)
@@ -396,47 +364,13 @@ func (c *ReplayClient) connectViaProxy(ctx context.Context, t Target) (*replayCo
 			}
 			conn = tc
 		}
+		return wrapReplayConn(conn, t.IsH2)
+	}
+	conn, err = c.proxy.DialProxy(ctx, c.opts.Timeout, c.opts.Timeout, c.opts.Insecure)
+	if err != nil {
+		return nil, dialError(err)
 	}
 	return wrapReplayConn(conn, t.IsH2)
-}
-
-func (c *ReplayClient) connectTunnel(ctx context.Context, conn net.Conn, host string, port int) (net.Conn, error) {
-	stop := arm(conn, ctx, time.Now().Add(c.opts.Timeout))
-	defer stop()
-	target := httpx.JoinHostPort(host, port)
-	req := "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n"
-	if c.proxy.auth != "" {
-		req += "Proxy-Authorization: " + c.proxy.auth + "\r\n"
-	}
-	req += "\r\n"
-	if _, err := conn.Write([]byte(req)); err != nil {
-		return nil, err
-	}
-	br := bufio.NewReaderSize(conn, readChunk)
-	head, err := httpx.ReadHead(br, maxHeaderBytes)
-	if err != nil {
-		return nil, err
-	}
-	first, _, _ := httpx.ParseHead(head)
-	parts := strings.SplitN(first, " ", 3)
-	if len(parts) < 2 || !strings.HasPrefix(parts[1], "2") {
-		return nil, errors.New("proxy CONNECT failed: " + first)
-	}
-	return bufferedConn{Conn: conn, br: br}, nil
-}
-
-type bufferedConn struct {
-	net.Conn
-	br *bufio.Reader
-}
-
-func (b bufferedConn) Read(p []byte) (int, error) { return b.br.Read(p) }
-
-func hostOf(addr string) string {
-	if h, _, err := net.SplitHostPort(addr); err == nil {
-		return h
-	}
-	return addr
 }
 
 func absoluteForm(raw []byte, t Target, auth string) []byte {

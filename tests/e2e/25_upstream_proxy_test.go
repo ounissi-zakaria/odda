@@ -1,6 +1,6 @@
 package e2e
 
-// See ADR-0063.
+// See ADR-0063, ADR-0067.
 
 import (
 	"encoding/json"
@@ -67,12 +67,16 @@ func TestUpstreamStateInitiallyDirect(t *testing.T) {
 	}
 }
 
-func TestUpstreamSetRejectsSocksAndSchemeless(t *testing.T) {
+func TestUpstreamSetRejectsUnsupportedSchemesAndMissingPort(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	err := h.CallErr("config_set", map[string]any{"upstream": "socks5://127.0.0.1:1080"})
-	if !strings.Contains(err, "http") || !strings.Contains(err, "https") {
-		t.Fatalf("socks: %q", err)
+	err := h.CallErr("config_set", map[string]any{"upstream": "socks4://127.0.0.1:1080"})
+	if !strings.Contains(err, "unsupported upstream proxy scheme") {
+		t.Fatalf("socks4: %q", err)
+	}
+	err = h.CallErr("config_set", map[string]any{"upstream": "socks5://127.0.0.1"})
+	if !strings.Contains(err, "explicit port") {
+		t.Fatalf("socks5 missing port: %q", err)
 	}
 	err = h.CallErr("config_set", map[string]any{"upstream": "127.0.0.1:3128"})
 	if !strings.Contains(err, "scheme") {
@@ -412,5 +416,182 @@ func TestFASGuessInsecureDefaultAndOverrides(t *testing.T) {
 	}
 	if err := h.CallErr("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}, "insecure": false}); err == "" {
 		t.Fatal("fas_guess explicit insecure=false override succeeded against self-signed origin")
+	}
+}
+
+type socks5LogEntry struct {
+	Kind   string `json:"kind"`
+	Atyp   string `json:"atyp"`
+	Target string `json:"target"`
+}
+
+func socks5Log(t *testing.T, logPath string) []socks5LogEntry {
+	t.Helper()
+	if _, err := os.Stat(logPath); err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []socks5LogEntry
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var e socks5LogEntry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("socks5 log line %q: %v", line, err)
+		}
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+func socks5Has(entries []socks5LogEntry, kind, atyp, target string) bool {
+	for _, e := range entries {
+		if e.Kind == kind && (atyp == "" || e.Atyp == atyp) && (target == "" || e.Target == target) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSOCKS5UpstreamBrowserHTTPHTTPSAuthAndClear(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	site := e2efix.FixtureSite(t, []string{"index.html"}, "socks5-http-body")
+	dyn := e2efix.DynServer(t)
+	logPath := filepath.Join(t.TempDir(), "socks5.jsonl")
+	sp := e2efix.SOCKS5Proxy(t, e2efix.SOCKS5Options{
+		LogPath:     logPath,
+		RequireAuth: "me:secret",
+		Resolve:     map[string]string{"remote-only.test": "127.0.0.1"},
+	})
+	baseURL := "socks5://127.0.0.1:" + strconv.Itoa(sp.Port)
+	proxy := h.ProxyURL()
+
+	upstreamSet(h, baseURL, "")
+	if out := curlStatus(t, "http://remote-only.test:"+strconv.Itoa(site.Port)+"/?marker=socks5-noauth", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "502" {
+		t.Fatalf("unauthenticated socks5 got %q", out)
+	}
+	if !socks5Has(socks5Log(t, logPath), "reject", "", "") {
+		t.Fatalf("socks5 proxy logged no reject: %v", socks5Log(t, logPath))
+	}
+
+	r := upstreamSet(h, baseURL, "me:secret")
+	if r["upstream"] != "socks5://me:xxxxx@127.0.0.1:"+strconv.Itoa(sp.Port) {
+		t.Fatalf("redacted socks5 upstream = %v", r)
+	}
+	if out := curlStatus(t, "http://remote-only.test:"+strconv.Itoa(site.Port)+site.Path+"/?marker=socks5-http-ok", proxy, "-w", "%{http_code}"); !strings.HasSuffix(out, "200") || !strings.Contains(out, "socks5-http-body") {
+		t.Fatalf("socks5 plain http curl = %q", out)
+	}
+	h.WaitFlow("socks5-http-ok")
+
+	bid, tid := h.OpenBrowser()
+	h.Navigate(bid, tid, "https://remote-only.test:"+strconv.Itoa(dyn.Port)+"/?body=socks5-browser-https")
+	h.WaitFlow("socks5-browser-https")
+
+	r = upstreamSet(h, "socks5h://127.0.0.1:"+strconv.Itoa(sp.Port), "me:secret")
+	if r["upstream"] != "socks5h://me:xxxxx@127.0.0.1:"+strconv.Itoa(sp.Port) {
+		t.Fatalf("redacted socks5h upstream = %v", r)
+	}
+	h.Navigate(bid, tid, "https://remote-only.test:"+strconv.Itoa(dyn.Port)+"/?body=socks5h-browser-https")
+	h.WaitFlow("socks5h-browser-https")
+
+	entries := socks5Log(t, logPath)
+	if !socks5Has(entries, "connect", "fqdn", "remote-only.test:"+strconv.Itoa(site.Port)) {
+		t.Fatalf("socks5 log missing plain http fqdn connect: %v", entries)
+	}
+	if !socks5Has(entries, "connect", "fqdn", "remote-only.test:"+strconv.Itoa(dyn.Port)) {
+		t.Fatalf("socks5 log missing https fqdn connect: %v", entries)
+	}
+
+	beforeClear := len(entries)
+	h.Call("config_set", map[string]any{"upstream": ""})
+	if out := curlStatus(t, site.Base()+"/?marker=socks5-cleared", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
+		t.Fatalf("direct after clear got %q", out)
+	}
+	if after := len(socks5Log(t, logPath)); after != beforeClear {
+		t.Fatalf("socks5 still saw traffic after clear: before=%d after=%d", beforeClear, after)
+	}
+	h.Call("browser_close", map[string]any{"browser_id": bid})
+}
+
+func TestSOCKS5AndHTTPUpstreamFASGuessAndRequestSend(t *testing.T) {
+	t.Parallel()
+	h := Start(t)
+	site := e2efix.FixtureSite(t, []string{"index.html"}, "req-socks5-site")
+	dyn := e2efix.DynServer(t)
+	socksLogPath := filepath.Join(t.TempDir(), "socks5.jsonl")
+	sp := e2efix.SOCKS5Proxy(t, e2efix.SOCKS5Options{
+		LogPath:     socksLogPath,
+		RequireAuth: "me:secret",
+		Resolve:     map[string]string{"pivot-only.test": "127.0.0.1"},
+	})
+	upstreamSet(h, "socks5://127.0.0.1:"+strconv.Itoa(sp.Port), "me:secret")
+
+	if out := curlStatus(t, "https://pivot-only.test:"+strconv.Itoa(dyn.Port)+"/?body=fas-socks5-seed", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
+		t.Fatalf("seed curl over socks5 got %q", out)
+	}
+	seedRec := h.WaitFlow("fas-socks5-seed")
+	wordlist := filepath.Join(t.TempDir(), "wl.txt")
+	if err := os.WriteFile(wordlist, []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fasRes := asMap(h.Call("fas_guess", map[string]any{
+		"flow_id":   asStr(seedRec["id"]),
+		"where":     "url",
+		"wordlists": []string{wordlist},
+	}))
+	if asInt(fasRes["requests_sent"]) < 2 {
+		t.Fatalf("fas_guess over socks5 = %v", fasRes)
+	}
+	runs, err := os.ReadFile(filepath.Join(h.DataDir, "fas", "runs.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(runs), "secret") {
+		t.Fatalf("runs.jsonl leaked socks5 secret: %s", runs)
+	}
+
+	h.Call("request_new", map[string]any{"name": "s5http", "host": "pivot-only.test", "protocol": "http", "port": site.Port})
+	if err := os.WriteFile(filepath.Join(h.DataDir, "requests", "s5http", "request"), []byte("GET / HTTP/1.1\r\nHost: pivot-only.test\r\nConnection: close\r\n\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sent := asMap(h.Call("request_send", map[string]any{"name": "s5http"}))
+	if asInt(sent["status_code"]) != 200 {
+		t.Fatalf("request_send plain HTTP over socks5 = %v", sent)
+	}
+	if !socks5Has(socks5Log(t, socksLogPath), "connect", "fqdn", "pivot-only.test:"+strconv.Itoa(site.Port)) {
+		t.Fatalf("request_send plain HTTP did not traverse socks5 with fqdn: %v", socks5Log(t, socksLogPath))
+	}
+
+	fpLogPath := filepath.Join(t.TempDir(), "fp.jsonl")
+	fp := e2efix.ForwardProxy(t, fpLogPath, "me:pass")
+	upstreamSet(h, "http://127.0.0.1:"+strconv.Itoa(fp.Port), "me:pass")
+	h.Call("request_new", map[string]any{"name": "fphttp", "host": "127.0.0.1", "protocol": "http", "port": site.Port})
+	if err := os.WriteFile(filepath.Join(h.DataDir, "requests", "fphttp", "request"), []byte("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sentFP := asMap(h.Call("request_send", map[string]any{"name": "fphttp"}))
+	if asInt(sentFP["status_code"]) != 200 {
+		t.Fatalf("request_send plain HTTP over HTTP CONNECT = %v", sentFP)
+	}
+	wantConnect := "CONNECT 127.0.0.1:" + strconv.Itoa(site.Port)
+	var sawConnect bool
+	for _, e := range upstreamLog(t, fpLogPath) {
+		if e.Kind == "connect" && strings.Contains(e.Line, wantConnect) {
+			sawConnect = true
+		}
+	}
+	if !sawConnect {
+		t.Fatalf("request_send did not tunnel plain HTTP via CONNECT: %v", upstreamLog(t, fpLogPath))
+	}
+
+	upstreamSet(h, "http://127.0.0.1:"+strconv.Itoa(fp.Port), "")
+	sentRejected := asMap(h.Call("request_send", map[string]any{"name": "fphttp"}))
+	if sentRejected["status_code"] != nil || !strings.Contains(asStr(sentRejected["error"]), "407") {
+		t.Fatalf("rejected HTTP CONNECT should record error flow without bypass: %v", sentRejected)
 	}
 }

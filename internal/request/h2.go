@@ -15,6 +15,8 @@ import (
 
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
+
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 const clientPreface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
@@ -242,8 +244,8 @@ func (c *h2Conn) step() ([]frameEvent, error) {
 	return events, nil
 }
 
-func sendH2(host string, port int, scheme string, pr *ParsedRequest, deadline time.Time, insecure bool) (*RawResponse, error) {
-	conn, err := openH2(host, port, deadline, insecure)
+func sendH2(host string, port int, scheme string, pr *ParsedRequest, deadline time.Time, insecure bool, proxy *up.Upstream) (*RawResponse, error) {
+	conn, err := openH2(host, port, deadline, insecure, proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -307,8 +309,8 @@ read:
 }
 
 // See ADR-0020.
-func sendH2Concurrent(host string, port int, scheme string, prs []*ParsedRequest, deadline time.Time, insecure bool) ([]concurrentResult, error) {
-	conn, err := openH2(host, port, deadline, insecure)
+func sendH2Concurrent(host string, port int, scheme string, prs []*ParsedRequest, deadline time.Time, insecure bool, proxy *up.Upstream) ([]concurrentResult, error) {
+	conn, err := openH2(host, port, deadline, insecure, proxy)
 	if err != nil {
 		return nil, err
 	}

@@ -17,7 +17,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/paths"
 )
 
-// See ADR-0062, ADR-0063, ADR-0066.
+// See ADR-0062, ADR-0063, ADR-0066, ADR-0067.
 
 type Config struct {
 	MaxBrowsers         int
@@ -158,20 +158,45 @@ func MatchIgnoreHost(patterns []string, host string) bool {
 	return false
 }
 
+func IsSOCKS5Scheme(scheme string) bool {
+	s := strings.ToLower(scheme)
+	return s == "socks5" || s == "socks5h"
+}
+
 func ParseUpstream(raw string) (*url.URL, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	if !strings.Contains(raw, "://") {
-		return nil, fmt.Errorf("upstream URL %s must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)", repr(raw))
+		return nil, fmt.Errorf("upstream URL %s must include a scheme: supported schemes are http://, https://, socks5://, and socks5h://", repr(raw))
 	}
 	scheme := strings.ToLower(strings.SplitN(raw, "://", 2)[0])
-	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("unsupported upstream proxy scheme %s: only http:// and https:// upstreams are supported (no SOCKS)", repr(scheme))
+	if scheme != "http" && scheme != "https" && !IsSOCKS5Scheme(scheme) {
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %s: supported schemes are http://, https://, socks5://, and socks5h://", repr(scheme))
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Hostname() == "" {
-		return nil, fmt.Errorf("invalid upstream proxy URL %s", repr(raw))
+		return nil, fmt.Errorf("invalid upstream proxy URL %s", repr(RedactUpstream(raw)))
+	}
+	if IsSOCKS5Scheme(scheme) {
+		portStr := u.Port()
+		if portStr == "" {
+			return nil, fmt.Errorf("SOCKS5 upstream URL %s must include an explicit port (e.g. socks5://127.0.0.1:1080)", repr(u.Redacted()))
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid upstream proxy port %s in %s (must be 1-65535)", repr(portStr), repr(u.Redacted()))
+		}
+		if u.User != nil {
+			user := u.User.Username()
+			pass, _ := u.User.Password()
+			if len(user) == 0 {
+				return nil, fmt.Errorf("SOCKS5 upstream credentials in %s must include a non-empty username", repr(u.Redacted()))
+			}
+			if len(user) > 255 || len(pass) > 255 {
+				return nil, fmt.Errorf("SOCKS5 upstream username and password must each be at most 255 bytes")
+			}
+		}
 	}
 	return u, nil
 }
@@ -181,10 +206,34 @@ func RedactUpstream(raw string) string {
 		return ""
 	}
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err == nil {
+		if u.User == nil {
+			return raw
+		}
+		return u.Redacted()
+	}
+	schemeEnd := strings.Index(raw, "://")
+	if schemeEnd < 0 {
 		return raw
 	}
-	return u.Redacted()
+	rest := raw[schemeEnd+3:]
+	authEnd := strings.IndexAny(rest, "/?#")
+	authority := rest
+	suffix := ""
+	if authEnd >= 0 {
+		authority = rest[:authEnd]
+		suffix = rest[authEnd:]
+	}
+	at := strings.LastIndexByte(authority, '@')
+	if at < 0 {
+		return raw
+	}
+	userinfo := authority[:at]
+	host := authority[at+1:]
+	if colon := strings.IndexByte(userinfo, ':'); colon >= 0 {
+		userinfo = userinfo[:colon] + ":xxxxx"
+	}
+	return raw[:schemeEnd+3] + userinfo + "@" + host + suffix
 }
 
 func UpstreamBasicAuth(u *url.URL) string {

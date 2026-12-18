@@ -95,7 +95,7 @@ TOML files are read at session boot; an unknown key or invalid value fails boot 
 | `stale_browser_timeout` | `0` (off) | Seconds without a tool call targeting a browser before odda auto-closes it — closed records stay reopenable, and read-only calls (`browser_list`, unfiltered `tabs_list`) don't count as targeting |
 | `vnc_bind` | `127.0.0.1` | IP address the per-browser noVNC endpoints bind (raw VNC ports stay loopback-only) |
 | `insecure` | `false` | Skip TLS certificate verification on origin and HTTPS upstream handshakes, and default `request_send` / `fas_guess` to insecure (overridable per call) |
-| `upstream` | `""` (direct) | Chained upstream HTTP(S) proxy URL (`http://[user:pass@]host:port` or `https://...`) used by the proxy and `fas_guess`; empty restores direct egress; credentials are redacted in `config_get` / `config_set` |
+| `upstream` | `""` (direct) | Chained upstream proxy URL (`http://`, `https://`, `socks5://`, or `socks5h://`, with optional `user:pass@`; SOCKS5 requires an explicit port and resolves DNS remotely) used by the proxy, `fas_guess`, and `request_send`; empty restores direct egress; credentials are redacted in `config_get` / `config_set` |
 | `ignore_hosts` | `[]` | Exact hosts (`data.winudf.com`) or leading subdomain wildcards (`*.gvt1.com`, subdomains only) passed straight through the proxy without MITM, capture, proxy-scripts, scanner, or FAS |
 
 Example `config.toml`:

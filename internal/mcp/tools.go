@@ -432,7 +432,7 @@ func registerTools(s *mcp.Server, st *State) {
 		}
 		return request.New(st.Writer, in.Name, in.Host, protocol, in.Port, lt, flag(in.Force))
 	})
-	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow (an HTTP/1.1 101\nWebSocket upgrade stays open as a live WebSocket under that\nflow id); names (two or more) → one connection, in order\n(HTTP/1.1 sequential keep-alive, or pipelining for\nsend-all-then-read-all; HTTP/2 concurrent streams); repeat >= 2\nwith one name → N concurrent copies. Errors are recorded as\nerror flows, not tool errors. Requests dial direct from this\nmachine, never through odda's proxy.\n", func(in struct {
+	add(s, "request_send", "Send editable request(s) and record each response as a flow.\n\nArity selects the mode: one name → one flow (an HTTP/1.1 101\nWebSocket upgrade stays open as a live WebSocket under that\nflow id); names (two or more) → one connection, in order\n(HTTP/1.1 sequential keep-alive, or pipelining for\nsend-all-then-read-all; HTTP/2 concurrent streams); repeat >= 2\nwith one name → N concurrent copies. Errors are recorded as\nerror flows, not tool errors. Requests bypass odda's capture\nproxy, dialing direct or tunneling through the configured\nsession upstream when set.\n", func(in struct {
 		Name             *string   `json:"name,omitempty"`
 		Names            *[]string `json:"names,omitempty"`
 		Repeat           *int      `json:"repeat,omitempty"`
@@ -445,7 +445,8 @@ func registerTools(s *mcp.Server, st *State) {
 		if in.Timeout != nil {
 			timeout = *in.Timeout
 		}
-		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flagOr(in.Insecure, st.GetConfig().Insecure), WS: st.WS}
+		cfg := st.GetConfig()
+		opts := request.SendOptions{FixContentLength: flag(in.FixContentLength), Timeout: timeout, Insecure: flagOr(in.Insecure, cfg.Insecure), Upstream: cfg.Upstream, WS: st.WS}
 		if in.Repeat != nil && in.Names != nil {
 			return nil, toolError("repeat is single-name only; use repeat with one name, or names (multi-name) without repeat (the combo is ambiguous)")
 		}

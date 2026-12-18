@@ -1261,3 +1261,85 @@ func TestConnectBudgetExhaustedBeforeDial(t *testing.T) {
 		t.Fatalf("second record %v", b)
 	}
 }
+
+func TestSendThroughSOCKS5AndHTTPUpstreamTunnels(t *testing.T) {
+	plain := plainRecordingServer(t)
+	h2 := tlsRecordingServer(t, alpnH2)
+	socksLog := filepath.Join(t.TempDir(), "socks5.jsonl")
+	sp := testfix.SOCKS5Proxy(t, testfix.SOCKS5Options{
+		LogPath:     socksLog,
+		RequireAuth: "me:s3cr3t",
+		Resolve:     map[string]string{"pivot-only.test": "127.0.0.1"},
+	})
+	socksURL := fmt.Sprintf("socks5://me:s3cr3t@127.0.0.1:%d", sp.Port)
+
+	w := newWriter(t)
+	New(w, "plain", "pivot-only.test", "http", &plain.port, []byte("\r\n"), false)
+	writeRequest(t, w, "plain", []byte("GET /p?body=req-socks5-h1 HTTP/1.1\r\nHost: pivot-only.test\r\nConnection: close\r\n\r\n"))
+	sc, err := Send(w, "plain", SendOptions{Timeout: 10, Upstream: socksURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc["status_code"] != 200 || string(bodyOf(t, w, sc)) != "req-socks5-h1" {
+		t.Fatalf("plain H1 via socks5: %v", sc)
+	}
+
+	New(w, "pipe1", "pivot-only.test", "http", &plain.port, []byte("\r\n"), false)
+	writeRequest(t, w, "pipe1", []byte("GET /p?body=pipe-one HTTP/1.1\r\nHost: pivot-only.test\r\n\r\n"))
+	New(w, "pipe2", "pivot-only.test", "http", &plain.port, []byte("\r\n"), false)
+	writeRequest(t, w, "pipe2", []byte("GET /p?body=pipe-two HTTP/1.1\r\nHost: pivot-only.test\r\nConnection: close\r\n\r\n"))
+	recs, err := SendMultiName(w, []string{"pipe1", "pipe2"}, SendOptions{Timeout: 10, Upstream: socksURL}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(bodyOf(t, w, rec(t, recs[0]))) != "pipe-one" || string(bodyOf(t, w, rec(t, recs[1]))) != "pipe-two" {
+		t.Fatalf("H1 pipeline via socks5: %v", recs)
+	}
+
+	New(w, "h2req", "pivot-only.test", "https", &h2.port, []byte("\r\n"), false)
+	writeRequest(t, w, "h2req", []byte("GET /p?body=req-socks5-h2 HTTP/2\r\nHost: pivot-only.test\r\n\r\n"))
+	recs, err = SendRepeat(w, "h2req", 2, SendOptions{Insecure: true, Timeout: 10, Upstream: socksURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range recs {
+		if string(bodyOf(t, w, rec(t, r))) != "req-socks5-h2" {
+			t.Fatalf("H2 repeat[%d] via socks5: %v", i, r)
+		}
+	}
+
+	rawLog, err := os.ReadFile(socksLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawLog), `"atyp": "fqdn"`) || !strings.Contains(string(rawLog), fmt.Sprintf("pivot-only.test:%d", plain.port)) {
+		t.Fatalf("socks5 log missing remote fqdn: %s", string(rawLog))
+	}
+
+	fpLog := filepath.Join(t.TempDir(), "fp.jsonl")
+	fp := testfix.ForwardProxy(t, fpLog, "me:pass")
+	New(w, "fpplain", "127.0.0.1", "http", &plain.port, []byte("\r\n"), false)
+	writeRequest(t, w, "fpplain", []byte("GET /p?body=req-http-connect HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"))
+	sc, err = Send(w, "fpplain", SendOptions{Timeout: 10, Upstream: fmt.Sprintf("http://me:pass@127.0.0.1:%d", fp.Port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc["status_code"] != 200 || string(bodyOf(t, w, sc)) != "req-http-connect" {
+		t.Fatalf("plain H1 via HTTP CONNECT upstream: %v", sc)
+	}
+	fpRaw, err := os.ReadFile(fpLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fpRaw), fmt.Sprintf(`"kind": "connect"`)) || !strings.Contains(string(fpRaw), fmt.Sprintf("CONNECT 127.0.0.1:%d HTTP/1.1", plain.port)) {
+		t.Fatalf("expected HTTP CONNECT tunnel for plain HTTP request_send, got: %s", string(fpRaw))
+	}
+
+	scBad, err := Send(w, "fpplain", SendOptions{Timeout: 10, Upstream: fmt.Sprintf("http://127.0.0.1:%d", fp.Port)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scBad["status_code"] != nil || !strings.Contains(str(t, scBad, "error"), "upstream proxy rejected CONNECT with status 407") {
+		t.Fatalf("rejected HTTP CONNECT should record error flow without bypass: %v", scBad)
+	}
+}

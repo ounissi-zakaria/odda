@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 var crlf = []byte("\r\n")
@@ -185,8 +186,8 @@ func writeErr(err error) error {
 	return errors.New(errnoRepr(err))
 }
 
-func sendH1(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool) (*RawResponse, *websocket.Conn, error) {
-	conn, err := openH1(req.meta.Host, req.meta.Port, req.meta.Scheme, deadline, insecure)
+func sendH1(req *loadedRequest, deadline time.Time, insecure, allowWSUpgrade bool, proxy *up.Upstream) (*RawResponse, *websocket.Conn, error) {
+	conn, err := openH1(req.meta.Host, req.meta.Port, req.meta.Scheme, deadline, insecure, proxy)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -230,8 +231,8 @@ func isBareBody(pr *ParsedRequest) bool {
 }
 
 // See ADR-0019.
-func sendH1Pipeline(host string, port int, scheme string, items []pipelineItem, deadline time.Time, insecure bool, pipelining bool) ([]*RawResponse, error) {
-	conn, err := openH1(host, port, scheme, deadline, insecure)
+func sendH1Pipeline(host string, port int, scheme string, items []pipelineItem, deadline time.Time, insecure bool, pipelining bool, proxy *up.Upstream) ([]*RawResponse, error) {
+	conn, err := openH1(host, port, scheme, deadline, insecure, proxy)
 	if err != nil {
 		return nil, err
 	}
@@ -266,8 +267,8 @@ func sendH1Pipeline(host string, port int, scheme string, items []pipelineItem, 
 }
 
 // See ADR-0020.
-func sendOneH1Parallel(host string, port int, scheme string, it pipelineItem, deadline time.Time, insecure bool) concurrentResult {
-	conn, err := openH1(host, port, scheme, deadline, insecure)
+func sendOneH1Parallel(host string, port int, scheme string, it pipelineItem, deadline time.Time, insecure bool, proxy *up.Upstream) concurrentResult {
+	conn, err := openH1(host, port, scheme, deadline, insecure, proxy)
 	if err != nil {
 		return &StreamError{Msg: "connect failed: " + err.Error()}
 	}
@@ -285,14 +286,14 @@ func sendOneH1Parallel(host string, port int, scheme string, it pipelineItem, de
 	return raw
 }
 
-func sendH1Parallel(host string, port int, scheme string, items []pipelineItem, deadline time.Time, insecure bool) []concurrentResult {
+func sendH1Parallel(host string, port int, scheme string, items []pipelineItem, deadline time.Time, insecure bool, proxy *up.Upstream) []concurrentResult {
 	results := make([]concurrentResult, len(items))
 	var wg sync.WaitGroup
 	for i, it := range items {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = sendOneH1Parallel(host, port, scheme, it, deadline, insecure)
+			results[i] = sendOneH1Parallel(host, port, scheme, it, deadline, insecure, proxy)
 		}()
 	}
 	wg.Wait()

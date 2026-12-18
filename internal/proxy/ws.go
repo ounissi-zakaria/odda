@@ -22,12 +22,13 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 const wsCompression = websocket.CompressionNoContextTakeover
 
 type wsTransport struct {
-	up         *upstream
+	up         *up.Upstream
 	insecure   bool
 	target     originTarget
 	resp       *httpx.Response

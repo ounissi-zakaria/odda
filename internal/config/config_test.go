@@ -48,7 +48,7 @@ func TestLoadPrecedenceAndValidation(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "must be a boolean, got 'yes'") {
 		t.Fatalf("err %v", err)
 	}
-	os.WriteFile(project, []byte("upstream = \"socks5://127.0.0.1:1080\"\n"), 0o644)
+	os.WriteFile(project, []byte("upstream = \"socks4://127.0.0.1:1080\"\n"), 0o644)
 	_, err = Load(global, project)
 	if err == nil || !strings.Contains(err.Error(), "unsupported upstream proxy scheme") {
 		t.Fatalf("err %v", err)
@@ -148,5 +148,56 @@ func TestIgnoreHostsValidationAndMatching(t *testing.T) {
 		if MatchIgnoreHost(patterns, miss) {
 			t.Fatalf("MatchIgnoreHost(%q) = true, want false", miss)
 		}
+	}
+}
+
+func TestParseUpstreamSOCKS5(t *testing.T) {
+	max255 := strings.Repeat("a", 255)
+	over256 := strings.Repeat("a", 256)
+	for _, valid := range []string{
+		"socks5://127.0.0.1:1080",
+		"socks5h://127.0.0.1:9050",
+		"SOCKS5://[::1]:1080",
+		"SOCKS5H://proxy.internal:1080",
+		"socks5://alice:secret@127.0.0.1:1080",
+		"socks5h://alice@127.0.0.1:1080",
+		"socks5://alice:@127.0.0.1:1080",
+		"socks5://" + max255 + ":" + max255 + "@127.0.0.1:1080",
+	} {
+		if _, err := ParseUpstream(valid); err != nil {
+			t.Fatalf("ParseUpstream(%q) failed: %v", valid, err)
+		}
+	}
+	if got := RedactUpstream("socks5://alice:secret@127.0.0.1:1080"); got != "socks5://alice:xxxxx@127.0.0.1:1080" {
+		t.Fatalf("RedactUpstream socks5 = %q", got)
+	}
+	if got := RedactUpstream("socks5h://alice@127.0.0.1:1080"); got != "socks5h://alice@127.0.0.1:1080" {
+		t.Fatalf("RedactUpstream socks5h user-only = %q", got)
+	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"socks4://127.0.0.1:1080", "unsupported upstream proxy scheme"},
+		{"socks4a://127.0.0.1:1080", "unsupported upstream proxy scheme"},
+		{"socks://127.0.0.1:1080", "unsupported upstream proxy scheme"},
+		{"ftp://127.0.0.1:21", "unsupported upstream proxy scheme"},
+		{"socks5://127.0.0.1", "explicit port"},
+		{"socks5h://proxy.internal", "explicit port"},
+		{"socks5://[::1]", "explicit port"},
+		{"socks5://127.0.0.1:0", "invalid"},
+		{"socks5://127.0.0.1:65536", "invalid"},
+		{"socks5://127.0.0.1:abc", "invalid"},
+		{"socks5://:secret@127.0.0.1:1080", "username"},
+		{"socks5://:@127.0.0.1:1080", "username"},
+		{"socks5://" + over256 + ":pass@127.0.0.1:1080", "255"},
+		{"socks5://user:" + over256 + "@127.0.0.1:1080", "255"},
+	} {
+		if _, err := ParseUpstream(tc.raw); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("ParseUpstream(%q) = %v, want substring %q", tc.raw, err, tc.want)
+		}
+	}
+	if _, err := ParseUpstream("socks5://alice:s3cr3t@127.0.0.1:abc"); err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "alice:xxxxx") {
+		t.Fatalf("malformed URL leaked password: %v", err)
 	}
 }

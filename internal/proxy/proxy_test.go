@@ -514,8 +514,9 @@ func TestHTTPSUpstreamTLSFollowsInsecure(t *testing.T) {
 func TestUpstreamValidationMessages(t *testing.T) {
 	rig := newRig(t, nil)
 	cases := []struct{ rawURL, want string }{
-		{"socks5://127.0.0.1:1080", "unsupported upstream proxy scheme 'socks5': only http:// and https:// upstreams are supported (no SOCKS)"},
-		{"127.0.0.1:3128", "upstream URL '127.0.0.1:3128' must include a scheme: only http:// and https:// upstreams are supported (no SOCKS)"},
+		{"socks4://127.0.0.1:1080", "unsupported upstream proxy scheme 'socks4': supported schemes are http://, https://, socks5://, and socks5h://"},
+		{"socks5://127.0.0.1", "SOCKS5 upstream URL 'socks5://127.0.0.1' must include an explicit port"},
+		{"127.0.0.1:3128", "upstream URL '127.0.0.1:3128' must include a scheme: supported schemes are http://, https://, socks5://, and socks5h://"},
 		{"http://127.0.0.1:abc", "invalid upstream proxy URL 'http://127.0.0.1:abc'"},
 		{"http://", "invalid upstream proxy URL 'http://'"},
 	}
@@ -2118,5 +2119,102 @@ func TestIgnoreHostsUpstreamPassthroughHalfClose(t *testing.T) {
 	}
 	if string(got) != "echo:halfclose-payload" {
 		t.Fatalf("half-close passthrough over upstream = %q, want %q", string(got), "echo:halfclose-payload")
+	}
+}
+
+func TestSOCKS5UpstreamHTTPHTTPSIgnoreHostsAndLiveSwitch(t *testing.T) {
+	plain := startPlainServer(t, echoHandler{})
+	dyn := testfix.DynServer(t)
+	plainPort := addrOf(t, plain.URL)
+	_, plainPortStr, _ := net.SplitHostPort(plainPort)
+
+	logPath := filepath.Join(t.TempDir(), "socks5.jsonl")
+	sp := testfix.SOCKS5Proxy(t, testfix.SOCKS5Options{
+		LogPath:     logPath,
+		RequireAuth: "me:s3cr3t",
+		Resolve:     map[string]string{"remote-only.test": "127.0.0.1", "ignored.test": "127.0.0.1"},
+	})
+	badURL := "socks5://me:wrong@127.0.0.1:" + strconv.Itoa(sp.Port)
+	socks5URL := "socks5://me:s3cr3t@127.0.0.1:" + strconv.Itoa(sp.Port)
+	socks5hURL := "socks5h://me:s3cr3t@127.0.0.1:" + strconv.Itoa(sp.Port)
+
+	rig := newRigWithOptions(t, Options{Insecure: true, Upstream: badURL, IgnoreHosts: []string{"ignored.test"}})
+	c := proxyClient(t, rig.p.URL(), false)
+
+	resp, body := get(t, c, "http://remote-only.test:"+plainPortStr+"/?marker=socks5-bad-auth")
+	if resp.StatusCode != 502 {
+		t.Fatalf("bad socks5 auth status = %d body %q", resp.StatusCode, body)
+	}
+	if rec := rig.lastRecord(); !rec.HasError() || !strings.Contains(*rec.Error, "authentication") || strings.Contains(*rec.Error, "wrong") {
+		t.Fatalf("bad socks5 auth record = %+v", rec)
+	}
+
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, socks5URL); err != nil || !drained {
+		t.Fatalf("flip to socks5: %v %v", drained, err)
+	}
+	resp, _ = get(t, c, "http://remote-only.test:"+plainPortStr+"/?marker=socks5-plain-http")
+	if resp.StatusCode != 200 {
+		t.Fatalf("socks5 plain http status = %d", resp.StatusCode)
+	}
+	decoded, _ := base64.StdEncoding.DecodeString(resp.Header.Get("X-Echo-Request"))
+	if !strings.HasPrefix(string(decoded), "GET /?marker=socks5-plain-http ") {
+		t.Fatalf("origin saw non-origin-form request over socks5: %q", decoded)
+	}
+	if strings.Contains(strings.ToLower(string(decoded)), "proxy-authorization") {
+		t.Fatalf("Proxy-Authorization leaked over socks5: %q", decoded)
+	}
+	if rec := rig.lastRecord(); rec.StatusCode == nil || *rec.StatusCode != 200 {
+		t.Fatalf("plain http flow record = %+v", rec)
+	}
+
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, socks5hURL); err != nil || !drained {
+		t.Fatalf("flip to socks5h: %v %v", drained, err)
+	}
+	resp, body = get(t, c, "https://remote-only.test:"+strconv.Itoa(dyn.Port)+"/?body=socks5h-https-ok")
+	if resp.StatusCode != 200 || body != "socks5h-https-ok" {
+		t.Fatalf("socks5h https status = %d body = %q", resp.StatusCode, body)
+	}
+
+	beforeIgnored := len(rig.records())
+	resp, body = get(t, c, "https://ignored.test:"+strconv.Itoa(dyn.Port)+"/?body=socks5-ignored-https")
+	if resp.StatusCode != 200 || body != "socks5-ignored-https" {
+		t.Fatalf("socks5 ignored https status = %d body = %q", resp.StatusCode, body)
+	}
+	resp, _ = get(t, c, "http://ignored.test:"+plainPortStr+"/?marker=socks5-ignored-http")
+	if resp.StatusCode != 200 {
+		t.Fatalf("socks5 ignored http status = %d", resp.StatusCode)
+	}
+	if got := len(rig.records()); got != beforeIgnored {
+		t.Fatalf("ignore_hosts over socks5 recorded %d flows, want 0", got-beforeIgnored)
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(rawLog)
+	for _, want := range []string{
+		`"atyp": "fqdn"`,
+		"remote-only.test:" + plainPortStr,
+		"remote-only.test:" + strconv.Itoa(dyn.Port),
+		"ignored.test:" + strconv.Itoa(dyn.Port),
+		"ignored.test:" + plainPortStr,
+	} {
+		if !strings.Contains(logText, want) {
+			t.Fatalf("socks5 log missing %q:\n%s", want, logText)
+		}
+	}
+
+	if _, drained, err := rig.p.ApplyNetworkConfig(true, ""); err != nil || !drained {
+		t.Fatalf("clear socks5 upstream: %v %v", drained, err)
+	}
+	countBeforeDirect := strings.Count(logText, `"kind": "connect"`)
+	resp, _ = get(t, c, plain.URL+"/?marker=back-to-direct")
+	if resp.StatusCode != 200 {
+		t.Fatalf("direct after clearing socks5 status = %d", resp.StatusCode)
+	}
+	rawAfter, _ := os.ReadFile(logPath)
+	if after := strings.Count(string(rawAfter), `"kind": "connect"`); after != countBeforeDirect {
+		t.Fatalf("traffic still hit socks5 after clearing upstream: before=%d after=%d", countBeforeDirect, after)
 	}
 }

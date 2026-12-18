@@ -1,6 +1,6 @@
 # Four-level session configuration with live config tools and unified upstream
 
-Partially superseded by ADR-0066 — `odda mcp` CLI flags are dropped (three-level Session configuration) and `ignore_hosts` is added.
+Partially superseded by ADR-0066 (`odda mcp` CLI flags are dropped and `ignore_hosts` is added) and ADR-0067 (`upstream` adds `socks5://` / `socks5h://` and `request_send` tunnels through `upstream`).
 
 Session configuration — `max_browsers`, `stale_browser_timeout`, `vnc_bind`, `insecure`, and `upstream` — resolves across four levels: Config home `config.toml`, Data dir `config.toml`, `odda mcp` CLI flags (strict 1:1 parity), and ephemeral runtime overrides via `config_get` / `config_set`. Unknown keys or invalid values fail boot (from TOML/flags) or fail atomically (from `config_set`) with no partial changes applied; `config_set` never writes to disk and `config_get` never creates the Data dir.
 

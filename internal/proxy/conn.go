@@ -19,6 +19,7 @@ import (
 
 	"github.com/ounissi-zakaria/odda/internal/exchange"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 const (
@@ -555,8 +556,12 @@ func (cc *clientConn) originFor(t originTarget) (originConn, error) {
 func (cc *clientConn) dialOrigin(t originTarget) (originConn, error) {
 	nc := cc.p.networkConfig()
 	if t.scheme == "http" {
+		var via *up.Upstream
+		if nc.up.UsesHTTPForwarding() {
+			via = nc.up
+		}
 		var o *h1Origin
-		o = newH1Origin(cc.p, nc, nc.up, t, false, func() { cc.dropDetached(o) })
+		o = newH1Origin(cc.p, nc, via, t, false, func() { cc.dropDetached(o) })
 		return o, cc.watch(func(ctx context.Context) error { return o.dial(ctx) })
 	}
 	var tconn net.Conn
@@ -601,9 +606,9 @@ func (cc *clientConn) handleConnect(req *httpx.Request) {
 		if errors.Is(err, errClientGone) {
 			return
 		}
-		var rejected *upstreamRejected
+		var rejected *up.RejectedError
 		if errors.As(err, &rejected) {
-			cc.writeRaw(rejected.head)
+			cc.writeRaw(rejected.Head)
 			return
 		}
 		msg := connectFailure(err, host, port)

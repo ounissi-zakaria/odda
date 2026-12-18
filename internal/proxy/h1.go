@@ -18,6 +18,7 @@ import (
 
 	"github.com/ounissi-zakaria/odda/internal/chrometls"
 	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 var errOriginRetired = errors.New("origin connection retired")
@@ -89,7 +90,7 @@ type h1Origin struct {
 	originLifecycle
 	p       *Proxy
 	net     netConfig
-	via     *upstream
+	via     *up.Upstream
 	target  originTarget
 	tls     bool
 	onClose func()
@@ -100,7 +101,7 @@ type h1Origin struct {
 	idle    chan bool
 }
 
-func newH1Origin(p *Proxy, nc netConfig, via *upstream, t originTarget, useTLS bool, onClose func()) *h1Origin {
+func newH1Origin(p *Proxy, nc netConfig, via *up.Upstream, t originTarget, useTLS bool, onClose func()) *h1Origin {
 	return &h1Origin{p: p, net: nc, via: via, target: t, tls: useTLS, onClose: onClose, addr_: t.dialAddr()}
 }
 
@@ -111,7 +112,7 @@ func (o *h1Origin) dead() bool { return false }
 func (o *h1Origin) gen() uint64 { return o.net.gen }
 
 func (o *h1Origin) usesTLS() bool {
-	return o.tls || (o.net.up != nil && o.net.up.scheme == "https") || (o.via != nil && o.via.scheme == "https")
+	return o.tls || o.net.up.IsHTTPS() || o.via.IsHTTPS()
 }
 
 func (o *h1Origin) retire() bool { return o.originLifecycle.retire(o.close) }
@@ -156,7 +157,7 @@ func (o *h1Origin) dial(ctx context.Context) error {
 	var err error
 	switch {
 	case o.via != nil:
-		conn, err = o.via.dialProxy(ctx, o.net.insecure)
+		conn, err = dialProxy(ctx, o.via, o.net.insecure)
 	case o.tls:
 		conn, _, err = tlsDial(ctx, o.net.up, o.net.insecure, o.target, false)
 	default:
@@ -272,8 +273,8 @@ func (o *h1Origin) raw() (net.Conn, *bufio.Reader) {
 	return conn, o.br
 }
 
-func tlsDial(ctx context.Context, up *upstream, insecure bool, t originTarget, allowH2 bool) (net.Conn, string, error) {
-	conn, err := dialTarget(ctx, up, insecure, t.dialHost, t.port)
+func tlsDial(ctx context.Context, u *up.Upstream, insecure bool, t originTarget, allowH2 bool) (net.Conn, string, error) {
+	conn, err := dialTarget(ctx, u, insecure, t.dialHost, t.port)
 	if err != nil {
 		return nil, "", err
 	}
@@ -299,7 +300,7 @@ func tlsHandshake(ctx context.Context, conn net.Conn, host string, allowH2, inse
 	return tconn, alpn, nil
 }
 
-func requestWireHead(req *httpx.Request, via *upstream, version string) ([]byte, bool, error) {
+func requestWireHead(req *httpx.Request, via *up.Upstream, version string) ([]byte, bool, error) {
 	headers := req.Headers.Clone()
 	headers.Remove("Proxy-Authorization")
 	target := req.Path()
@@ -309,8 +310,8 @@ func requestWireHead(req *httpx.Request, via *upstream, version string) ([]byte,
 			scheme = "http"
 		}
 		target = scheme + "://" + authorityOf(req) + target
-		if via.authHeader != "" {
-			headers.Set("Proxy-Authorization", via.authHeader)
+		if via.AuthHeader != "" {
+			headers.Set("Proxy-Authorization", via.AuthHeader)
 		}
 	} else {
 		headers.Remove("Proxy-Connection")

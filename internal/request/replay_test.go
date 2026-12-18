@@ -334,7 +334,7 @@ func TestReplayThroughAuthenticatedProxy(t *testing.T) {
 		t.Fatalf("anonymous http via auth proxy gets the proxy's 407: %v %+v", err, resp)
 	}
 	_, _, err = anon.Send(context.Background(), Target{Scheme: "https", Host: "127.0.0.1", Port: plain.port}, []byte("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
-	if err == nil || !strings.HasPrefix(err.Error(), "proxy CONNECT failed: HTTP/1.1 407") {
+	if err == nil || !strings.Contains(err.Error(), "upstream proxy rejected CONNECT with status 407") {
 		t.Fatalf("anonymous CONNECT: %v", err)
 	}
 }
@@ -342,12 +342,12 @@ func TestReplayThroughAuthenticatedProxy(t *testing.T) {
 func TestReplayRejectsBadProxyURLAndClosedClient(t *testing.T) {
 	bad := NewReplayClient(ReplayOptions{ProxyURL: "ftp://127.0.0.1:1"})
 	defer bad.Close()
-	if _, _, err := bad.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || err.Error() != "unsupported proxy scheme: ftp" || !errs.IsAnticipated(err) {
+	if _, _, err := bad.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || !strings.Contains(err.Error(), "unsupported upstream proxy scheme") || !errs.IsAnticipated(err) {
 		t.Fatalf("bad proxy scheme: %v", err)
 	}
 	c := NewReplayClient(ReplayOptions{ProxyURL: "://bad"})
 	defer c.Close()
-	if _, _, err := c.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || !strings.HasPrefix(err.Error(), "bad proxy URL:") || !errs.IsAnticipated(err) {
+	if _, _, err := c.Send(context.Background(), Target{Scheme: "http", Host: "127.0.0.1", Port: 80}, []byte("GET / HTTP/1.1\r\n\r\n")); err == nil || !strings.Contains(err.Error(), "unsupported upstream proxy scheme") || !errs.IsAnticipated(err) {
 		t.Fatalf("bad proxy URL: %v", err)
 	}
 	srv := plainRecordingServer(t)
@@ -390,5 +390,46 @@ func TestReplayH2ContinuationHeaders(t *testing.T) {
 		if seen[i].path != want {
 			t.Errorf("request %d path len %d, want %d", i, len(seen[i].path), len(want))
 		}
+	}
+}
+
+func TestReplayThroughSOCKS5Proxy(t *testing.T) {
+	logPath := t.TempDir() + "/socks5.jsonl"
+	sp := testfix.SOCKS5Proxy(t, testfix.SOCKS5Options{
+		LogPath:     logPath,
+		RequireAuth: "alice:s3cr3t",
+		Resolve:     map[string]string{"remote-only.test": "127.0.0.1"},
+	})
+	plain := plainRecordingServer(t)
+	h2 := tlsRecordingServer(t, alpnH2)
+	h1 := tlsRecordingServer(t, alpnH1)
+
+	c := NewReplayClient(ReplayOptions{Insecure: true, Timeout: 5 * time.Second, ProxyURL: "socks5://alice:s3cr3t@127.0.0.1:" + strconv.Itoa(sp.Port)})
+	defer c.Close()
+
+	resp, _, err := c.Send(context.Background(), Target{Scheme: "http", Host: "remote-only.test", Port: plain.port}, []byte("GET /a?body=socks5-http HTTP/1.1\r\nHost: remote-only.test\r\n\r\n"))
+	if err != nil || resp.StatusCode != 200 || string(resp.Body) != "socks5-http" {
+		t.Fatalf("http via socks5: %v %+v", err, resp)
+	}
+	if seen := plain.handler.requests(); len(seen) != 1 || seen[0].header.Get("Proxy-Authorization") != "" || seen[0].path != "/a?body=socks5-http" {
+		t.Fatalf("origin saw %+v", seen)
+	}
+
+	resp, _, err = c.Send(context.Background(), Target{Scheme: "https", Host: "remote-only.test", Port: h2.port, IsH2: true}, []byte("GET /a?body=socks5-h2 HTTP/2\r\n\r\n"))
+	if err != nil || resp.StatusCode != 200 || string(resp.Body) != "socks5-h2" || resp.Version != "HTTP/2" {
+		t.Fatalf("h2 via socks5: %v %+v", err, resp)
+	}
+
+	resp, _, err = c.Send(context.Background(), Target{Scheme: "https", Host: "remote-only.test", Port: h1.port}, []byte("GET /a?body=socks5-h1 HTTP/1.1\r\nHost: remote-only.test\r\nConnection: close\r\n\r\n"))
+	if err != nil || resp.StatusCode != 200 || string(resp.Body) != "socks5-h1" || resp.Version != "HTTP/1.1" {
+		t.Fatalf("https h1 via socks5: %v %+v", err, resp)
+	}
+
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawLog), `"atyp": "fqdn"`) || !strings.Contains(string(rawLog), "remote-only.test:"+strconv.Itoa(plain.port)) {
+		t.Fatalf("socks5 log missing remote fqdn: %s", string(rawLog))
 	}
 }

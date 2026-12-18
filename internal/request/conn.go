@@ -1,5 +1,7 @@
 package request
 
+// See ADR-0020, ADR-0067.
+
 import (
 	"context"
 	"errors"
@@ -7,7 +9,7 @@ import (
 	"time"
 
 	"github.com/ounissi-zakaria/odda/internal/chrometls"
-	"github.com/ounissi-zakaria/odda/internal/httpx"
+	up "github.com/ounissi-zakaria/odda/internal/upstream"
 )
 
 func dialError(err error) error {
@@ -21,9 +23,8 @@ func dialError(err error) error {
 	}
 }
 
-func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn string) (net.Conn, string, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
+func dialTLS(ctx context.Context, host string, port int, insecure bool, alpn string, proxy *up.Upstream) (net.Conn, string, error) {
+	conn, err := up.DialTunnel(ctx, proxy, 0, 0, insecure, host, port)
 	if err != nil {
 		return nil, "", err
 	}
@@ -44,29 +45,27 @@ func dialCtx(deadline time.Time) (context.Context, context.CancelFunc, error) {
 	return ctx, cancel, nil
 }
 
-func openH1(host string, port int, scheme string, deadline time.Time, insecure bool) (net.Conn, error) {
+func openH1(host string, port int, scheme string, deadline time.Time, insecure bool, proxy *up.Upstream) (net.Conn, error) {
 	ctx, cancel, err := dialCtx(deadline)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
 	if scheme != "https" {
-		var d net.Dialer
-		conn, err := d.DialContext(ctx, "tcp", httpx.JoinHostPort(host, port))
+		conn, err := up.DialTunnel(ctx, proxy, 0, 0, insecure, host, port)
 		return conn, dialError(err)
 	}
-	tc, _, err := dialTLS(ctx, host, port, insecure, alpnH1)
+	tc, _, err := dialTLS(ctx, host, port, insecure, alpnH1, proxy)
 	return tc, dialError(err)
 }
 
-// See ADR-0020.
-func openH2(host string, port int, deadline time.Time, insecure bool) (net.Conn, error) {
+func openH2(host string, port int, deadline time.Time, insecure bool, proxy *up.Upstream) (net.Conn, error) {
 	ctx, cancel, err := dialCtx(deadline)
 	if err != nil {
 		return nil, err
 	}
 	defer cancel()
-	tc, negotiated, err := dialTLS(ctx, host, port, insecure, alpnH2)
+	tc, negotiated, err := dialTLS(ctx, host, port, insecure, alpnH2, proxy)
 	if err != nil {
 		return nil, dialError(err)
 	}
