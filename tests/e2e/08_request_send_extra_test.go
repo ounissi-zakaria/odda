@@ -143,7 +143,8 @@ func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
 		t.Fatalf("insecure send %v", sc)
 	}
 
-	h.Call("config_set", map[string]any{"insecure": true})
+	h.WriteProjectConfig("insecure = true\n")
+	h.ReloadConfig()
 	sc = asMap(h.Call("request_send", map[string]any{"name": "insecure-test", "timeout": 5}))
 	if asFloat(sc["status_code"]) != 200 {
 		t.Fatalf("inherited insecure send %v", sc)

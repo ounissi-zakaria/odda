@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-//go:embed userscript proxy-script rule
+//go:embed odda
 var files embed.FS
 
 const ExtensionID = "io.modelcontextprotocol/skills"

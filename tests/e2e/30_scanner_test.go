@@ -2695,7 +2695,7 @@ func TestRuleSlotsAreProjectScopedWithASharedGlobalTree(t *testing.T) {
 func TestRuleGuideResourceCoversTheAuthoringSurface(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	read, err := h.session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://rule/SKILL.md"})
+	read, err := h.session.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "skill://odda/rule.md"})
 	if err != nil {
 		t.Fatalf("rule skill not readable over MCP: %v", err)
 	}
@@ -2768,7 +2768,7 @@ func TestRuleInstallDescriptionIsContractPlusGuidePointer(t *testing.T) {
 	if doc == "" {
 		t.Fatal("rule_install not listed")
 	}
-	for _, want := range []string{"skill://rule/SKILL.md", "never retroactively", "assets"} {
+	for _, want := range []string{"skill://odda/rule.md", "never retroactively", "assets"} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("rule_install description lacks %q: %q", want, doc)
 		}

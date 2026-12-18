@@ -1,8 +1,3 @@
----
-name: userscript
-description: Authors odda userscripts — JavaScript that auto-runs at document_start in the page's main world on every navigation of the browser it is installed on. Use when writing, installing, listing or removing a userscript (userscript_install, userscript_list, userscript_remove) to hook page globals, observe network or crypto calls, or prepare state that a later eval reads back.
----
-
 # Userscripts
 
 A userscript is one JavaScript file that odda injects into every page of one

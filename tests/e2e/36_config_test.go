@@ -1,6 +1,6 @@
 package e2e
 
-// See ADR-0062, ADR-0063, ADR-0066.
+// See ADR-0062, ADR-0063, ADR-0066, ADR-0068.
 
 import (
 	"os"
@@ -221,6 +221,15 @@ func TestStaleCloseSparesAnInFlightCall(t *testing.T) {
 	}
 }
 
+func asStrings(v any) []string {
+	xs := asList(v)
+	out := make([]string, len(xs))
+	for i, x := range xs {
+		out[i] = asStr(x)
+	}
+	return out
+}
+
 func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
 	t.Parallel()
 	h := StartStrict(t)
@@ -233,17 +242,19 @@ func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
 	if r.Stdout == "200" {
 		t.Fatalf("self-signed origin succeeded under default verify mode: %+v", r)
 	}
-	res := asMap(h.Call("config_set", map[string]any{"insecure": true}))
-	if res["insecure"] != true || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
-		t.Fatalf("config_set insecure=true: %v", res)
+	h.WriteProjectConfig("insecure = true\n")
+	res := h.ReloadConfig()
+	if res["insecure"] != true || !reflect.DeepEqual(asStrings(res["changed"]), []string{"insecure"}) || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
+		t.Fatalf("config_reload insecure=true: %v", res)
 	}
 	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=insecure-flipped", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
 	if r.Stdout != "200" {
 		t.Fatalf("self-signed origin failed after insecure=true: %+v", r)
 	}
-	res = asMap(h.Call("config_set", map[string]any{"insecure": false}))
-	if res["insecure"] != false || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
-		t.Fatalf("config_set insecure=false: %v", res)
+	h.WriteProjectConfig("insecure = false\n")
+	res = h.ReloadConfig()
+	if res["insecure"] != false || !reflect.DeepEqual(asStrings(res["changed"]), []string{"insecure"}) || !strings.Contains(asStr(res["note"]), "pooled origin connections were retired") {
+		t.Fatalf("config_reload insecure=false: %v", res)
 	}
 	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=strict-restored", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
 	if r.Stdout == "200" {
@@ -251,22 +262,29 @@ func TestConfigVerifyOriginTLSByDefaultAndLiveFlip(t *testing.T) {
 	}
 }
 
-func TestConfigSetLiveSessionAndValidation(t *testing.T) {
+func TestConfigReloadLiveSessionValidationAndFallback(t *testing.T) {
 	t.Parallel()
 	h := StartWithConfig(t, "max_browsers = 1\nstale_browser_timeout = 0\n")
-	if err := h.CallErr("config_set", map[string]any{}); !strings.Contains(err, "at least one config key") {
-		t.Fatalf("empty config_set = %q", err)
+
+	noop := h.ReloadConfig()
+	if len(asStrings(noop["changed"])) != 0 || noop["note"] != nil {
+		t.Fatalf("no-op config_reload = %v", noop)
 	}
-	if err := h.CallErr("config_set", map[string]any{"max_browsers": 5, "upstream": "socks4://127.0.0.1:1080"}); !strings.Contains(err, "unsupported upstream proxy scheme") {
-		t.Fatalf("bad batch = %q", err)
+
+	h.WriteProjectConfig("max_browsers = 5\nupstream = \"socks4://127.0.0.1:1080\"\n")
+	if err := h.CallErr("config_reload", map[string]any{}); !strings.Contains(err, "unsupported upstream proxy scheme") {
+		t.Fatalf("bad config_reload = %q", err)
 	}
 	if got := asMap(h.Call("config_get", map[string]any{})); asInt(got["max_browsers"]) != 1 {
-		t.Fatalf("failed config_set partially applied: %v", got)
+		t.Fatalf("failed config_reload partially applied: %v", got)
 	}
+
+	h.WriteProjectConfig("max_browsers = 1\nstale_browser_timeout = 0\n")
 	bid, _ := h.OpenBrowser()
-	res := asMap(h.Call("config_set", map[string]any{"max_browsers": 2, "vnc_bind": "127.0.0.2"}))
-	if asInt(res["max_browsers"]) != 2 || res["vnc_bind"] != "127.0.0.2" || !strings.Contains(asStr(res["note"]), "newly opened browsers") {
-		t.Fatalf("live browser config_set = %v", res)
+	h.WriteProjectConfig("max_browsers = 2\nvnc_bind = \"127.0.0.2\"\n")
+	res := h.ReloadConfig()
+	if asInt(res["max_browsers"]) != 2 || res["vnc_bind"] != "127.0.0.2" || !reflect.DeepEqual(asStrings(res["changed"]), []string{"max_browsers", "vnc_bind"}) || !strings.Contains(asStr(res["note"]), "newly opened browsers") {
+		t.Fatalf("live browser config_reload = %v", res)
 	}
 	bid2, _ := h.OpenBrowser()
 	for _, row := range asList(h.Call("browser_list", map[string]any{})) {
@@ -275,24 +293,40 @@ func TestConfigSetLiveSessionAndValidation(t *testing.T) {
 			t.Fatalf("new browser did not use updated vnc_bind: %v", m)
 		}
 	}
-	h.Call("config_set", map[string]any{"stale_browser_timeout": 1})
+	h.WriteProjectConfig("max_browsers = 2\nvnc_bind = \"127.0.0.2\"\nstale_browser_timeout = 1\n")
+	res = h.ReloadConfig()
+	if !reflect.DeepEqual(asStrings(res["changed"]), []string{"stale_browser_timeout"}) {
+		t.Fatalf("stale timeout reload = %v", res)
+	}
 	if state := waitClosed(h, bid, 6*time.Second); state != "closed" {
 		t.Fatalf("live stale_browser_timeout did not close %s: %q", bid, state)
 	}
 	if state := waitClosed(h, bid2, 6*time.Second); state != "closed" {
 		t.Fatalf("live stale_browser_timeout did not close %s: %q", bid2, state)
 	}
+
+	h.WriteGlobalConfig("insecure = true\nmax_browsers = 4\n")
+	h.RemoveProjectConfig()
+	reverted := h.ReloadConfig()
+	if asInt(reverted["max_browsers"]) != 4 || asInt(reverted["stale_browser_timeout"]) != 0 || reverted["vnc_bind"] != "127.0.0.1" {
+		t.Fatalf("reverted config_reload = %v", reverted)
+	}
+	if !reflect.DeepEqual(asStrings(reverted["changed"]), []string{"max_browsers", "stale_browser_timeout", "vnc_bind"}) {
+		t.Fatalf("reverted changed = %v", reverted["changed"])
+	}
 }
 
-func TestConfigIgnoreHostsPassthroughAndLiveToggle(t *testing.T) {
+func TestConfigIgnoreHostsPassthroughAppendAndLiveToggle(t *testing.T) {
 	t.Parallel()
-	h := StartWithConfig(t, "ignore_hosts = [\"127.0.0.1\"]\n")
+	h := Start(t)
+	h.WriteGlobalConfig("insecure = true\nignore_hosts = [\"*.gvt1.com\"]\n")
+	h.WriteProjectConfig("append_ignore_hosts = [\"127.0.0.1\"]\n")
 	dyn := e2efix.DynServer(t)
 	plain := e2efix.FileServer(t, e2efix.FixturesDir())
 
-	cfg := asMap(h.Call("config_get", map[string]any{}))
-	if got := asList(cfg["ignore_hosts"]); len(got) != 1 || asStr(got[0]) != "127.0.0.1" {
-		t.Fatalf("initial ignore_hosts = %v", cfg["ignore_hosts"])
+	res := h.ReloadConfig()
+	if !reflect.DeepEqual(asStrings(res["ignore_hosts"]), []string{"*.gvt1.com", "127.0.0.1"}) || !reflect.DeepEqual(asStrings(res["changed"]), []string{"ignore_hosts"}) {
+		t.Fatalf("append_ignore_hosts reload = %v", res)
 	}
 
 	r := e2efix.Curl(t, dyn.TLSBase()+"/?body=ignored-https", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")
@@ -307,8 +341,9 @@ func TestConfigIgnoreHostsPassthroughAndLiveToggle(t *testing.T) {
 		t.Fatalf("ignored host produced flows: %+v", recs)
 	}
 
-	res := asMap(h.Call("config_set", map[string]any{"ignore_hosts": []string{}}))
-	if len(asList(res["ignore_hosts"])) != 0 || !strings.Contains(asStr(res["note"]), "ignore_hosts applies to new connections") {
+	h.WriteProjectConfig("ignore_hosts = []\n")
+	res = h.ReloadConfig()
+	if len(asList(res["ignore_hosts"])) != 0 || !reflect.DeepEqual(asStrings(res["changed"]), []string{"ignore_hosts"}) || !strings.Contains(asStr(res["note"]), "ignore_hosts applies to new connections") {
 		t.Fatalf("clear ignore_hosts = %v", res)
 	}
 	r = e2efix.Curl(t, dyn.TLSBase()+"/?body=captured-now", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}")

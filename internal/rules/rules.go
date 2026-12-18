@@ -28,7 +28,7 @@ const (
 
 var Scopes = []string{"project", "global"}
 
-const RuleFileSkeleton = `// rule.js - one slot: a list of plain rule objects. See the rule skill.
+const RuleFileSkeleton = `// rule.js - one slot: a list of plain rule objects. See skill://odda/rule.md.
 const RULES = [
     {
         id: "example.marker",  // permanent, globally unique rule id

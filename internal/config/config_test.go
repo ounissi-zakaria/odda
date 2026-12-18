@@ -55,7 +55,7 @@ func TestLoadPrecedenceAndValidation(t *testing.T) {
 	}
 	os.WriteFile(project, []byte("typo = 1\n"), 0o644)
 	_, err = Load(global, project)
-	if err == nil || !strings.Contains(err.Error(), "unknown config key 'typo'; valid keys: ignore_hosts, insecure, max_browsers, stale_browser_timeout, upstream, vnc_bind") || !strings.Contains(err.Error(), project) {
+	if err == nil || !strings.Contains(err.Error(), "unknown config key 'typo'; valid keys: append_ignore_hosts, ignore_hosts, insecure, max_browsers, stale_browser_timeout, upstream, vnc_bind") || !strings.Contains(err.Error(), project) {
 		t.Fatalf("err %v", err)
 	}
 	os.WriteFile(global, []byte("max_browsers = \n"), 0o644)
@@ -199,5 +199,78 @@ func TestParseUpstreamSOCKS5(t *testing.T) {
 	}
 	if _, err := ParseUpstream("socks5://alice:s3cr3t@127.0.0.1:abc"); err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "alice:xxxxx") {
 		t.Fatalf("malformed URL leaked password: %v", err)
+	}
+}
+
+func TestAppendIgnoreHosts(t *testing.T) {
+	dir := t.TempDir()
+	global := filepath.Join(dir, "global.toml")
+	project := filepath.Join(dir, "project.toml")
+
+	os.WriteFile(global, []byte("ignore_hosts = [\"*.gvt1.com\", \"data.winudf.com\"]\n"), 0o644)
+	os.WriteFile(project, []byte("append_ignore_hosts = [\"CDN.example.com\", \"*.GVT1.com\", \"metrics.example.com\"]\n"), 0o644)
+	cfg, err := Load(global, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"*.gvt1.com", "data.winudf.com", "cdn.example.com", "metrics.example.com"}
+	if !slices.Equal(cfg.IgnoreHosts, want) {
+		t.Fatalf("project append_ignore_hosts = %v, want %v", cfg.IgnoreHosts, want)
+	}
+
+	os.WriteFile(global, []byte("append_ignore_hosts = [\"*.gvt1.com\"]\n"), 0o644)
+	os.WriteFile(project, []byte("append_ignore_hosts = [\"cdn.example.com\"]\n"), 0o644)
+	cfg, err = Load(global, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.IgnoreHosts, []string{"*.gvt1.com", "cdn.example.com"}) {
+		t.Fatalf("global + project append_ignore_hosts = %v", cfg.IgnoreHosts)
+	}
+
+	os.WriteFile(global, []byte("ignore_hosts = [\"global.example.com\"]\n"), 0o644)
+	os.WriteFile(project, []byte("ignore_hosts = [\"base.example.com\"]\nappend_ignore_hosts = [\"extra.example.com\", \"BASE.example.com\"]\n"), 0o644)
+	for range 20 {
+		cfg, err = Load(global, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cfg.IgnoreHosts, []string{"base.example.com", "extra.example.com"}) {
+			t.Fatalf("same-file ignore_hosts + append_ignore_hosts = %v", cfg.IgnoreHosts)
+		}
+	}
+
+	os.WriteFile(project, []byte("append_ignore_hosts = [\"https://bad.example.com\"]\n"), 0o644)
+	if _, err := Load(global, project); err == nil || !strings.Contains(err.Error(), "append_ignore_hosts") {
+		t.Fatalf("invalid append_ignore_hosts err = %v", err)
+	}
+	os.WriteFile(project, []byte("append_ignore_hosts = \"not-a-list\"\n"), 0o644)
+	if _, err := Load(global, project); err == nil || !strings.Contains(err.Error(), "append_ignore_hosts") {
+		t.Fatalf("non-list append_ignore_hosts err = %v", err)
+	}
+}
+
+func TestConfigDiff(t *testing.T) {
+	a := Defaults()
+	b := Defaults()
+	if got := Diff(a, b); got == nil || len(got) != 0 {
+		t.Fatalf("no-op Diff = %#v, want empty non-nil slice", got)
+	}
+
+	b.MaxBrowsers = 5
+	b.StaleBrowserTimeout = 60
+	b.VNCBind = "0.0.0.0"
+	b.Insecure = true
+	b.Upstream = "socks5://alice:pass1@127.0.0.1:1080"
+	b.IgnoreHosts = []string{"*.gvt1.com"}
+	wantAll := []string{"ignore_hosts", "insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
+	if got := Diff(a, b); !slices.Equal(got, wantAll) {
+		t.Fatalf("all-changed Diff = %v, want %v", got, wantAll)
+	}
+
+	c := b
+	c.Upstream = "socks5://alice:pass2@127.0.0.1:1080"
+	if got := Diff(b, c); !slices.Equal(got, []string{"upstream"}) {
+		t.Fatalf("password-only Diff = %v, want [upstream]", got)
 	}
 }

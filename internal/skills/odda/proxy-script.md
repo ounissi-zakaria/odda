@@ -1,8 +1,3 @@
----
-name: proxy-script
-description: Authors odda proxy-scripts — JavaScript hooks (request, response, websocket_message) that odda runs on every exchange passing the shared proxy, for every browser. Use when writing, installing, listing or removing a proxy-script (proxy_script_install, proxy_script_list, proxy_script_remove) to rewrite headers, bodies, URLs or responses in flight, answer requests locally, or observe WebSocket traffic.
----
-
 # Proxy-scripts
 
 A proxy-script is one JavaScript file. Its top level runs once when it is

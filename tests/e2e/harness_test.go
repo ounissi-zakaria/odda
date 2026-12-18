@@ -66,8 +66,7 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 	t.Helper()
 	dataDir := t.TempDir()
 	if toml != "" {
-		os.MkdirAll(filepath.Join(dataDir, ".odda"), 0o755)
-		os.WriteFile(filepath.Join(dataDir, ".odda", "config.toml"), []byte(toml), 0o644)
+		os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(toml), 0o644)
 	}
 	cfgHome := e2efix.TempConfigHome(t)
 	os.WriteFile(filepath.Join(cfgHome, "config.toml"), []byte("insecure = true\n"), 0o644)
@@ -76,7 +75,7 @@ func StartWithConfig(t *testing.T, toml string) *Harness {
 
 func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 	t.Helper()
-	cfg, err := config.Load(filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, ".odda", "config.toml"))
+	cfg, err := config.Load(filepath.Join(cfgHome, "config.toml"), filepath.Join(dataDir, "config.toml"))
 	if err != nil {
 		t.Fatalf("config: %v", err)
 	}
@@ -116,6 +115,32 @@ func StartOn(t *testing.T, dataDir, cfgHome string) *Harness {
 }
 
 func (h *Harness) Shutdown() { h.shutdown() }
+
+func (h *Harness) writeConfig(dir, toml string) {
+	h.T.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.T.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(toml), 0o644); err != nil {
+		h.T.Fatal(err)
+	}
+}
+
+func (h *Harness) WriteProjectConfig(toml string) { h.T.Helper(); h.writeConfig(h.DataDir, toml) }
+
+func (h *Harness) WriteGlobalConfig(toml string) { h.T.Helper(); h.writeConfig(h.CfgHome, toml) }
+
+func (h *Harness) RemoveProjectConfig() {
+	h.T.Helper()
+	if err := os.Remove(filepath.Join(h.DataDir, "config.toml")); err != nil && !os.IsNotExist(err) {
+		h.T.Fatal(err)
+	}
+}
+
+func (h *Harness) ReloadConfig() map[string]any {
+	h.T.Helper()
+	return asMap(h.Call("config_reload", map[string]any{}))
+}
 
 func (h *Harness) CallRaw(tool string, args map[string]any) (*mcp.CallToolResult, error) {
 	h.T.Helper()

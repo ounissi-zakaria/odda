@@ -14,6 +14,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
 	"github.com/ounissi-zakaria/odda/internal/flowstore"
+	"github.com/ounissi-zakaria/odda/internal/paths"
 	"github.com/ounissi-zakaria/odda/internal/proxy"
 	"github.com/ounissi-zakaria/odda/internal/proxyscript"
 	"github.com/ounissi-zakaria/odda/internal/request"
@@ -22,7 +23,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0034, ADR-0036, ADR-0061, ADR-0062, ADR-0063, ADR-0066.
+// See ADR-0034, ADR-0036, ADR-0061, ADR-0062, ADR-0063, ADR-0066, ADR-0068.
 
 type State struct {
 	Config   config.Config
@@ -101,19 +102,24 @@ func NewState(cfg config.Config, dataDir, cfgHome string) (*State, error) {
 	return st, nil
 }
 
+func (s *State) GlobalConfigPath() string {
+	return filepath.Join(s.CfgHome, paths.ConfigFileName)
+}
+
+func (s *State) ProjectConfigPath() string {
+	return filepath.Join(s.DataDir, paths.ConfigFileName)
+}
+
 func (s *State) GetConfig() config.Config {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	return s.Config
 }
 
-func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
-	if len(patch) == 0 {
-		return nil, errs.Param("provide at least one config key to set")
-	}
+func (s *State) ReloadConfig() (map[string]any, error) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	next, err := config.Apply(s.Config, patch, "")
+	next, err := config.Load(s.GlobalConfigPath(), s.ProjectConfigPath())
 	if err != nil {
 		return nil, errs.Param("%s", err.Error())
 	}
@@ -129,6 +135,7 @@ func (s *State) SetConfig(patch config.Overrides) (map[string]any, error) {
 	s.Config = next
 	s.Browsers.UpdateConfig(next)
 	res := next.Map()
+	res["changed"] = config.Diff(prev, next)
 	var notes []string
 	if retired {
 		res["closed_connections"] = closed

@@ -26,17 +26,18 @@ repo access.
 - Results teach their own shape: legends, sentinels, and cap notes ride on
   the result and are documented nowhere else.
 
-**The Skills exception**: an authoring guide is a Skill served through the
-MCP skills extension (`io.modelcontextprotocol/skills`, `skill://<name>/SKILL.md`
-and its files via `resources/read`). A Skill may exist only for content no
-tool surface can carry and an agent cannot proceed without; the three that
-pass are Userscript, Proxy-script and Rule authoring (API references and
-worked examples, pages that no line-shaped surface holds). Everything that
-fails this test goes to the four surfaces, where it belongs. Skills are
-authored with the `create-skill` skill and embedded under `internal/skills/`.
+**The Skills exception**: reference and authoring guides are bundled into the
+single `odda` Skill served through the MCP skills extension
+(`io.modelcontextprotocol/skills`, `skill://odda/SKILL.md` and its 1-level-deep
+reference files `config.md`, `userscript.md`, `proxy-script.md`, `rule.md` via
+`resources/read`). A reference file belongs in the Skill only for content no
+line-shaped tool surface can carry and an agent cannot proceed without (schemas,
+API references, worked examples); everything else goes to the four surfaces,
+where it belongs. Skills are authored with progressive disclosure and embedded
+under `internal/skills/odda/`.
 
-A pointer to an authoring guide names the exact resource URI
-(`skill://proxy-script/SKILL.md`), never a bare skill name: `skill://proxy-script`
+A pointer to a guide names the exact resource URI
+(`skill://odda/proxy-script.md`), never a bare skill name: `skill://odda`
 resolves against the harness's own skill registry and fails.
 
 ## Code is the only source of truth

@@ -54,7 +54,7 @@ func main() {
 func runMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	fs.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Run the odda MCP server over stdio. Session settings are read from ~/.config/odda/config.toml and .odda/config.toml (and may be overridden live via config_set).")
+		fmt.Fprintln(os.Stderr, "Run the odda MCP server over stdio. Configuration is read from ~/.config/odda/config.toml and .odda/config.toml (and may be reloaded live via config_reload).")
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2

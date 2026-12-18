@@ -1,6 +1,6 @@
 # Agent docs are served as MCP skills, not resources
 
-Supersedes ADR-0038 (the rule guide as the one docs resource). The three
+Supersedes ADR-0038 (the rule guide as the one docs resource); partially superseded by ADR-0069 (the three separate skills consolidate into one `odda` progressive-disclosure skill with sibling reference files). The three
 authoring guides — userscript, proxy-script, scanner rule — are MCP skills:
 the server implements the skills extension (`skills/list`, `skills/get`) and
 exposes each `SKILL.md` as a `skill://` resource; harnesses that understand

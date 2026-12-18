@@ -50,7 +50,8 @@ func upstreamSet(h *Harness, rawURL, auth string) map[string]any {
 	if auth != "" {
 		rawURL = strings.Replace(rawURL, "://", "://"+auth+"@", 1)
 	}
-	return asMap(h.Call("config_set", map[string]any{"upstream": rawURL}))
+	h.WriteProjectConfig("upstream = " + strconv.Quote(rawURL) + "\n")
+	return h.ReloadConfig()
 }
 
 func curlStatus(t *testing.T, target, proxy string, extra ...string) string {
@@ -70,21 +71,24 @@ func TestUpstreamStateInitiallyDirect(t *testing.T) {
 func TestUpstreamSetRejectsUnsupportedSchemesAndMissingPort(t *testing.T) {
 	t.Parallel()
 	h := Start(t)
-	err := h.CallErr("config_set", map[string]any{"upstream": "socks4://127.0.0.1:1080"})
+	h.WriteProjectConfig("upstream = \"socks4://127.0.0.1:1080\"\n")
+	err := h.CallErr("config_reload", map[string]any{})
 	if !strings.Contains(err, "unsupported upstream proxy scheme") {
 		t.Fatalf("socks4: %q", err)
 	}
-	err = h.CallErr("config_set", map[string]any{"upstream": "socks5://127.0.0.1"})
+	h.WriteProjectConfig("upstream = \"socks5://127.0.0.1\"\n")
+	err = h.CallErr("config_reload", map[string]any{})
 	if !strings.Contains(err, "explicit port") {
 		t.Fatalf("socks5 missing port: %q", err)
 	}
-	err = h.CallErr("config_set", map[string]any{"upstream": "127.0.0.1:3128"})
+	h.WriteProjectConfig("upstream = \"127.0.0.1:3128\"\n")
+	err = h.CallErr("config_reload", map[string]any{})
 	if !strings.Contains(err, "scheme") {
 		t.Fatalf("no scheme: %q", err)
 	}
 	r := asMap(h.Call("config_get", map[string]any{}))
 	if r["upstream"] != "" {
-		t.Fatalf("state changed by rejected set: %v", r)
+		t.Fatalf("state changed by rejected reload: %v", r)
 	}
 }
 
@@ -207,7 +211,7 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 		t.Fatalf("forward proxy entries after first request: %d", n)
 	}
 
-	r := asMap(h.Call("config_set", map[string]any{"upstream": ""}))
+	r := upstreamSet(h, "", "")
 	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "pooled origin connections were retired") {
 		t.Fatalf("clear %v", r)
 	}
@@ -224,9 +228,10 @@ func TestUpstreamClearRestoresDirect(t *testing.T) {
 	}
 
 	upstreamSet(h, "http://127.0.0.1:"+strconv.Itoa(fp.Port), "")
-	r = asMap(h.Call("config_set", map[string]any{"upstream": nil}))
+	h.RemoveProjectConfig()
+	r = h.ReloadConfig()
 	if r["upstream"] != "" || !strings.Contains(asStr(r["note"]), "pooled origin connections were retired") {
-		t.Fatalf("clear via null %v", r)
+		t.Fatalf("clear via file removal %v", r)
 	}
 	if out := curlStatus(t, site.Base()+"/?marker=up-clear-c", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
 		t.Fatalf("c got %q", out)
@@ -392,12 +397,14 @@ func TestFASGuessInsecureDefaultAndOverrides(t *testing.T) {
 	t.Parallel()
 	h := StartStrict(t)
 	dyn := e2efix.DynServer(t)
-	h.Call("config_set", map[string]any{"insecure": true})
+	h.WriteProjectConfig("insecure = true\n")
+	h.ReloadConfig()
 	if out := curlStatus(t, dyn.TLSBase()+"/?body=fas-tls-seed", h.ProxyURL(), "-k", "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
 		t.Fatalf("seed curl got %q", out)
 	}
 	rec := h.WaitFlow("fas-tls-seed")
-	h.Call("config_set", map[string]any{"insecure": false})
+	h.WriteProjectConfig("insecure = false\n")
+	h.ReloadConfig()
 	wordlist := filepath.Join(t.TempDir(), "wl.txt")
 	if err := os.WriteFile(wordlist, []byte("alpha\nbeta\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -409,7 +416,8 @@ func TestFASGuessInsecureDefaultAndOverrides(t *testing.T) {
 	if asInt(res["requests_sent"]) < 2 {
 		t.Fatalf("fas_guess insecure=true override: %v", res)
 	}
-	h.Call("config_set", map[string]any{"insecure": true})
+	h.WriteProjectConfig("insecure = true\n")
+	h.ReloadConfig()
 	res = asMap(h.Call("fas_guess", map[string]any{"flow_id": asStr(rec["id"]), "where": "url", "wordlists": []string{wordlist}}))
 	if asInt(res["requests_sent"]) < 2 {
 		t.Fatalf("fas_guess inherited insecure=true: %v", res)
@@ -508,7 +516,7 @@ func TestSOCKS5UpstreamBrowserHTTPHTTPSAuthAndClear(t *testing.T) {
 	}
 
 	beforeClear := len(entries)
-	h.Call("config_set", map[string]any{"upstream": ""})
+	upstreamSet(h, "", "")
 	if out := curlStatus(t, site.Base()+"/?marker=socks5-cleared", proxy, "-o", "/dev/null", "-w", "%{http_code}"); out != "200" {
 		t.Fatalf("direct after clear got %q", out)
 	}

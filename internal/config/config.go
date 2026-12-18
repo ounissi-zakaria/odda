@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/paths"
 )
 
-// See ADR-0062, ADR-0063, ADR-0066, ADR-0067.
+// See ADR-0062, ADR-0063, ADR-0066, ADR-0067, ADR-0068.
 
 type Config struct {
 	MaxBrowsers         int
@@ -48,6 +49,29 @@ func (c Config) Map() map[string]any {
 		"upstream":              RedactUpstream(c.Upstream),
 		"ignore_hosts":          ignore,
 	}
+}
+
+func Diff(prev, next Config) []string {
+	changed := []string{}
+	if !slices.Equal(prev.IgnoreHosts, next.IgnoreHosts) {
+		changed = append(changed, "ignore_hosts")
+	}
+	if prev.Insecure != next.Insecure {
+		changed = append(changed, "insecure")
+	}
+	if prev.MaxBrowsers != next.MaxBrowsers {
+		changed = append(changed, "max_browsers")
+	}
+	if prev.StaleBrowserTimeout != next.StaleBrowserTimeout {
+		changed = append(changed, "stale_browser_timeout")
+	}
+	if prev.Upstream != next.Upstream {
+		changed = append(changed, "upstream")
+	}
+	if prev.VNCBind != next.VNCBind {
+		changed = append(changed, "vnc_bind")
+	}
+	return changed
 }
 
 func NormalizeIgnoreHost(raw string) (string, error) {
@@ -302,15 +326,15 @@ func validate(key string, value any, source string) (any, error) {
 			return "", &ConfigError{fmt.Sprintf("%s%s: %s", prefix, repr(key), err.Error())}
 		}
 		return s, nil
-	case "ignore_hosts":
-		return validateIgnoreHosts(value, prefix)
+	case "ignore_hosts", "append_ignore_hosts":
+		return validateIgnoreHosts(key, value, prefix)
 	}
-	keys := []string{"ignore_hosts", "insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
+	keys := []string{"append_ignore_hosts", "ignore_hosts", "insecure", "max_browsers", "stale_browser_timeout", "upstream", "vnc_bind"}
 	sort.Strings(keys)
 	return nil, &ConfigError{fmt.Sprintf("%sunknown config key %s; valid keys: %s", prefix, repr(key), strings.Join(keys, ", "))}
 }
 
-func validateIgnoreHosts(value any, prefix string) ([]string, error) {
+func validateIgnoreHosts(key string, value any, prefix string) ([]string, error) {
 	var raw []string
 	switch v := value.(type) {
 	case []string:
@@ -320,16 +344,16 @@ func validateIgnoreHosts(value any, prefix string) ([]string, error) {
 		for i, item := range v {
 			s, ok := item.(string)
 			if !ok {
-				return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts' entries must be strings, got %s", prefix, repr(item))}
+				return nil, &ConfigError{fmt.Sprintf("%s%s entries must be strings, got %s", prefix, repr(key), repr(item))}
 			}
 			raw[i] = s
 		}
 	default:
-		return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts' must be a list of strings, got %s", prefix, repr(value))}
+		return nil, &ConfigError{fmt.Sprintf("%s%s must be a list of strings, got %s", prefix, repr(key), repr(value))}
 	}
 	out, err := NormalizeIgnoreHosts(raw)
 	if err != nil {
-		return nil, &ConfigError{fmt.Sprintf("%s'ignore_hosts': %s", prefix, err.Error())}
+		return nil, &ConfigError{fmt.Sprintf("%s%s: %s", prefix, repr(key), err.Error())}
 	}
 	return out, nil
 }
@@ -352,14 +376,48 @@ func applyKey(cfg *Config, key string, raw any, source string) error {
 		cfg.Upstream = v.(string)
 	case "ignore_hosts":
 		cfg.IgnoreHosts = v.([]string)
+	case "append_ignore_hosts":
+		cfg.IgnoreHosts = appendUnique(cfg.IgnoreHosts, v.([]string))
 	}
 	return nil
+}
+
+func appendUnique(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, s := range base {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range extra {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func Apply(base Config, overrides Overrides, source string) (Config, error) {
 	next := base
 	next.IgnoreHosts = append([]string{}, base.IgnoreHosts...)
-	for key, raw := range overrides {
+	keys := make([]string, 0, len(overrides))
+	hasAppend := false
+	for key := range overrides {
+		if key == "append_ignore_hosts" {
+			hasAppend = true
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	if hasAppend {
+		keys = append(keys, "append_ignore_hosts")
+	}
+	for _, key := range keys {
+		raw := overrides[key]
 		if raw == nil {
 			continue
 		}

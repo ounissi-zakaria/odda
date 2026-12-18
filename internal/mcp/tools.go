@@ -1,10 +1,9 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"reflect"
@@ -14,7 +13,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ounissi-zakaria/odda/internal/browser"
-	"github.com/ounissi-zakaria/odda/internal/config"
 	"github.com/ounissi-zakaria/odda/internal/dynamic"
 	"github.com/ounissi-zakaria/odda/internal/errs"
 	"github.com/ounissi-zakaria/odda/internal/fas"
@@ -24,7 +22,7 @@ import (
 	"github.com/ounissi-zakaria/odda/internal/ws"
 )
 
-// See ADR-0019, ADR-0020, ADR-0027, ADR-0061.
+// See ADR-0019, ADR-0020, ADR-0027, ADR-0061, ADR-0068, ADR-0069.
 
 const (
 	multiNameMinNames = 2
@@ -52,43 +50,11 @@ var navigateSchema = map[string]any{
 	"additionalProperties": false,
 }
 
-var configSetSchema = map[string]any{
-	"type": "object",
-	"properties": map[string]any{
-		"max_browsers":          map[string]any{"type": "integer"},
-		"stale_browser_timeout": map[string]any{"type": "integer"},
-		"vnc_bind":              map[string]any{"type": "string"},
-		"insecure":              map[string]any{"type": "boolean"},
-		"upstream":              map[string]any{"type": []any{"string", "null"}},
-		"ignore_hosts": map[string]any{
-			"type":  "array",
-			"items": map[string]any{"type": "string"},
-		},
-	},
-	"additionalProperties": false,
-}
-
-type optString struct {
-	set bool
-	val string
-}
-
-func (o *optString) UnmarshalJSON(data []byte) error {
-	o.set = true
-	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		o.val = ""
-		return nil
-	}
-	return json.Unmarshal(data, &o.val)
-}
-
-type configSetIn struct {
-	MaxBrowsers         *int      `json:"max_browsers,omitempty"`
-	StaleBrowserTimeout *int      `json:"stale_browser_timeout,omitempty"`
-	VNCBind             *string   `json:"vnc_bind,omitempty"`
-	Insecure            *bool     `json:"insecure,omitempty"`
-	Upstream            optString `json:"upstream,omitempty"`
-	IgnoreHosts         *[]string `json:"ignore_hosts,omitempty"`
+func configReloadDescription(st *State) string {
+	return fmt.Sprintf(
+		"Reload configuration live from disk (global `%s`, then project `%s`; missing files fall back to defaults) and return the effective configuration plus `changed` keys (upstream credentials redacted). Edit only the project config file (never the global config file without explicit user permission), and do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission. The full configuration reference is the resource `skill://odda/config.md`.",
+		st.GlobalConfigPath(), st.ProjectConfigPath(),
+	)
 }
 
 type browserIDIn struct {
@@ -496,33 +462,8 @@ func registerTools(s *mcp.Server, st *State) {
 		return st.WS.CloseSocket(ctx, in.FlowID, code, str(in.Reason))
 	})
 	add(s, "proxy_url", "Return the HTTP proxy URL. The proxy's CA certificate (PEM) is at `"+p.CACertPath()+"`.", func(struct{}) (any, error) { return p.URL(), nil })
-	add(s, "config_get", "Return the effective session configuration (upstream credentials redacted).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
-	addCtx(s, &mcp.Tool{
-		Name:        "config_set",
-		Description: "Override session configuration for this MCP session only (never writes config.toml).\n\nSetting upstream to \"\" or null restores direct egress. Setting ignore_hosts replaces the list of exact hosts or leading-wildcard subdomain patterns (*.example.com, subdomains only) passed through the proxy without MITM or capture ([] clears it). Changing insecure or upstream retires affected pooled origin connections so subsequent requests use the new setting immediately while in-flight requests and active tunnels finish; changing ignore_hosts applies to new connections and subsequent plain-HTTP requests. Loopback targets are unreachable via a remote upstream. Do not change max_browsers, stale_browser_timeout, or vnc_bind without explicit user permission.\n",
-		InputSchema: configSetSchema,
-	}, func(_ context.Context, in configSetIn) (any, error) {
-		patch := config.Overrides{}
-		if in.MaxBrowsers != nil {
-			patch["max_browsers"] = *in.MaxBrowsers
-		}
-		if in.StaleBrowserTimeout != nil {
-			patch["stale_browser_timeout"] = *in.StaleBrowserTimeout
-		}
-		if in.VNCBind != nil {
-			patch["vnc_bind"] = *in.VNCBind
-		}
-		if in.Insecure != nil {
-			patch["insecure"] = *in.Insecure
-		}
-		if in.Upstream.set {
-			patch["upstream"] = in.Upstream.val
-		}
-		if in.IgnoreHosts != nil {
-			patch["ignore_hosts"] = *in.IgnoreHosts
-		}
-		return st.SetConfig(patch)
-	})
+	add(s, "config_get", "Return the live in-memory effective configuration (upstream credentials redacted; read-only, does not read config.toml).", func(struct{}) (any, error) { return st.GetConfig().Map(), nil })
+	add(s, "config_reload", configReloadDescription(st), func(struct{}) (any, error) { return st.ReloadConfig() })
 
 	add(s, "coverage_start", "Enable block-level coverage on the target tab.", func(in tabIn) (any, error) { return b.CoverageStart(in.BrowserID, in.TabID) })
 	add(s, "coverage_snapshot", "Read cumulative per-block hit counts on the target tab without stopping; browser-internal and extension scripts are excluded by default.", func(in struct {
@@ -674,7 +615,7 @@ func registerTools(s *mcp.Server, st *State) {
 			MaxMatches:      intVal(in.MaxMatches),
 		})
 	})
-	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the resource `skill://userscript/SKILL.md`.", func(in struct {
+	add(s, "userscript_install", "Install a userscript (auto-runs at document_start, main world). The full authoring guide is the resource `skill://odda/userscript.md`.", func(in struct {
 		BrowserID string  `json:"browser_id"`
 		Name      string  `json:"name"`
 		File      *string `json:"file,omitempty"`
@@ -696,7 +637,7 @@ func registerTools(s *mcp.Server, st *State) {
 	}) (any, error) {
 		return b.UserscriptRemove(in.BrowserID, in.Name)
 	})
-	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source. The full authoring guide is the resource `skill://proxy-script/SKILL.md`.", func(in struct {
+	add(s, "proxy_script_install", "Install a proxy-script (JavaScript hooks) from file or source. The full authoring guide is the resource `skill://odda/proxy-script.md`.", func(in struct {
 		Name   string  `json:"name"`
 		File   *string `json:"file,omitempty"`
 		Source *string `json:"source,omitempty"`
@@ -721,7 +662,7 @@ func registerTools(s *mcp.Server, st *State) {
 		return p.RemoveScript(st.DataDir, in.Name)
 	})
 
-	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. With file=<path>, assets names the datasets to copy from next to the rule file into the slot (paths relative to that file; nothing else rides along). rule_disable disables an installed rule without removing it. The full authoring guide is the resource `skill://rule/SKILL.md`."
+	ruleInstallDoc := "Install a passive-scanner rule slot from file or source into this project's rules dir (.odda/rules/), or with scope='global' into the global rules dir under the odda config home (fires in every project on the machine). Installed rules scan flows captured after the install, never retroactively. With file=<path>, assets names the datasets to copy from next to the rule file into the slot (paths relative to that file; nothing else rides along). rule_disable disables an installed rule without removing it. The full authoring guide is the resource `skill://odda/rule.md`."
 	add(s, "rule_install", ruleInstallDoc, func(in struct {
 		Name   string   `json:"name"`
 		File   *string  `json:"file,omitempty"`

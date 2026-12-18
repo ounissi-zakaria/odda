@@ -1,8 +1,3 @@
----
-name: rule
-description: Authors odda scanner rules — rule.js files whose RULES array declares passive-scan rules (regex matchers over request/response material, tree-sitter AST matchers over JavaScript, CSS-selector DOM matchers and JSON-path matchers, plus scan() overrides for dataset lookups) that run on every flow the session captures. Use when writing, installing, listing, disabling, enabling or removing rules (rule_install, rule_list, rule_disable, rule_enable, rule_remove).
----
-
 # Scanner rules
 
 Captured flows are passively scanned while the session lives: every flow the
