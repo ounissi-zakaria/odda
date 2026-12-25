@@ -17,28 +17,25 @@ func shapeResult(v any) *mcp.CallToolResult {
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: prettyJSON(x)}}, StructuredContent: x}
 	case []map[string]any:
 		items := make([]any, len(x))
-		content := make([]mcp.Content, 0, len(x))
 		for i, item := range x {
 			items[i] = item
-			content = append(content, &mcp.TextContent{Text: prettyJSON(item)})
 		}
-		return &mcp.CallToolResult{Content: content, StructuredContent: map[string]any{"result": items}}
+		return listResult(items)
 	case []any:
-		content := make([]mcp.Content, 0, len(x))
-		for _, item := range x {
-			content = append(content, &mcp.TextContent{Text: textOf(item)})
+		if x == nil {
+			x = []any{}
 		}
-		return &mcp.CallToolResult{Content: content, StructuredContent: map[string]any{"result": x}}
+		return listResult(x)
 	default:
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: textOf(x)}}, StructuredContent: map[string]any{"result": x}}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: prettyJSON(x)}}, StructuredContent: map[string]any{"result": x}}
 	}
 }
 
-func textOf(v any) string {
-	if s, ok := v.(string); ok {
-		return s
+func listResult(items []any) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content:           []mcp.Content{&mcp.TextContent{Text: prettyJSON(items)}},
+		StructuredContent: map[string]any{"result": items},
 	}
-	return prettyJSON(v)
 }
 
 func prettyJSON(v any) string {

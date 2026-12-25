@@ -261,6 +261,18 @@ func TestNewRejectsProtocol(t *testing.T) {
 	}
 }
 
+func assertFlowTS(t *testing.T, sc map[string]any) {
+	t.Helper()
+	ts, _ := sc["ts"].(string)
+	if len(ts) != len(flowstore.TSLayout) {
+		t.Errorf("ts %v", sc["ts"])
+		return
+	}
+	if _, err := time.Parse(flowstore.TSLayout, ts); err != nil {
+		t.Errorf("ts %q: %v", ts, err)
+	}
+}
+
 func TestSendH1TLSRecordsFlow(t *testing.T) {
 	dyn := testfix.DynServer(t)
 	w := newWriter(t)
@@ -293,17 +305,18 @@ func TestSendH1TLSRecordsFlow(t *testing.T) {
 			t.Errorf("%s = %v, want %v", k, sc[k], v)
 		}
 	}
+	assertFlowTS(t, sc)
 	if sha, _ := sc["body_sha256"].(string); len(sha) != 64 {
 		t.Errorf("body_sha256 %v", sha)
 	}
 	if d, _ := sc["total_duration_ms"].(float64); !(d >= 0) {
 		t.Errorf("total_duration_ms %v", sc["total_duration_ms"])
 	}
-	if len(sc) != 12 {
+	if len(sc) != 13 {
 		t.Errorf("record has %d keys: %v", len(sc), sc)
 	}
 	stored := records(t, w)
-	if len(stored) != 1 || stored[0].ID != fid || stored[0].StatusCode == nil || *stored[0].StatusCode != 200 || stored[0].Error != nil {
+	if len(stored) != 1 || stored[0].ID != fid || stored[0].TS != sc["ts"] || stored[0].StatusCode == nil || *stored[0].StatusCode != 200 || stored[0].Error != nil {
 		t.Fatalf("flows.jsonl %v", stored)
 	}
 	if head := flowFile(t, w, fid, "response_headers"); !bytes.HasPrefix(head, []byte("HTTP/1.1 200 OK\r\n")) {
@@ -539,10 +552,11 @@ func TestTLSFailureIsErrorFlowNotToolError(t *testing.T) {
 	if errMsg == "" {
 		t.Fatal("empty error message")
 	}
+	assertFlowTS(t, sc)
 	if _, ok := sc["body_sha256"]; ok {
 		t.Errorf("error record carries body_sha256")
 	}
-	if len(sc) != 11 {
+	if len(sc) != 12 {
 		t.Errorf("error record has %d keys: %v", len(sc), sc)
 	}
 	if got := flowFile(t, w, str(t, sc, "id"), "error"); string(got) != errMsg {

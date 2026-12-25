@@ -188,6 +188,7 @@ func (e *env) recordObject(rec flowstore.Record, note func(string)) *goja.Object
 		get  func() goja.Value
 	}{
 		{"id", func() goja.Value { note("id"); return rt.ToValue(rec.ID) }},
+		{"ts", func() goja.Value { note("ts"); return e.nullOr(rec.TS) }},
 		{"method", func() goja.Value { note("method"); return rt.ToValue(rec.Method) }},
 		{"scheme", func() goja.Value { note("scheme"); return rt.ToValue(rec.Scheme) }},
 		{"host", func() goja.Value { note("host"); return rt.ToValue(rec.Host) }},

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ounissi-zakaria/odda/internal/flowstore"
 	e2efix "github.com/ounissi-zakaria/odda/internal/testfix"
 )
 
@@ -33,6 +34,13 @@ func TestCapturedFlowLandsInFlowstore(t *testing.T) {
 
 	flow := h.WaitFlow("flow-capture-test")
 	flowID := asStr(flow["id"])
+	ts := asStr(flow["ts"])
+	if len(ts) != len(flowstore.TSLayout) {
+		t.Fatalf("flow ts = %q, want fixed-width %s", ts, flowstore.TSLayout)
+	}
+	if _, err := time.Parse(flowstore.TSLayout, ts); err != nil {
+		t.Fatalf("flow ts %q: %v", ts, err)
+	}
 
 	if _, err := os.Stat(filepath.Join(h.DataDir, "flows", "flows.jsonl")); err != nil {
 		t.Fatalf("flows.jsonl: %v", err)

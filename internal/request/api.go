@@ -175,43 +175,11 @@ func durationMS(start time.Time) float64 {
 	return float64(time.Since(start)) / float64(time.Millisecond)
 }
 
-func strPtr(s *string) any {
-	if s == nil {
-		return nil
-	}
-	return *s
-}
-
-func intPtr(i *int) any {
-	if i == nil {
-		return nil
-	}
-	return *i
-}
-
-func floatPtr(f *float64) any {
-	if f == nil {
-		return nil
-	}
-	return *f
-}
-
 func recordMap(rec flowstore.Record, err error) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := map[string]any{
-		"id": rec.ID, "method": rec.Method, "scheme": rec.Scheme, "host": rec.Host, "port": rec.Port, "path": rec.Path,
-		"browser_id": strPtr(rec.BrowserID), "status_code": intPtr(rec.StatusCode), "total_duration_ms": floatPtr(rec.TotalDuration),
-		"body_file": strPtr(rec.BodyFile), "error": strPtr(rec.Error),
-	}
-	if rec.Error == nil {
-		m["body_sha256"] = strPtr(rec.BodySHA256)
-	}
-	if rec.WS {
-		m["ws"] = true
-	}
-	return m, nil
+	return rec.Map(), nil
 }
 
 func writeResponse(w *flowstore.Writer, flowID string, rmeta flowstore.RequestMeta, raw *RawResponse, start time.Time) (map[string]any, error) {

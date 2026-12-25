@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
@@ -26,6 +27,9 @@ func newWriter(t *testing.T) *Writer {
 }
 
 func TestResponseRecordLineAndObjectsPool(t *testing.T) {
+	origNowTime := NowTime
+	NowTime = func() time.Time { return time.Date(2026, 12, 25, 22, 13, 55, 42_000_000, time.UTC) }
+	defer func() { NowTime = origNowTime }()
 	w := newWriter(t)
 	id, err := w.AllocFlowID()
 	if err != nil || id != "00001" {
@@ -43,7 +47,10 @@ func TestResponseRecordLineAndObjectsPool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"id": "00001", "method": "GET", "scheme": "http", "host": "127.0.0.1", "port": 80, "path": "/a?b=1", "browser_id": null, "status_code": 200, "total_duration_ms": 1.5, "body_file": "flows/00001/response_body.txt", "body_sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "error": null}` + "\n"
+	if rec.TS != "2026-12-25T22:13:55.042Z" {
+		t.Fatalf("rec.TS = %q", rec.TS)
+	}
+	want := `{"id": "00001", "ts": "2026-12-25T22:13:55.042Z", "method": "GET", "scheme": "http", "host": "127.0.0.1", "port": 80, "path": "/a?b=1", "browser_id": null, "status_code": 200, "total_duration_ms": 1.5, "body_file": "flows/00001/response_body.txt", "body_sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "error": null}` + "\n"
 	got, _ := os.ReadFile(w.index)
 	if string(got) != want {
 		t.Fatalf("index line:\n got %s\nwant %s", got, want)
@@ -72,14 +79,21 @@ func TestResponseRecordLineAndObjectsPool(t *testing.T) {
 }
 
 func TestErrorRecordOmitsBodySHA(t *testing.T) {
+	origNowTime := NowTime
+	NowTime = func() time.Time { return time.Date(2026, 12, 25, 22, 13, 55, 0, time.UTC) }
+	defer func() { NowTime = origNowTime }()
 	w := newWriter(t)
 	id, _ := w.AllocFlowID()
 	meta := RequestMeta{Method: "GET", Scheme: "https", Host: "example.com", Port: 443, Path: "/"}
-	if _, err := w.WriteError(id, meta, nil, "dial tcp: refused"); err != nil {
+	rec, err := w.WriteError(id, meta, nil, "dial tcp: refused")
+	if err != nil {
 		t.Fatal(err)
 	}
+	if rec.TS != "2026-12-25T22:13:55.000Z" {
+		t.Fatalf("rec.TS = %q", rec.TS)
+	}
 	got, _ := os.ReadFile(w.index)
-	want := `{"id": "00001", "method": "GET", "scheme": "https", "host": "example.com", "port": 443, "path": "/", "browser_id": null, "status_code": null, "total_duration_ms": null, "body_file": null, "error": "dial tcp: refused"}` + "\n"
+	want := `{"id": "00001", "ts": "2026-12-25T22:13:55.000Z", "method": "GET", "scheme": "https", "host": "example.com", "port": 443, "path": "/", "browser_id": null, "status_code": null, "total_duration_ms": null, "body_file": null, "error": "dial tcp: refused"}` + "\n"
 	if string(got) != want {
 		t.Fatalf("got %s want %s", got, want)
 	}
@@ -126,9 +140,9 @@ func TestWebSocketSidecarSealsOnClose(t *testing.T) {
 
 func TestObserverSeesEveryRecordAfterAppend(t *testing.T) {
 	w := newWriter(t)
-	var seen []string
+	var seen []Record
 	w.SetObserver(func(r Record, _ *Captured) {
-		seen = append(seen, r.ID)
+		seen = append(seen, r)
 		panic("observer bug")
 	})
 	meta := RequestMeta{Method: "GET", Scheme: "http", Host: "h", Port: 80, Path: "/"}
@@ -136,12 +150,41 @@ func TestObserverSeesEveryRecordAfterAppend(t *testing.T) {
 	if _, err := w.WriteError(id, meta, nil, "x"); err != nil {
 		t.Fatal(err)
 	}
-	if len(seen) != 1 || seen[0] != "00001" {
+	if len(seen) != 1 || seen[0].ID != "00001" {
 		t.Fatalf("seen %v", seen)
 	}
+	if len(seen[0].TS) != len(TSLayout) {
+		t.Fatalf("observer ts = %q", seen[0].TS)
+	}
+	if _, err := time.Parse(TSLayout, seen[0].TS); err != nil {
+		t.Fatalf("observer ts %q: %v", seen[0].TS, err)
+	}
 	recs, err := ReadRecords(w.DataDir)
-	if err != nil || len(recs) != 1 || *recs[0].Error != "x" {
+	if err != nil || len(recs) != 1 || *recs[0].Error != "x" || recs[0].TS != seen[0].TS {
 		t.Fatalf("records %v err %v", recs, err)
+	}
+}
+
+func TestLegacyRecordWithoutTSDecodesAndMarshals(t *testing.T) {
+	dir := t.TempDir()
+	flowsDir := filepath.Join(dir, FlowsDirName)
+	if err := os.MkdirAll(flowsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"id": "00001", "method": "GET", "scheme": "http", "host": "example.com", "port": 80, "path": "/", "browser_id": null, "status_code": 200, "total_duration_ms": 1.0, "body_file": null, "body_sha256": null, "error": null}` + "\n"
+	if err := os.WriteFile(filepath.Join(flowsDir, IndexName), []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := ReadRecords(dir)
+	if err != nil || len(recs) != 1 || recs[0].TS != "" || recs[0].ID != "00001" {
+		t.Fatalf("recs=%v err=%v", recs, err)
+	}
+	line, err := recs[0].MarshalLine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(line), `"ts"`) {
+		t.Fatalf("legacy record unexpectedly emitted ts: %s", line)
 	}
 }
 

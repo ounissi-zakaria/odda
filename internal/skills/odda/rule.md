@@ -220,7 +220,8 @@ that pattern did not ride the engine pass (then scan it yourself behind
 Each property is read from disk once, on first use. Reading material the flow
 never stored throws an `Error` named `FileNotFoundError`.
 
-- `record` — the flow's index record: `id`, `method`, `scheme`, `host`,
+- `record` — the flow's index record: `id`, `ts` (UTC ISO-8601 completion
+  timestamp, or null on legacy flows), `method`, `scheme`, `host`,
   `port`, `path`, `browser_id` (null for non-browser flows), `status_code`
   (null on error flows), `total_duration_ms`, `body_file` (relative stored-
   body path or null), `body_sha256` (hex or null), `error` (message or null),

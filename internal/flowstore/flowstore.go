@@ -52,6 +52,7 @@ const (
 	FlowsDirName = "flows"
 	IndexName    = "flows.jsonl"
 	ObjectsName  = "objects"
+	TSLayout     = "2006-01-02T15:04:05.000Z"
 )
 
 func MimeToExt(contentType string) string {
@@ -75,6 +76,7 @@ type RequestMeta struct {
 
 type Record struct {
 	ID            string   `json:"id"`
+	TS            string   `json:"ts,omitempty"`
 	Method        string   `json:"method"`
 	Scheme        string   `json:"scheme"`
 	Host          string   `json:"host"`
@@ -98,13 +100,17 @@ func (r Record) BodyPath(dataDir string) string {
 	return filepath.Join(dataDir, filepath.FromSlash(*r.BodyFile))
 }
 
-func (r Record) MarshalLine() ([]byte, error) {
-	obj := pyjson.Obj{
-		{Key: "id", Value: r.ID}, {Key: "method", Value: r.Method}, {Key: "scheme", Value: r.Scheme},
-		{Key: "host", Value: r.Host}, {Key: "port", Value: r.Port}, {Key: "path", Value: r.Path},
-		{Key: "browser_id", Value: strValue(r.BrowserID)}, {Key: "status_code", Value: intValue(r.StatusCode)},
-		{Key: "total_duration_ms", Value: floatValue(r.TotalDuration)}, {Key: "body_file", Value: strValue(r.BodyFile)},
+func (r Record) fields() pyjson.Obj {
+	obj := pyjson.Obj{{Key: "id", Value: r.ID}}
+	if r.TS != "" {
+		obj = append(obj, pyjson.Pair{Key: "ts", Value: r.TS})
 	}
+	obj = append(obj,
+		pyjson.Pair{Key: "method", Value: r.Method}, pyjson.Pair{Key: "scheme", Value: r.Scheme},
+		pyjson.Pair{Key: "host", Value: r.Host}, pyjson.Pair{Key: "port", Value: r.Port}, pyjson.Pair{Key: "path", Value: r.Path},
+		pyjson.Pair{Key: "browser_id", Value: strValue(r.BrowserID)}, pyjson.Pair{Key: "status_code", Value: intValue(r.StatusCode)},
+		pyjson.Pair{Key: "total_duration_ms", Value: floatValue(r.TotalDuration)}, pyjson.Pair{Key: "body_file", Value: strValue(r.BodyFile)},
+	)
 	if !r.HasError() {
 		obj = append(obj, pyjson.Pair{Key: "body_sha256", Value: strValue(r.BodySHA256)})
 	}
@@ -112,7 +118,18 @@ func (r Record) MarshalLine() ([]byte, error) {
 	if r.WS {
 		obj = append(obj, pyjson.Pair{Key: "ws", Value: true})
 	}
-	return pyjson.MarshalLine(obj)
+	return obj
+}
+
+func (r Record) MarshalLine() ([]byte, error) { return pyjson.MarshalLine(r.fields()) }
+
+func (r Record) Map() map[string]any {
+	pairs := r.fields()
+	m := make(map[string]any, len(pairs))
+	for _, p := range pairs {
+		m[p.Key] = p.Value
+	}
+	return m
 }
 
 func strValue(s *string) any {
@@ -256,7 +273,7 @@ func (w *Writer) WriteResponse(in ResponseInput) (Record, error) {
 	if in.HasBody {
 		cap.Body = in.Body
 	}
-	return rec, w.appendRecord(rec, cap)
+	return w.appendRecord(rec, cap)
 }
 
 func (w *Writer) objectPath(digest string) string {
@@ -289,19 +306,23 @@ func (w *Writer) WriteError(flowID string, meta RequestMeta, browserID *string, 
 		return Record{}, err
 	}
 	rec := Record{ID: flowID, Method: meta.Method, Scheme: meta.Scheme, Host: meta.Host, Port: meta.Port, Path: meta.Path, BrowserID: browserID, Error: &msg}
-	return rec, w.appendRecord(rec, &Captured{})
+	return w.appendRecord(rec, &Captured{})
 }
 
-func (w *Writer) appendRecord(rec Record, cap *Captured) error {
+func (w *Writer) appendRecord(rec Record, cap *Captured) (Record, error) {
+	w.mu.Lock()
+	if rec.TS == "" {
+		rec.TS = NowTime().UTC().Format(TSLayout)
+	}
 	line, err := rec.MarshalLine()
 	if err != nil {
-		return err
+		w.mu.Unlock()
+		return rec, err
 	}
-	w.mu.Lock()
 	f, err := os.OpenFile(w.index, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		w.mu.Unlock()
-		return err
+		return rec, err
 	}
 	_, werr := f.Write(line)
 	cerr := f.Close()
@@ -309,15 +330,15 @@ func (w *Writer) appendRecord(rec Record, cap *Captured) error {
 	cap.Request = w.reqs.take(rec.ID)
 	w.mu.Unlock()
 	if werr != nil {
-		return werr
+		return rec, werr
 	}
 	if cerr != nil {
-		return cerr
+		return rec, cerr
 	}
 	if obs != nil {
 		observe(obs, rec, cap)
 	}
-	return nil
+	return rec, nil
 }
 
 func observe(obs func(Record, *Captured), rec Record, cap *Captured) {
@@ -404,7 +425,10 @@ func Latin1Encode(s string) ([]byte, error) {
 
 func UTF8Replace(b []byte) string { return strings.ToValidUTF8(string(b), "\uFFFD") }
 
-var Now = func() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+var (
+	NowTime = time.Now
+	Now     = func() float64 { return float64(NowTime().UnixNano()) / 1e9 }
+)
 
 func ReadRecords(dataDir string) ([]Record, error) {
 	f, err := os.Open(filepath.Join(dataDir, FlowsDirName, IndexName))

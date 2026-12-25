@@ -959,6 +959,12 @@ func TestFlowViewReads(t *testing.T) {
 		t.Fatal("body + record.path must be facet-pure")
 	}
 	view.beginTrack()
+	view.Body()
+	view.NoteRecord("ts")
+	if view.datasetPure(view.endTrack(nil)) {
+		t.Fatal("record.ts must break facet purity")
+	}
+	view.beginTrack()
 	view.RequestHeaders()
 	if view.datasetPure(view.endTrack(nil)) {
 		t.Fatal("request headers must break facet purity")

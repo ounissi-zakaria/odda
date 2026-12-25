@@ -2,10 +2,13 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/ounissi-zakaria/odda/internal/testfix"
 )
@@ -24,9 +27,32 @@ func TestCookiesListSeesHttponlyThatJsCannot(t *testing.T) {
 	if ht == nil || plain == nil || ht["value"] != "1" || ht["httpOnly"] != true || ht["domain"] != "127.0.0.1" || plain["value"] != "2" || plain["httpOnly"] != false {
 		t.Fatalf("jar = %v", jar)
 	}
+	if parsed := brCookiesJSONArray(t, h, bid); len(parsed) < 2 {
+		t.Fatalf("parsed cookies = %v", parsed)
+	}
 	if visible := h.Eval(bid, tid, "document.cookie"); visible != "odda_plain=2" {
 		t.Fatalf("document.cookie = %q", visible)
 	}
+}
+
+func brCookiesJSONArray(t *testing.T, h *Harness, bid string) []map[string]any {
+	t.Helper()
+	raw, err := h.CallRaw("cookies_list", map[string]any{"browser_id": bid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw.Content) != 1 {
+		t.Fatalf("cookies_list content blocks = %d, want 1", len(raw.Content))
+	}
+	text := raw.Content[0].(*mcp.TextContent).Text
+	var parsed []map[string]any
+	if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+		t.Fatalf("cookies_list text is not one JSON array: %v\n%s", err, text)
+	}
+	if parsed == nil {
+		t.Fatalf("cookies_list text decoded to nil instead of JSON array: %s", text)
+	}
+	return parsed
 }
 
 func brCookieJar(t *testing.T, h *Harness, bid string) map[string]map[string]any {
@@ -79,6 +105,7 @@ func TestCookiesClearWipesWholeJar(t *testing.T) {
 			t.Fatalf("cookie survived clear: %v", c)
 		}
 	}
+	brCookiesJSONArray(t, h, bid)
 }
 
 // See ADR-0041.

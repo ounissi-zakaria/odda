@@ -186,6 +186,7 @@ func TestJSViewBinding(t *testing.T) {
             const ev = [];
             const push = (where, detail) => ev.push({where: where, offset: 0, detail: String(detail)});
             push("id", view.record.id);
+            push("ts", view.record.ts);
             push("method", view.record.method);
             push("path", view.record.path);
             push("status", view.record.status_code);
@@ -213,6 +214,7 @@ func TestJSViewBinding(t *testing.T) {
 		contentType: "text/plain; charset=utf-8", status: 200, query: "a=1&b=two", browserID: "b7",
 		requestHeaders: []string{"Authorization: Bearer x", "Cookie: sid=1"}, responseHeaders: []string{"X-Extra: yes"},
 	})
+	rec.TS = "2026-12-25T22:13:55.042Z"
 	got := h.observe(rec)
 	if len(got) != 1 {
 		t.Fatalf("findings %s", rowsJSON(t, got))
@@ -223,7 +225,7 @@ func TestJSViewBinding(t *testing.T) {
 		fields[ev["where"].(string)] = ev["detail"].(string)
 	}
 	want := map[string]string{
-		"id": "v1", "method": "GET", "path": "/v1.txt?a=1&b=two", "status": "200", "browser": "b7", "dur": "1",
+		"id": "v1", "ts": "2026-12-25T22:13:55.042Z", "method": "GET", "path": "/v1.txt?a=1&b=two", "status": "200", "browser": "b7", "dur": "1",
 		"sha": *rec.BodySHA256, "req_method": "GET", "req_path": "/v1.txt?a=1&b=two",
 		"query":       `[["a","1"],["b","two"]]`,
 		"req_headers": `[["Host","fixture.local"],["Accept","*/*"],["Authorization","Bearer x"],["Cookie","sid=1"]]`,
@@ -236,6 +238,10 @@ func TestJSViewBinding(t *testing.T) {
 		if fields[key] != value {
 			t.Errorf("%s: got %q, want %q", key, fields[key], value)
 		}
+	}
+	legacy := storedFlowOpts(t, h.dataDir, "v2", []byte("legacy\n"), storedOpts{contentType: "text/plain", status: 200})
+	if legacyFields := evidenceMap(t, h.observe(legacy)); legacyFields["ts"] != "null" {
+		t.Fatalf("legacy record.ts = %q, want null", legacyFields["ts"])
 	}
 }
 
